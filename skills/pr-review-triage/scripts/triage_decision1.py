@@ -104,19 +104,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 MAX_SNIPPET_FILE_BYTES = 2 * 1024 * 1024
 SNIPPET_CONTEXT_LINES = 15
-PRIVATE_KEY_EXACT_NAMES = frozenset(
-    {
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
-        "id_dsa",
-        ".netrc",
-        ".pypirc",
-        ".npmrc",
-    }
-)
-PRIVATE_KEY_EXTENSIONS = (".pem", ".key", ".p12", ".pfx", ".kdbx")
-SENSITIVE_PATH_DIRS = frozenset({".ssh", ".gnupg"})
+PRIVATE_KEY_EXACT_NAMES = decision_hygiene.PRIVATE_KEY_EXACT_NAMES
+PRIVATE_KEY_EXTENSIONS = decision_hygiene.PRIVATE_KEY_EXTENSIONS
+SENSITIVE_PATH_DIRS = decision_hygiene.SENSITIVE_PATH_DIRS
 WINDOWS_RESERVED_DEVICE_NAMES: frozenset[str] = frozenset(
     {
         "CON",
@@ -337,30 +327,29 @@ def _check_windows_path_hazards(
 
 
 def _classify_secret_path(path_str: str) -> str | None:
-    if decision_hygiene.is_blocked_env_path(path_str):
+    kind = decision_hygiene.classify_secret_path(path_str)
+    if kind == "env":
         return "secret_env_file"
-    norm = path_str.lstrip().replace("\\", "/")
-    rest = norm[2:] if DRIVE_PREFIX_RE.match(norm) else norm
-    canon_parts: list[str] = []
-    for seg in rest.split("/"):
-        if not seg:
-            continue
-        cseg = seg.split(":", 1)[0].rstrip(" .").lower()
-        if cseg:
-            canon_parts.append(cseg)
-    base = canon_parts[-1] if canon_parts else ""
-    if any(decision_hygiene.is_blocked_env_path(cseg) for cseg in canon_parts):
-        return "secret_env_file"
-    if base in PRIVATE_KEY_EXACT_NAMES:
-        return "blocked_secret_path"
-    if any(base.endswith(ext) for ext in PRIVATE_KEY_EXTENSIONS):
-        return "blocked_secret_path"
-    canon_joined = "/".join(canon_parts)
-    if canon_joined == ".aws/credentials" or canon_joined.endswith("/.aws/credentials"):
-        return "blocked_secret_path"
-    if any(cseg in SENSITIVE_PATH_DIRS for cseg in canon_parts):
+    if kind == "secret":
         return "blocked_secret_path"
     return None
+
+
+def _raise_if_secret_path(path_str: str, label: str, *, display: str | None = None) -> None:
+    shown = display if display is not None else path_str
+    secret_kind = _classify_secret_path(path_str)
+    if secret_kind == "secret_env_file":
+        raise TriageError(
+            "secret_env_file",
+            f"機密環境ファイル (.env) は {label} に指定できません: {shown}",
+            exit_code=2,
+        )
+    if secret_kind == "blocked_secret_path":
+        raise TriageError(
+            "blocked_secret_path",
+            f"秘密鍵または資格情報ファイルを {label} に指定できません: {shown}",
+            exit_code=2,
+        )
 
 
 def _resolve_cwd(cwd_arg: str | None) -> Path | None:
@@ -371,11 +360,7 @@ def _resolve_cwd(cwd_arg: str | None) -> Path | None:
     if any(ord(ch) < 32 for ch in cwd_arg):
         raise TriageError("invalid_cwd", "--cwd に制御文字が含まれています。", exit_code=2)
     trimmed_left = cwd_arg.lstrip()
-    secret_kind = _classify_secret_path(trimmed_left)
-    if secret_kind == "secret_env_file":
-        raise TriageError("secret_env_file", f"機密環境ファイル (.env) は --cwd に指定できません: {cwd_arg}", exit_code=2)
-    if secret_kind == "blocked_secret_path":
-        raise TriageError("blocked_secret_path", f"秘密鍵または資格情報パスを --cwd に指定できません: {cwd_arg}", exit_code=2)
+    _raise_if_secret_path(trimmed_left, "--cwd", display=cwd_arg)
     hazard = _check_windows_path_hazards(trimmed_left, allow_drive_prefix=True, allow_dot_nav=True)
     if hazard is not None:
         raise TriageError("invalid_cwd", f"--cwd に使用できないパス形式が含まれています: {cwd_arg}", exit_code=2)
@@ -387,6 +372,7 @@ def _resolve_cwd(cwd_arg: str | None) -> Path | None:
     p = Path(os.path.abspath(raw_path))
     if _has_reparse_from_root(raw_path) or _has_reparse_from_root(p):
         raise TriageError("symlink_rejected", f"--cwd にシンボリックリンク/リパースポイントは指定できません: {cwd_arg}", exit_code=2)
+    _raise_if_secret_path(str(p), "--cwd", display=cwd_arg)
     if not p.exists() or not p.is_dir():
         raise TriageError("invalid_cwd", f"--cwd が有効なディレクトリではありません: {cwd_arg}", exit_code=2)
     return p
@@ -401,19 +387,7 @@ def _resolve_cli_path(path_str: str, label: str, *, cwd: Path | None = None) -> 
     if any(ord(ch) < 32 for ch in path_str):
         raise TriageError("invalid_path", f"{label} に制御文字が含まれています。", exit_code=2)
 
-    secret_kind = _classify_secret_path(trimmed_left)
-    if secret_kind == "secret_env_file":
-        raise TriageError(
-            "secret_env_file",
-            f"機密環境ファイル (.env) は {label} に指定できません: {path_str}",
-            exit_code=2,
-        )
-    if secret_kind == "blocked_secret_path":
-        raise TriageError(
-            "blocked_secret_path",
-            f"秘密鍵または資格情報ファイルを {label} に指定できません: {path_str}",
-            exit_code=2,
-        )
+    _raise_if_secret_path(trimmed_left, label, display=path_str)
 
     hazard = _check_windows_path_hazards(trimmed_left, allow_drive_prefix=True, allow_dot_nav=True)
     if hazard is not None:
@@ -441,7 +415,15 @@ def _resolve_cli_path(path_str: str, label: str, *, cwd: Path | None = None) -> 
             f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
             exit_code=2,
         )
-    return target
+    norm_target = Path(os.path.abspath(target))
+    if _has_reparse_from_root(norm_target):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+            exit_code=2,
+        )
+    _raise_if_secret_path(str(norm_target), label, display=path_str)
+    return norm_target
 
 
 def _read_json_file_checked(path: Path, label: str) -> Any:
@@ -469,14 +451,22 @@ def _read_json_file_checked(path: Path, label: str) -> Any:
 
 
 def _write_utf8_file(target: Path, content: str) -> None:
+    norm_target = Path(os.path.abspath(target))
+    _raise_if_secret_path(str(norm_target), "--output", display=str(target))
+    if _has_reparse_from_root(target) or _has_reparse_from_root(norm_target):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは --output に指定できません: {target}",
+            exit_code=2,
+        )
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
     if normalized and not normalized.endswith("\n"):
         normalized += "\n"
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(normalized, encoding="utf-8", newline="\n")
+        norm_target.parent.mkdir(parents=True, exist_ok=True)
+        norm_target.write_text(normalized, encoding="utf-8", newline="\n")
     except OSError as exc:
-        raise TriageError("output_write_error", f"出力ファイルへ書き込めません ({target}): {exc}", exit_code=2) from exc
+        raise TriageError("output_write_error", f"出力ファイルへ書き込めません ({norm_target}): {exc}", exit_code=2) from exc
 
 
 def _validate_safe_repo_rel_parts(raw_path: str) -> list[str] | None:

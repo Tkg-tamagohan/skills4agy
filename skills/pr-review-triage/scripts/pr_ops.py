@@ -42,19 +42,9 @@ EXIT_ERROR = 2
 MAX_GRAPHQL_PAGES = 20
 MAX_FILE_SECRET_SCAN_BYTES = 2 * 1024 * 1024
 
-PRIVATE_KEY_EXACT_NAMES = frozenset(
-    {
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
-        "id_dsa",
-        ".netrc",
-        ".pypirc",
-        ".npmrc",
-    }
-)
-PRIVATE_KEY_EXTENSIONS = (".pem", ".key", ".p12", ".pfx", ".kdbx")
-SENSITIVE_PATH_DIRS = frozenset({".ssh", ".gnupg"})
+PRIVATE_KEY_EXACT_NAMES = decision_hygiene.PRIVATE_KEY_EXACT_NAMES
+PRIVATE_KEY_EXTENSIONS = decision_hygiene.PRIVATE_KEY_EXTENSIONS
+SENSITIVE_PATH_DIRS = decision_hygiene.SENSITIVE_PATH_DIRS
 
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -303,6 +293,15 @@ def _resolve_path_from_cwd(path_str: str, cwd: Path) -> Path:
     return path
 
 
+def _raise_if_secret_path(path_str: str, label: str, *, display: str | None = None) -> None:
+    shown = display if display is not None else path_str
+    kind = decision_hygiene.classify_secret_path(path_str)
+    if kind == "env":
+        raise PrOpsError("blocked_env_path", f"秘密情報を含む可能性があるため .env 系ファイルを {label} に指定できません: {shown}")
+    if kind == "secret":
+        raise PrOpsError("blocked_secret_path", f"秘密鍵または資格情報ファイルを {label} に指定できません: {shown}")
+
+
 def _validate_non_secret_path(path_str: str, label: str, *, cwd: Path | None = None) -> Path:
     """機密ファイル・危険パス・シンボリックリンクを拒否し Path を返す。"""
     cleaned = (path_str or "").strip()
@@ -313,28 +312,17 @@ def _validate_non_secret_path(path_str: str, label: str, *, cwd: Path | None = N
     if any(ord(ch) < 32 for ch in cleaned):
         raise PrOpsError("invalid_path", f"{label} に制御文字が含まれています。")
 
-    if decision_hygiene.is_blocked_env_path(cleaned):
-        raise PrOpsError("blocked_env_path", f"秘密情報を含む可能性があるため .env 系ファイルを {label} に指定できません: {cleaned}")
-
-    norm = cleaned.replace("\\", "/")
-    low_norm = norm.lower()
-    parts = [p for p in low_norm.split("/") if p]
-    base = parts[-1] if parts else ""
-
-    if base in PRIVATE_KEY_EXACT_NAMES:
-        raise PrOpsError("blocked_secret_path", f"秘密鍵または資格情報ファイルを {label} に指定できません: {cleaned}")
-    if any(base.endswith(ext) and len(base) > len(ext) for ext in PRIVATE_KEY_EXTENSIONS):
-        raise PrOpsError("blocked_secret_path", f"秘密鍵拡張子ファイルを {label} に指定できません: {cleaned}")
-    if low_norm.endswith("/.aws/credentials") or low_norm == ".aws/credentials":
-        raise PrOpsError("blocked_secret_path", f"AWS 資格情報ファイルを {label} に指定できません: {cleaned}")
-    if any(part in SENSITIVE_PATH_DIRS for part in parts):
-        raise PrOpsError("blocked_secret_path", f"機密ディレクトリ配下のファイルを {label} に指定できません: {cleaned}")
+    _raise_if_secret_path(cleaned, label, display=cleaned)
 
     base_cwd = cwd if cwd is not None else Path.cwd()
     target = _resolve_path_from_cwd(cleaned, base_cwd)
-    if os.path.lexists(target) and _is_reparse_or_symlink(target):
+    norm_target = Path(os.path.abspath(target))
+    if (os.path.lexists(target) and _is_reparse_or_symlink(target)) or (
+        os.path.lexists(norm_target) and _is_reparse_or_symlink(norm_target)
+    ):
         raise PrOpsError("symlink_rejected", f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {cleaned}")
-    return target
+    _raise_if_secret_path(str(norm_target), label, display=cleaned)
+    return norm_target
 
 
 def _validate_text_hygiene(
@@ -491,9 +479,12 @@ def _validate_guardrail_authors(raw_authors: list[str] | None) -> list[str] | No
 
 
 def _resolve_cwd(cwd_arg: str | None) -> Path:
-    if not cwd_arg:
-        return Path.cwd()
-    p = Path(cwd_arg).absolute()
+    if cwd_arg:
+        _raise_if_secret_path(cwd_arg, "--cwd", display=cwd_arg)
+        p = Path(os.path.abspath(cwd_arg))
+    else:
+        p = Path(os.path.abspath(Path.cwd()))
+    _raise_if_secret_path(str(p), "--cwd", display=cwd_arg or str(p))
     if not p.exists() or not p.is_dir():
         raise PrOpsError("invalid_cwd", f"--cwd が有効なディレクトリではありません: {cwd_arg}")
     if _is_reparse_or_symlink(p):
@@ -1731,7 +1722,7 @@ def build_parser() -> argparse.ArgumentParser:
     status_p.add_argument("--repo", default=None, help="owner/repo 形式のリポジトリ（省略時は origin から解決）")
     status_p.add_argument("--cwd", default=None, help="作業ディレクトリ")
     status_p.add_argument("--check-devin", action="store_true", help="Devin Review API の状態も合わせて照会する")
-    status_p.add_argument("--trigger-devin", action="store_true", help="Devin Review を明示トリガする（--check-devin を含む）")
+    status_p.add_argument("--trigger-devin", action="store_true", help="事前 GET が not_found/stale_commit 時のみ Devin Review を再トリガする（ローカル排他なしのベストエフォートガード、--check-devin を含む）")
     status_p.add_argument("--output", default=None, help="出力結果の保存先パス（UTF-8 BOM なし）")
     status_p.add_argument("--save-pr-json", default=None, help="pr_guardrails / invariant-check 向け PR JSON の保存先パス")
     status_p.add_argument("--guardrail-author", action="append", default=[], help="再発防止策を抽出する信頼済み投稿者 login（複数指定可、省略時は全員許可）")

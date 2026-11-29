@@ -34,7 +34,10 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/pr_ops.py" status --save-pr-json "$env:TEMP/pr.json" --output "$env:TEMP/pr-status.json"
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/pr_guardrails.py" extract --input "$env:TEMP/pr.json" --format summary
+# 事前検証（API キー不要、ペイロード構造と秘密情報検査のみ）
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --dry-run
+# 本実行（GEMINI_API_KEY 設定済み、--dry-run を外して一次プリラベルを取得して保存）
+python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --output "$env:TEMP/triage-prelabel.json"
 ```
 
 3. 未解消に見える指摘は修正方針を立てる前に次の 3 点で反証側から妥当性と副作用を点検する。
@@ -101,14 +104,14 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scrip
 ## Stage 3 後：Devin Review 状態確認と再レビューループ
 
 PR 改善ループ（`/goal` 等）でコミットを push した直後は、GitHub GraphQL だけでは「0 件完了」と「解析中または未実行」を区別できない。
-`pr_ops.py status --check-devin`（または事前 GET ガード付き再トリガの `--trigger-devin`）を呼び出し、Devin API の完了状態と GitHub GraphQL の未 Resolve スレッド件数を突き合わせて次手を決める。
+`pr_ops.py status --check-devin`（または事前 GET によるベストエフォートガード付き再トリガの `--trigger-devin`）を呼び出し、Devin API の完了状態と GitHub GraphQL の未 Resolve スレッド件数を突き合わせて次手を決める。
 前提として、2026 年 11 月時点の Devin API v3（Pro プラン実機確認済み）では組織スコープの `/v3/organizations/{org_id}/pr-reviews` を使用し、エンタープライズ専用の `/v3/enterprise/pr-reviews` は使わない。
 このエンドポイントは指摘件数を返さないため、0 件完了の確定には GitHub GraphQL との併用が必須であり、`DEVIN_API_KEY` と `DEVIN_ORG_ID` は環境変数のみから読み取り、チャット、ログ、CLI 引数へ実値を出力しない。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/pr_ops.py" status --check-devin
-# 自動起動待ち後も not_found のとき、またはユーザー明示指示時のみ（同一 commit_sha あたり最大 1 回、事前 GET が not_found / stale_commit 時のみ POST）
+# 自動起動待ち後も not_found のとき、またはユーザー明示指示時のみ（運用上限として同一 commit_sha あたり最大 1 回、事前 GET が not_found / stale_commit 時のみ POST するベストエフォートガード）
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/pr_ops.py" status --trigger-devin
 python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scripts/check_devin_review.py" --pr-url "https://github.com/<owner>/<repo>/pull/<num>" --commit-sha "<head_sha>" --dry-run
 ```
@@ -117,7 +120,9 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scrip
 
 1. **`completed`（`can_conclude_clean: true`）**：保留合意分を除く未 Resolve スレッドが 0 件であれば完了として改善ループを終了し、新規未処理スレッドが 1 件以上あれば下記「収束上限とピンポン防止」に従い次ラウンドの Stage 1 へ進む。
 2. **`in_progress` または `stale_commit`**：解析中または前コミットの結果が残っている状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
-3. **`not_found`（HTTP 404）**：push 後の自動起動待ち（30 秒から 60 秒）ののち再照会しても `not_found` が解消しない場合、またはユーザーから明示指示がある場合に限り、同一 `commit_sha` あたり最大 1 回だけ `--trigger-devin`（または `check_devin_review.py --trigger`）を実行してよい。
+3. **`not_found`（HTTP 404）**：push 後の自動起動待ち（30 秒から 60 秒）ののち再照会しても `not_found` が解消しない場合、またはユーザーから明示指示がある場合に限り、エージェント側の運用上限として同一 `commit_sha` あたり最大 1 回だけ `--trigger-devin`（または `check_devin_review.py --trigger`）を実行してよい。
+   - `pr_ops.py status --trigger-devin` の事前 GET ガードはローカルロックや永続状態を持たないベストエフォートガードであり、並行セッション間の近接実行による二重 POST を完全には排他できない。
+   - API 側が競合で HTTP `409` を返した場合は `check_devin_review.py` が `already_running`（終了コード `0`）として吸収するが、同時 POST 競合時の厳密なサーバー側冪等性は未検証である。
 4. **`fallback_github_only`（環境変数未設定）**：Devin API キーまたは組織 ID が未登録のため終了コード `0` でフォールバックし、従来の GitHub GraphQL 監視のみを継続する。
 5. **`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：未知ステータス（ジョブ失敗やキャンセル等）またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
 

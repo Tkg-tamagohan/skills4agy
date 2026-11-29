@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""triage_decision1.py の単体テスト（P3-01〜P3-20）。
+"""triage_decision1.py の単体テスト（P3-01〜P3-21）。
 
 外部ネットワーク通信を行わず、モック opener 注入と一時ディレクトリを用いて
 ドライラン、3 区分プリラベル、dispatch_mode 抽出と後方互換、信頼度・要確認エスカレーション、
@@ -1560,6 +1560,113 @@ class TestTriageDecision1(unittest.TestCase):
                     self.assertIn("Array body wins", by_id["PRR_dup"])
                     self.assertNotIn("PR json duplicate should be skipped", by_id["PRR_dup"])
                     self.assertIn("@reviewer [CHANGES_REQUESTED]\nOverall review body", by_id["PRR_new"])
+
+    def test_P3_21_blocks_secret_path_normalization_bypass_and_secret_cwd(self) -> None:
+        """P3-21: .aws/./credentials 等の正規化回避、機密ディレクトリを cwd とした --cwd . / 相対出力、.. 経由合成、_write_utf8_file 直接防御を拒否する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            aws_dir = tmp_dir / ".aws"
+            (aws_dir / "sub").mkdir(parents=True)
+            aws_creds = aws_dir / "credentials"
+            aws_creds.write_text("AWS_ORIGINAL_CONTENT\n", encoding="utf-8")
+            env_local_dir = tmp_dir / ".env.local"
+            env_local_dir.mkdir(parents=True)
+            safe_dir = tmp_dir / "safe_dir"
+            safe_dir.mkdir(parents=True)
+
+            reviews_path = tmp_dir / "reviews.json"
+            reviews_path.write_text("[]", encoding="utf-8")
+
+            # (a) . / .. を挟んだ正規化バイパスを拒否し、実在 .aws/credentials を上書きさせない
+            for bypass_out in (
+                ".aws/./credentials",
+                ".aws/sub/../credentials",
+                "safe_dir/../.aws/credentials",
+            ):
+                with self.subTest(bypass_out=bypass_out):
+                    code, _, err = _run_cli(
+                        ["--input", str(reviews_path), "--cwd", str(tmp_dir), "--output", bypass_out, "--dry-run"],
+                        env={},
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("blocked_secret_path", err)
+            self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_ORIGINAL_CONTENT\n")
+
+            # (b) _write_utf8_file 直接呼び出しでも正規化後の機密パスへの書き込みを遮断する
+            with self.assertRaises(td.TriageError) as ctx:
+                td._write_utf8_file(tmp_dir / ".aws" / "." / "credentials", "overwritten")
+            self.assertEqual(ctx.exception.code, "blocked_secret_path")
+            self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_ORIGINAL_CONTENT\n")
+
+            # (c) .aws 配下をカレントディレクトリにした場合の --cwd . と相対パス読み書きを拒否する
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(aws_dir)
+                code_cwd, _, err_cwd = _run_cli(
+                    ["--input", str(reviews_path), "--cwd", ".", "--dry-run"],
+                    env={},
+                )
+                self.assertEqual(code_cwd, 2)
+                self.assertIn("blocked_secret_path", err_cwd)
+
+                for rel_out in ("credentials", "out.json"):
+                    code_rel, _, err_rel = _run_cli(
+                        ["--input", str(reviews_path), "--output", rel_out, "--dry-run"],
+                        env={},
+                    )
+                    self.assertEqual(code_rel, 2)
+                    self.assertIn("blocked_secret_path", err_rel)
+                self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_ORIGINAL_CONTENT\n")
+                self.assertFalse((aws_dir / "out.json").exists())
+
+                # (d) .env.local 配下をカレントディレクトリにした場合の --cwd . と相対パス読み書きを拒否する
+                os.chdir(env_local_dir)
+                code_env_cwd, _, err_env_cwd = _run_cli(
+                    ["--input", str(reviews_path), "--cwd", ".", "--dry-run"],
+                    env={},
+                )
+                self.assertEqual(code_env_cwd, 2)
+                self.assertIn("secret_env_file", err_env_cwd)
+
+                code_env_out, _, err_env_out = _run_cli(
+                    ["--input", str(reviews_path), "--output", "out.json", "--dry-run"],
+                    env={},
+                )
+                self.assertEqual(code_env_out, 2)
+                self.assertIn("secret_env_file", err_env_out)
+                self.assertFalse((env_local_dir / "out.json").exists())
+
+                code_env_in, _, err_env_in = _run_cli(
+                    ["--input", "out.json", "--dry-run"],
+                    env={},
+                )
+                self.assertEqual(code_env_in, 2)
+                self.assertIn("secret_env_file", err_env_in)
+            finally:
+                os.chdir(prev_cwd)
+
+            # (e) .. を介した結合後パスおよび機密配下サブディレクトリへの --cwd 指定を拒否する
+            code_sub_cwd, _, err_sub_cwd = _run_cli(
+                ["--input", str(reviews_path), "--cwd", str(aws_dir / "sub"), "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_sub_cwd, 2)
+            self.assertIn("blocked_secret_path", err_sub_cwd)
+
+            code_dotdot_aws, _, err_dotdot_aws = _run_cli(
+                ["--input", str(reviews_path), "--cwd", str(safe_dir), "--output", "../.aws/credentials", "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_dotdot_aws, 2)
+            self.assertIn("blocked_secret_path", err_dotdot_aws)
+            self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_ORIGINAL_CONTENT\n")
+
+            code_dotdot_env, _, err_dotdot_env = _run_cli(
+                ["--input", str(reviews_path), "--cwd", str(safe_dir), "--output", "../.env.local/out.json", "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_dotdot_env, 2)
+            self.assertIn("secret_env_file", err_dotdot_env)
 
 
 if __name__ == "__main__":

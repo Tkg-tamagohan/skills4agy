@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""decision_hygiene.py の単体テスト（テスト ID: DH-01–DH-07）。
+"""decision_hygiene.py の単体テスト（テスト ID: DH-01–DH-08）。
 
 境界条件、複数行 PEM ブロックと単独ヘッダのマスク、生値と URL エンコード値のマスク、
 Windows/POSIX 両パスの .env 判定、stdio UTF-8 再設定、およびトークンパターン抽出を検証する。
@@ -220,6 +220,38 @@ class TestDecisionHygiene(unittest.TestCase):
                 ("root.tags[1].sub", "t2"),
             ],
         )
+
+    def test_dh08_classify_secret_path_lexical_normalization_and_ads(self) -> None:
+        """DH-08: classify_secret_path が字句正規化と ADS 剥離で .aws/./credentials や .env.local/. 等を遮断し雛形を許可する。"""
+        expected_cases = [
+            (".aws/./credentials", "secret"),
+            (".aws/sub/../credentials", "secret"),
+            ("safe/../.aws/credentials", "secret"),
+            (r"C:\Users\demo\.aws\.\credentials", "secret"),
+            ("/tmp/test/.aws", "secret"),
+            ("/tmp/test/.aws/.", "secret"),
+            (".ssh/id_rsa::$DATA", "secret"),
+            ("keys/server.pem::$DATA", "secret"),
+            (".env::$DATA", "env"),
+            ("/tmp/test/.env.local", "env"),
+            (".env.local/.", "env"),
+            (".env/../safe.json", "env"),
+        ]
+        for raw_path, expected in expected_cases:
+            with self.subTest(raw_path=raw_path):
+                self.assertEqual(dh.classify_secret_path(raw_path), expected)
+
+        allowed_cases = [
+            ".env.example",
+            "config/.env.local.example",
+            "safe/../.env.example",
+            "src/app.py",
+            "a/./b/c.json",
+            "my_repo/.aws_ignore/file.json",
+        ]
+        for raw_path in allowed_cases:
+            with self.subTest(allowed_path=raw_path):
+                self.assertIsNone(dh.classify_secret_path(raw_path))
 
 
 if __name__ == "__main__":

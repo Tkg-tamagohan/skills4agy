@@ -2406,6 +2406,69 @@ class TestPrOpsHardening(unittest.TestCase):
                     self.assertEqual(payload["devin_review"]["decision"], "triggered")
                     self.assertNotIn("trigger_skipped_reason", payload["devin_review"])
 
+    def test_trg_05_non_secret_path_blocks_lexical_normalization_bypass_and_secret_cwd(self) -> None:
+        """TRG-05: pr_ops.py の _validate_non_secret_path / _resolve_cwd が字句正規化バイパスと機密ディレクトリ cwd を遮断する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            aws_dir = tmp_dir / ".aws"
+            (aws_dir / "sub").mkdir(parents=True)
+            aws_creds = aws_dir / "credentials"
+            aws_creds.write_text("AWS_KEEP\n", encoding="utf-8")
+            env_local_dir = tmp_dir / ".env.local"
+            env_local_dir.mkdir(parents=True)
+            safe_dir = tmp_dir / "safe"
+            safe_dir.mkdir(parents=True)
+
+            # 1. . / .. を挟んだ正規化バイパスおよび cwd との合成結果を直接ヘルパーと CLI 双方で拒否する
+            for bad_rel, expected_err in (
+                (".aws/./credentials", "blocked_secret_path"),
+                (".aws/sub/../credentials", "blocked_secret_path"),
+                ("safe/../.aws/credentials", "blocked_secret_path"),
+                (".env.local/./out.json", "blocked_env_path"),
+                ("safe/../.env.local/out.json", "blocked_env_path"),
+            ):
+                with self.subTest(bad_rel=bad_rel):
+                    with self.assertRaises(pr_ops.PrOpsError) as ctx:
+                        pr_ops._validate_non_secret_path(bad_rel, "--output", cwd=tmp_dir)
+                    self.assertEqual(ctx.exception.code, expected_err)
+
+                    code, _, stderr = _run_cli_capture(
+                        ["status", "--pr", "1", "--cwd", str(tmp_dir), "--output", bad_rel],
+                        runner=lambda *_a: pr_ops.CmdResult(0, "", ""),
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"[ERROR:{expected_err}]", stderr)
+
+            # 2. .aws や .env.local 配下での _resolve_cwd(".") および相対パス指定を拒否する
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(aws_dir)
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_aws_cwd:
+                    pr_ops._resolve_cwd(".")
+                self.assertEqual(ctx_aws_cwd.exception.code, "blocked_secret_path")
+
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_aws_out:
+                    pr_ops._validate_non_secret_path("out.json", "--output")
+                self.assertEqual(ctx_aws_out.exception.code, "blocked_secret_path")
+
+                os.chdir(env_local_dir)
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_env_cwd:
+                    pr_ops._resolve_cwd(".")
+                self.assertEqual(ctx_env_cwd.exception.code, "blocked_env_path")
+
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_env_out:
+                    pr_ops._validate_non_secret_path("out.json", "--save-pr-json")
+                self.assertEqual(ctx_env_out.exception.code, "blocked_env_path")
+            finally:
+                os.chdir(prev_cwd)
+
+            # 3. 安全なコントロールパスと雛形 .env.example は引き続き許可される
+            resolved_safe = pr_ops._validate_non_secret_path("safe/out.json", "--output", cwd=tmp_dir)
+            self.assertEqual(resolved_safe, Path(os.path.abspath(tmp_dir / "safe" / "out.json")))
+            resolved_example = pr_ops._validate_non_secret_path(".env.example", "--input", cwd=tmp_dir)
+            self.assertEqual(resolved_example, Path(os.path.abspath(tmp_dir / ".env.example")))
+            self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_KEEP\n")
+
 
 if __name__ == "__main__":
     unittest.main()
