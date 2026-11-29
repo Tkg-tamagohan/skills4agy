@@ -476,6 +476,20 @@ def _validate_commit_sha(raw: str | None) -> str | None:
     return val.lower()
 
 
+def _validate_guardrail_authors(raw_authors: list[str] | None) -> list[str] | None:
+    if not raw_authors:
+        return None
+    cleaned: list[str] = []
+    for author in raw_authors:
+        if not isinstance(author, str) or not author.strip():
+            raise PrOpsError(
+                "invalid_argument",
+                "--guardrail-author には空文字や空白のみの値は指定できません。",
+            )
+        cleaned.append(author.strip())
+    return cleaned
+
+
 def _resolve_cwd(cwd_arg: str | None) -> Path:
     if not cwd_arg:
         return Path.cwd()
@@ -807,8 +821,13 @@ def _format_status_summary(payload: dict[str, Any]) -> str:
     ]
     devin = payload.get("devin_review")
     if isinstance(devin, dict):
+        skip_note = (
+            f" | trigger_skipped_reason={devin['trigger_skipped_reason']}"
+            if devin.get("trigger_skipped_reason")
+            else ""
+        )
         lines.append(
-            f"Devin Review: decision={devin.get('decision')} | can_conclude_clean={devin.get('can_conclude_clean')} | exit_code={payload.get('devin_review_exit_code')}"
+            f"Devin Review: decision={devin.get('decision')} | can_conclude_clean={devin.get('can_conclude_clean')} | exit_code={payload.get('devin_review_exit_code')}{skip_note}"
         )
     if pr.get("body_control_char_found"):
         lines.append("WARNING: PR 本文に想定外の ASCII 制御文字または単独 CR が含まれています。")
@@ -817,6 +836,7 @@ def _format_status_summary(payload: dict[str, Any]) -> str:
 
 def handle_status(args: argparse.Namespace, *, runner: CommandRunner) -> int:
     cwd = _resolve_cwd(args.cwd)
+    guardrail_authors = _validate_guardrail_authors(getattr(args, "guardrail_author", None))
     out_target = _validate_non_secret_path(args.output, "--output", cwd=cwd) if args.output else None
     save_pr_target = _validate_non_secret_path(args.save_pr_json, "--save-pr-json", cwd=cwd) if args.save_pr_json else None
 
@@ -828,11 +848,11 @@ def handle_status(args: argparse.Namespace, *, runner: CommandRunner) -> int:
         repo,
         cwd,
         runner,
-        fields="number,url,title,state,headRefName,headRefOid,baseRefName,body,comments,reviews,statusCheckRollup",
+        fields="number,url,title,state,author,headRefName,headRefOid,baseRefName,body,comments,reviews,statusCheckRollup",
     )
     graphql_head, thread_nodes = _fetch_review_threads_graphql(owner, repo_name, pr_num, cwd, runner)
 
-    sources = pr_guardrails.load_pr_sources(pr_data)
+    sources = pr_guardrails.load_pr_sources(pr_data, authors=guardrail_authors)
     guardrail_result = pr_guardrails.merge_guardrails(sources)
     checks_summary = _summarize_checks(pr_data.get("statusCheckRollup"))
     unresolved_threads = [t for t in thread_nodes if not t["isResolved"]]
@@ -871,13 +891,35 @@ def handle_status(args: argparse.Namespace, *, runner: CommandRunner) -> int:
     if args.check_devin or args.trigger_devin:
         if not COMMIT_SHA_RE.fullmatch(head_oid):
             raise PrOpsError("invalid_head_oid", f"PR の headRefOid を取得できませんでした: {head_oid!r}")
-        devin_payload, devin_code = _run_devin_check(
-            pr_url=pr_url,
-            commit_sha=head_oid,
-            trigger=bool(args.trigger_devin),
-            cwd=cwd,
-            runner=runner,
-        )
+        if args.trigger_devin:
+            precheck_payload, precheck_code = _run_devin_check(
+                pr_url=pr_url,
+                commit_sha=head_oid,
+                trigger=False,
+                cwd=cwd,
+                runner=runner,
+            )
+            precheck_decision = str(precheck_payload.get("decision") or "").strip()
+            if precheck_decision in {"not_found", "stale_commit"}:
+                devin_payload, devin_code = _run_devin_check(
+                    pr_url=pr_url,
+                    commit_sha=head_oid,
+                    trigger=True,
+                    cwd=cwd,
+                    runner=runner,
+                )
+            else:
+                devin_payload = dict(precheck_payload)
+                devin_payload["trigger_skipped_reason"] = f"precheck_{precheck_decision or 'unknown'}"
+                devin_code = precheck_code
+        else:
+            devin_payload, devin_code = _run_devin_check(
+                pr_url=pr_url,
+                commit_sha=head_oid,
+                trigger=False,
+                cwd=cwd,
+                runner=runner,
+            )
         payload["devin_review"] = devin_payload
         payload["devin_review_exit_code"] = devin_code
 
@@ -890,6 +932,7 @@ def handle_status(args: argparse.Namespace, *, runner: CommandRunner) -> int:
                 "url": pr_url,
                 "title": masked_payload["pr"]["title"],
                 "state": masked_payload["pr"]["state"],
+                "author": pr_data.get("author"),
                 "headRefName": masked_payload["pr"]["headRefName"],
                 "headRefOid": head_oid,
                 "baseRefName": masked_payload["pr"]["baseRefName"],
@@ -1138,6 +1181,7 @@ def _build_combined_worktree_diff(
 
 def handle_invariant_check(args: argparse.Namespace, *, runner: CommandRunner) -> int:
     cwd = _resolve_cwd(args.cwd)
+    guardrail_authors = _validate_guardrail_authors(getattr(args, "guardrail_author", None))
     for extra_rule in args.rules or []:
         _validate_non_secret_path(extra_rule, "--rules", cwd=cwd)
 
@@ -1155,9 +1199,9 @@ def handle_invariant_check(args: argparse.Namespace, *, runner: CommandRunner) -
         )
     else:
         repo, pr_num = _resolve_repo_and_pr(args.repo, args.pr, cwd, runner)
-        pr_data = _fetch_pr_view(pr_num, repo, cwd, runner, fields="body,comments,reviews")
+        pr_data = _fetch_pr_view(pr_num, repo, cwd, runner, fields="author,body,comments,reviews")
 
-    sources = pr_guardrails.load_pr_sources(pr_data)
+    sources = pr_guardrails.load_pr_sources(pr_data, authors=guardrail_authors)
     guardrails_result = pr_guardrails.merge_guardrails(sources)
     if args.strict_guardrails and guardrails_result["warnings"]:
         raise PrOpsError(
@@ -1328,6 +1372,7 @@ def _collect_triage_plan(
 
 def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> int:
     cwd = _resolve_cwd(args.cwd)
+    guardrail_authors = _validate_guardrail_authors(getattr(args, "guardrail_author", None))
     commit_sha = _validate_commit_sha(args.commit_sha)
     replies, resolve_only, summary_text, guardrail_items, collapsible = _collect_triage_plan(args, cwd, commit_sha)
 
@@ -1337,7 +1382,7 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
     repo, pr_num = _resolve_repo_and_pr(args.repo, args.pr, cwd, runner)
     owner, repo_name = repo.split("/", 1)
 
-    existing_pr = _fetch_pr_view(pr_num, repo, cwd, runner, fields="headRefOid,body,comments,reviews")
+    existing_pr = _fetch_pr_view(pr_num, repo, cwd, runner, fields="author,headRefOid,body,comments,reviews")
     remote_head = str(existing_pr.get("headRefOid") or "").strip().lower()
     effective_sha = commit_sha
     if commit_sha is not None:
@@ -1358,7 +1403,7 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
     guardrails_block: str | None = None
     guardrail_warnings: list[str] = []
     if guardrail_items is not None:
-        existing_sources = pr_guardrails.load_pr_sources(existing_pr)
+        existing_sources = pr_guardrails.load_pr_sources(existing_pr, authors=guardrail_authors)
         existing_result = pr_guardrails.merge_guardrails(existing_sources)
         try:
             guardrails_block, guardrail_warnings = pr_guardrails.render_guardrail_block(
@@ -1472,8 +1517,8 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
     exit_code = EXIT_OK
     if args.verify:
         head_after, threads_after = _fetch_review_threads_graphql(owner, repo_name, pr_num, cwd, runner)
-        pr_after = _fetch_pr_view(pr_num, repo, cwd, runner, fields="body,comments,reviews")
-        sources_after = pr_guardrails.load_pr_sources(pr_after)
+        pr_after = _fetch_pr_view(pr_num, repo, cwd, runner, fields="author,body,comments,reviews")
+        sources_after = pr_guardrails.load_pr_sources(pr_after, authors=guardrail_authors)
         merged_after = pr_guardrails.merge_guardrails(sources_after)
         unresolved_after = [t["id"] for t in threads_after if not t["isResolved"]]
 
@@ -1487,18 +1532,30 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
         control_char_found = any(_has_unexpected_control_chars(text) for text in verify_texts)
 
         commit_match = (head_after.lower() == effective_sha) if effective_sha is not None else None
+        failed_resolve_ids = sorted(set(resolved_ids) & set(unresolved_after))
+        requested_resolves_applied = len(failed_resolve_ids) == 0
+        head_unchanged = (head_after.lower() == remote_head) if remote_head else True
+        require_zero_unresolved = bool(getattr(args, "require_zero_unresolved", False))
+        zero_unresolved_ok = (len(unresolved_after) == 0) if require_zero_unresolved else True
         guardrails_strict_ok = len(merged_after["warnings"]) == 0
         verification_ok = (
             guardrails_strict_ok
             and not ufffd_found
             and not control_char_found
             and (commit_match is not False)
+            and head_unchanged
+            and requested_resolves_applied
+            and zero_unresolved_ok
         )
         result["verification"] = {
             "head_ref_oid": head_after,
             "commit_sha_match": commit_match,
+            "head_unchanged_during_apply": head_unchanged,
             "unresolved_count": len(unresolved_after),
             "unresolved_thread_ids": unresolved_after,
+            "failed_resolve_thread_ids": failed_resolve_ids,
+            "requested_resolves_applied": requested_resolves_applied,
+            "require_zero_unresolved": require_zero_unresolved,
             "guardrails_strict_ok": guardrails_strict_ok,
             "guardrails_warnings": merged_after["warnings"],
             "guardrails_active_count": merged_after["active_count"],
@@ -1677,6 +1734,7 @@ def build_parser() -> argparse.ArgumentParser:
     status_p.add_argument("--trigger-devin", action="store_true", help="Devin Review を明示トリガする（--check-devin を含む）")
     status_p.add_argument("--output", default=None, help="出力結果の保存先パス（UTF-8 BOM なし）")
     status_p.add_argument("--save-pr-json", default=None, help="pr_guardrails / invariant-check 向け PR JSON の保存先パス")
+    status_p.add_argument("--guardrail-author", action="append", default=[], help="再発防止策を抽出する信頼済み投稿者 login（複数指定可、省略時は全員許可）")
     status_p.add_argument("--format", choices=("json", "summary"), default="json", help="標準出力形式（既定: json）")
 
     inv_p = subparsers.add_parser("invariant-check", help="PR 内再発防止策を抽出し invariant-gate で差分を検査する")
@@ -1688,6 +1746,7 @@ def build_parser() -> argparse.ArgumentParser:
     inv_p.add_argument("--cwd", default=None, help="作業ディレクトリ")
     inv_p.add_argument("--rules", action="append", default=[], help="追加ルール Markdown パス（複数指定可）")
     inv_p.add_argument("--preset", action="append", default=[], help="追加プリセット名（複数指定可）")
+    inv_p.add_argument("--guardrail-author", action="append", default=[], help="再発防止策を抽出する信頼済み投稿者 login（複数指定可、省略時は全員許可）")
     inv_p.add_argument("--dry-run", action="store_true", help="invariant-gate をドライラン実行する")
     inv_p.add_argument("--strict-guardrails", action="store_true", help="再発防止策抽出の警告をエラーとして終了コード 2 で止める")
     inv_p.add_argument("--format", choices=("json", "table"), default="json", help="invariant-gate 出力形式")
@@ -1699,8 +1758,10 @@ def build_parser() -> argparse.ArgumentParser:
     apply_p.add_argument("--plan", default=None, help="返信・Resolve・サマリ定義 JSON ファイルパス")
     apply_p.add_argument("--summary-file", default=None, help="サマリコメント本文 Markdown ファイルパス")
     apply_p.add_argument("--guardrails-items", default=None, help="再発防止策項目 JSON ファイルパス")
+    apply_p.add_argument("--guardrail-author", action="append", default=[], help="既存再発防止策の採番時に参照する信頼済み投稿者 login（複数指定可、省略時は全員許可）")
     apply_p.add_argument("--collapsible", action="store_true", help="再発防止策ブロックを <details> 折りたたみ形式にする")
     apply_p.add_argument("--commit-sha", default=None, help="プレースホルダ置換に使う確定コミット SHA（7〜40 桁 16 進）")
+    apply_p.add_argument("--require-zero-unresolved", action="store_true", help="事後検証で未 Resolve スレッドが 0 件であることを必須にする")
     apply_p.add_argument("--no-verify", dest="verify", action="store_false", help="反映後の GraphQL 再取得・strict 復元検証をスキップする")
     apply_p.set_defaults(verify=True)
     apply_p.add_argument("--dry-run", action="store_true", help="GitHub を変更せず適用内容をプレビューする")

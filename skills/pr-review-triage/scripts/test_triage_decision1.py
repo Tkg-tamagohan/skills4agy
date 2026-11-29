@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 
@@ -768,6 +769,251 @@ class TestTriageDecision1(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
             parsed = json.loads(proc.stdout.decode("utf-8"))
             self.assertEqual(parsed["items"][0]["id"], "JP-1")
+
+    def test_P3_14_from_pr_status_json_extracts_threads_snippets_and_commits(self) -> None:
+        """P3-14: pr-status.json と --pr-json / --cwd / --output 連携で未 Resolve スレッド、総評、前後15行スニペット、直近コミットを抽出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            app_file = repo_dir / "src" / "app.py"
+            app_lines = [f"line_{i:02d} = {i}" for i in range(1, 51)]
+            app_file.write_text("\n".join(app_lines) + "\n", encoding="utf-8", newline="\n")
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/app.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "feat: add app module"], check=True, capture_output=True)
+
+            status_payload = {
+                "ok": True,
+                "review_threads": {
+                    "total": 2,
+                    "unresolved_count": 1,
+                    "unresolved": [
+                        {
+                            "id": "PRRT_open_1",
+                            "isResolved": False,
+                            "path": "src/app.py",
+                            "line": None,
+                            "originalLine": 25,
+                            "comments": [
+                                {"author": {"login": "devin"}, "body": "First finding on line 25"},
+                                {"author": {"login": "me"}, "body": "Middle discussion"},
+                                {"author": {"login": "devin"}, "body": "Latest follow-up on line 25"},
+                            ],
+                        }
+                    ],
+                    "nodes": [
+                        {
+                            "id": "PRRT_open_1",
+                            "isResolved": False,
+                            "path": "src/app.py",
+                            "line": None,
+                            "originalLine": 25,
+                            "comments": [{"author": {"login": "devin"}, "body": "First finding"}],
+                        },
+                        {
+                            "id": "PRRT_closed_2",
+                            "isResolved": True,
+                            "path": "src/app.py",
+                            "line": 5,
+                            "originalLine": 5,
+                            "comments": [{"author": {"login": "devin"}, "body": "Already resolved"}],
+                        },
+                    ],
+                },
+            }
+            pr_payload = {
+                "reviews": [
+                    {
+                        "id": "PRR_body_1",
+                        "author": {"login": "reviewer"},
+                        "state": "CHANGES_REQUESTED",
+                        "body": "Please double-check retry limits across modules.",
+                    },
+                    {
+                        "id": "PRR_guardrails_only",
+                        "author": {"login": "bot"},
+                        "state": "COMMENTED",
+                        "body": (
+                            "<!-- pr-review-triage:guardrails:v1 -->\n"
+                            "- [PRG-001] (active) 対象: `src/**` | ルール: ガード維持\n"
+                            "<!-- /pr-review-triage:guardrails:v1 -->\n"
+                        ),
+                    },
+                    {
+                        "id": "PRR_empty",
+                        "author": {"login": "bot"},
+                        "state": "APPROVED",
+                        "body": "   \n",
+                    },
+                ]
+            }
+
+            status_path = tmp_dir / "pr-status.json"
+            pr_path = tmp_dir / "pr.json"
+            out_path = tmp_dir / "out" / "triage-dry.json"
+            status_path.write_text(json.dumps(status_payload, ensure_ascii=False), encoding="utf-8")
+            pr_path.write_text(json.dumps(pr_payload, ensure_ascii=False), encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "--input",
+                    str(status_path),
+                    "--pr-json",
+                    str(pr_path),
+                    "--cwd",
+                    str(repo_dir),
+                    "--output",
+                    str(out_path),
+                    "--dry-run",
+                ],
+                env={},
+            )
+            self.assertEqual(code, 0, msg=err)
+            report = json.loads(out)
+            self.assertEqual(report["item_count"], 2)
+            self.assertEqual([it["id"] for it in report["items"]], ["PRRT_open_1", "PRR_body_1"])
+
+            thread_item = report["items"][0]
+            self.assertEqual(thread_item["source"], "review_thread")
+            self.assertEqual(thread_item["line"], 25)
+            thread_text = thread_item["payload"]["input"][0]["text"]
+            self.assertIn("First finding on line 25", thread_text)
+            self.assertIn("Latest follow-up on line 25", thread_text)
+            self.assertNotIn("Middle discussion", thread_text)
+            self.assertIn("10: line_10 = 10", thread_text)
+            self.assertIn("40: line_40 = 40", thread_text)
+            self.assertNotIn("9: line_09 = 9", thread_text)
+            self.assertNotIn("41: line_41 = 41", thread_text)
+            self.assertIn("feat: add app module", thread_text)
+
+            review_item = report["items"][1]
+            self.assertEqual(review_item["source"], "review_body")
+            self.assertIn("Please double-check retry limits across modules.", review_item["payload"]["input"][0]["text"])
+
+            self.assertTrue(out_path.exists())
+            raw_out_bytes = out_path.read_bytes()
+            self.assertFalse(raw_out_bytes.startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(json.loads(raw_out_bytes.decode("utf-8")), report)
+
+    def test_P3_15_from_pr_status_blocks_path_traversal_symlink_and_secret_files(self) -> None:
+        """P3-15: 危険パス・リパースポイント・秘密ファイル・2MB 超・バイナリの読み取りを拒否し code_snippet=None とし、空辞書 {} は exit 2 とする。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            outside_file = tmp_dir / "outside.py"
+            outside_file.write_text("SECRET_OUTSIDE = 1\n", encoding="utf-8")
+
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "keys").mkdir(parents=True)
+            (repo_dir / "sub").mkdir(parents=True)
+            (repo_dir / ".env").write_text("API_KEY=plain_value\n", encoding="utf-8")
+            (repo_dir / "keys" / "server.pem").write_text("PRIVATE DATA\n", encoding="utf-8")
+            (repo_dir / "sub" / "linked.py").write_text("LINKED_SECRET_BODY = 1\n", encoding="utf-8")
+            (repo_dir / "bin.dat").write_bytes(b"ELF\x00\x01\x02")
+            (repo_dir / "huge.py").write_text("x = 1\n" * 400_000, encoding="utf-8")
+
+            # 1. 空辞書 {} は --input / --stdin ともに exit 2
+            empty_dict_path = tmp_dir / "empty.json"
+            empty_dict_path.write_text("{}", encoding="utf-8")
+            code_empty_file, _, err_empty_file = _run_cli(["--input", str(empty_dict_path), "--dry-run"], env={})
+            self.assertEqual(code_empty_file, 2)
+            self.assertIn("invalid_input_schema", err_empty_file)
+
+            code_empty_stdin, _, err_empty_stdin = _run_cli(["--stdin", "--dry-run"], env={}, stdin_text="{}")
+            self.assertEqual(code_empty_stdin, 2)
+            self.assertIn("invalid_input_schema", err_empty_stdin)
+
+            # 2. 危険パスのスレッド群は安全に code_snippet=None へフォールバックする
+            status_payload = {
+                "review_threads": {
+                    "unresolved": [
+                        {"id": "T_TRAVERSAL", "path": "../outside.py", "line": 1, "comments": [{"body": "check traversal"}]},
+                        {"id": "T_ABS", "path": str(outside_file), "line": 1, "comments": [{"body": "check abs"}]},
+                        {"id": "T_ENV", "path": ".env", "line": 1, "comments": [{"body": "check env"}]},
+                        {"id": "T_PEM", "path": "keys/server.pem", "line": 1, "comments": [{"body": "check pem"}]},
+                        {"id": "T_SYMLINK", "path": "sub/linked.py", "line": 1, "comments": [{"body": "check link"}]},
+                        {"id": "T_BIN", "path": "bin.dat", "line": 1, "comments": [{"body": "check binary"}]},
+                        {"id": "T_HUGE", "path": "huge.py", "line": 1, "comments": [{"body": "check huge"}]},
+                    ]
+                }
+            }
+            status_path = tmp_dir / "pr-status.json"
+            status_path.write_text(json.dumps(status_payload, ensure_ascii=False), encoding="utf-8")
+
+            orig_is_reparse = td._is_reparse_or_symlink
+
+            def fake_is_reparse(p: Path) -> bool:
+                if p.name == "linked.py":
+                    return True
+                return orig_is_reparse(p)
+
+            with mock.patch.object(td, "_is_reparse_or_symlink", side_effect=fake_is_reparse):
+                code, out, err = _run_cli(
+                    ["--input", str(status_path), "--cwd", str(repo_dir), "--dry-run"],
+                    env={},
+                )
+            self.assertEqual(code, 0, msg=err)
+            report = json.loads(out)
+            self.assertEqual(report["item_count"], 7)
+            for entry in report["items"]:
+                text = entry["payload"]["input"][0]["text"]
+                self.assertNotIn("Code Snippet:", text, msg=f"{entry['id']} leaked snippet")
+                self.assertNotIn("SECRET_OUTSIDE", text)
+                self.assertNotIn("API_KEY=plain_value", text)
+                self.assertNotIn("LINKED_SECRET_BODY", text)
+
+            # 3. 安全パスの code_snippet に秘密トークンが含まれる場合は送信前に exit 2 で遮断する
+            fake_gh_token = "ghp_" + "Z" * 30
+            (repo_dir / "src").mkdir(exist_ok=True)
+            (repo_dir / "src" / "leak.py").write_text(f'TOKEN = "{fake_gh_token}"\n', encoding="utf-8")
+            leak_status = tmp_dir / "leak-status.json"
+            leak_status.write_text(
+                json.dumps(
+                    {
+                        "review_threads": {
+                            "unresolved": [
+                                {"id": "T_LEAK", "path": "src/leak.py", "line": 1, "comments": [{"body": "check"}]}
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_leak, _, err_leak = _run_cli(
+                ["--input", str(leak_status), "--cwd", str(repo_dir), "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_leak, 2)
+            self.assertIn("secret_detected", err_leak)
+            self.assertNotIn(fake_gh_token, err_leak)
+
+            # 4. --pr-json / --output の .env 指定および --pr-json リパースポイントは exit 2 で拒否する
+            code_pr_env, _, err_pr_env = _run_cli(
+                ["--input", str(status_path), "--pr-json", str(repo_dir / ".env"), "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_pr_env, 2)
+            self.assertIn("secret_env_file", err_pr_env)
+
+            code_out_env, _, err_out_env = _run_cli(
+                ["--input", str(status_path), "--output", str(repo_dir / ".env"), "--dry-run"],
+                env={},
+            )
+            self.assertEqual(code_out_env, 2)
+            self.assertIn("secret_env_file", err_out_env)
+
+            pr_json_link = tmp_dir / "pr_link.json"
+            pr_json_link.write_text('{"reviews": []}', encoding="utf-8")
+            with mock.patch.object(td, "_is_reparse_or_symlink", side_effect=lambda p: p.name == "pr_link.json"):
+                code_link, _, err_link = _run_cli(
+                    ["--input", str(status_path), "--pr-json", str(pr_json_link), "--dry-run"],
+                    env={},
+                )
+            self.assertEqual(code_link, 2)
+            self.assertIn("symlink_rejected", err_link)
 
 
 if __name__ == "__main__":
