@@ -11,8 +11,13 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import ntpath
 import os
 from pathlib import Path
+import posixpath
+import re
+import stat
+import subprocess
 import sys
 from typing import Any, Callable
 
@@ -92,7 +97,34 @@ DISPATCH_MODE_CRITERIA: dict[str, str] = {
     ),
 }
 
-SECRET_PATTERNS = decision_hygiene.SECRET_DETECT_PATTERNS
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    *decision_hygiene.SECRET_DETECT_PATTERNS,
+    ("Bearer トークン", decision_hygiene.BEARER_TOKEN_RE),
+)
+
+MAX_SNIPPET_FILE_BYTES = 2 * 1024 * 1024
+SNIPPET_CONTEXT_LINES = 15
+PRIVATE_KEY_EXACT_NAMES = decision_hygiene.PRIVATE_KEY_EXACT_NAMES
+PRIVATE_KEY_EXTENSIONS = decision_hygiene.PRIVATE_KEY_EXTENSIONS
+SENSITIVE_PATH_DIRS = decision_hygiene.SENSITIVE_PATH_DIRS
+WINDOWS_RESERVED_DEVICE_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?=/|$)")
+COMMIT_OID_40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+GUARDRAILS_BLOCK_RE = re.compile(
+    r"<!--\s*pr-review-triage:guardrails:v1\s*-->.*?<!--\s*/pr-review-triage:guardrails:v1\s*-->",
+    re.DOTALL,
+)
 
 
 class TriageError(RuntimeError):
@@ -107,7 +139,11 @@ class TriageError(RuntimeError):
 
 def mask_secret(text: str, secret: str | None = None) -> str:
     """エラー出力等から API キーおよび秘密トークン実値をマスクする。"""
-    return decision_hygiene.mask_secret(text, secret)
+    return decision_hygiene.mask_secrets(
+        text,
+        secrets=(secret,) if secret else (),
+        extra_patterns=(decision_hygiene.BEARER_TOKEN_RE,),
+    )
 
 
 def scan_text_for_secrets(text: str) -> list[str]:
@@ -207,6 +243,777 @@ def normalize_review_items(raw_items: Any) -> list[dict[str, Any]]:
             }
         )
     return normalized
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """パスがシンボリックリンクまたは Windows リパースポイントか判定する。"""
+    try:
+        if os.path.islink(path):
+            return True
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if reparse_flag:
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & reparse_flag:
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _has_reparse_in_relative_walk(anchor: Path, rel_path: Path) -> bool:
+    """anchor から rel_path を辿る各既存セグメントにリンク/リパースポイントがないか検査する。"""
+    cur = anchor
+    if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+        return True
+    for part in rel_path.parts:
+        if not part or part == ".":
+            continue
+        if part == "..":
+            cur = cur.parent
+            if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+                return True
+            continue
+        cur = cur / part
+        if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
+def _has_reparse_from_root(target: Path) -> bool:
+    """ルートから対象までの全既存セグメント（絶対パス内 '..' 畳み込み前と abspath 後の双方）を検査する。"""
+    raw_parts = target.parts
+    if target.is_absolute() and raw_parts:
+        if _has_reparse_in_relative_walk(Path(raw_parts[0]), Path(*raw_parts[1:]) if len(raw_parts) > 1 else Path(".")):
+            return True
+    abs_path = Path(os.path.abspath(target))
+    parts = abs_path.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+        return True
+    for seg in parts[1:]:
+        cur = cur / seg
+        if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
+def _check_windows_path_hazards(
+    raw_path: str,
+    *,
+    allow_drive_prefix: bool,
+    allow_dot_nav: bool,
+) -> str | None:
+    """Windows ADS (:<stream>)、予約デバイス名、末尾空白・末尾ドットを OS 非依存で検査する。"""
+    norm = raw_path.replace("\\", "/")
+    if allow_drive_prefix and DRIVE_PREFIX_RE.match(norm):
+        rest = norm[2:]
+    else:
+        rest = norm
+    if ":" in rest:
+        return "colon_or_ads"
+    for seg in rest.split("/"):
+        if not seg:
+            continue
+        if allow_dot_nav and seg in {".", ".."}:
+            continue
+        if seg.endswith((" ", ".")):
+            return "trailing_space_or_dot"
+        stem = seg.split(".", 1)[0].strip().upper()
+        if stem in WINDOWS_RESERVED_DEVICE_NAMES:
+            return "reserved_device_name"
+    return None
+
+
+def _classify_secret_path(path_str: str) -> str | None:
+    kind = decision_hygiene.classify_secret_path(path_str)
+    if kind == "env":
+        return "secret_env_file"
+    if kind == "secret":
+        return "blocked_secret_path"
+    return None
+
+
+def _raise_if_secret_path(path_str: str, label: str, *, display: str | None = None) -> None:
+    shown = display if display is not None else path_str
+    secret_kind = _classify_secret_path(path_str)
+    if secret_kind == "secret_env_file":
+        raise TriageError(
+            "secret_env_file",
+            f"機密環境ファイル (.env) は {label} に指定できません: {shown}",
+            exit_code=2,
+        )
+    if secret_kind == "blocked_secret_path":
+        raise TriageError(
+            "blocked_secret_path",
+            f"秘密鍵または資格情報ファイルを {label} に指定できません: {shown}",
+            exit_code=2,
+        )
+
+
+def _resolve_cwd(cwd_arg: str | None) -> Path | None:
+    if cwd_arg is None:
+        return None
+    if not cwd_arg.strip():
+        raise TriageError("invalid_argument", "--cwd が空です。", exit_code=2)
+    if any(ord(ch) < 32 for ch in cwd_arg):
+        raise TriageError("invalid_cwd", "--cwd に制御文字が含まれています。", exit_code=2)
+    trimmed_left = cwd_arg.lstrip()
+    _raise_if_secret_path(trimmed_left, "--cwd", display=cwd_arg)
+    hazard = _check_windows_path_hazards(trimmed_left, allow_drive_prefix=True, allow_dot_nav=True)
+    if hazard is not None:
+        raise TriageError("invalid_cwd", f"--cwd に使用できないパス形式が含まれています: {cwd_arg}", exit_code=2)
+
+    raw_path = Path(trimmed_left)
+    if not raw_path.is_absolute():
+        if _has_reparse_from_root(Path.cwd()) or _has_reparse_in_relative_walk(Path.cwd(), raw_path):
+            raise TriageError("symlink_rejected", f"--cwd にシンボリックリンク/リパースポイントは指定できません: {cwd_arg}", exit_code=2)
+    p = Path(os.path.abspath(raw_path))
+    if _has_reparse_from_root(raw_path) or _has_reparse_from_root(p):
+        raise TriageError("symlink_rejected", f"--cwd にシンボリックリンク/リパースポイントは指定できません: {cwd_arg}", exit_code=2)
+    _raise_if_secret_path(str(p), "--cwd", display=cwd_arg)
+    if not p.exists() or not p.is_dir():
+        raise TriageError("invalid_cwd", f"--cwd が有効なディレクトリではありません: {cwd_arg}", exit_code=2)
+    return p
+
+
+def _resolve_cli_path(path_str: str, label: str, *, cwd: Path | None = None) -> Path:
+    if not path_str or not path_str.strip():
+        raise TriageError("invalid_path", f"{label} が空です。", exit_code=2)
+    trimmed_left = path_str.lstrip()
+    if trimmed_left.strip() == "-":
+        raise TriageError("invalid_path", f"{label} に '-' は指定できません。", exit_code=2)
+    if any(ord(ch) < 32 for ch in path_str):
+        raise TriageError("invalid_path", f"{label} に制御文字が含まれています。", exit_code=2)
+
+    _raise_if_secret_path(trimmed_left, label, display=path_str)
+
+    hazard = _check_windows_path_hazards(trimmed_left, allow_drive_prefix=True, allow_dot_nav=True)
+    if hazard is not None:
+        raise TriageError(
+            "invalid_path",
+            f"{label} に使用できないパス形式（ADS・予約デバイス名・末尾ドット/空白等）が含まれています: {path_str}",
+            exit_code=2,
+        )
+
+    base_cwd = cwd if cwd is not None else Path.cwd()
+    path = Path(trimmed_left)
+    if not path.is_absolute():
+        if _has_reparse_from_root(base_cwd) or _has_reparse_in_relative_walk(base_cwd, path):
+            raise TriageError(
+                "symlink_rejected",
+                f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+                exit_code=2,
+            )
+        target = base_cwd / path
+    else:
+        target = path
+    if _has_reparse_from_root(target):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+            exit_code=2,
+        )
+    norm_target = Path(os.path.abspath(target))
+    if _has_reparse_from_root(norm_target):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+            exit_code=2,
+        )
+    _raise_if_secret_path(str(norm_target), label, display=path_str)
+    return norm_target
+
+
+def _read_json_file_checked(path: Path, label: str) -> Any:
+    if not path.exists() or not path.is_file():
+        raise TriageError("input_read_error", f"{label} が見つからないか通常ファイルではありません: {path}", exit_code=2)
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise TriageError("input_read_error", f"{label} を読み込めません: {exc}", exit_code=2) from exc
+
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        raise TriageError("bom_rejected", f"{label} に UTF-8 BOM が含まれています（BOM なし UTF-8 のみ許可）: {path}", exit_code=2)
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise TriageError("bom_rejected", f"{label} に UTF-16 BOM が含まれています（BOM なし UTF-8 のみ許可）: {path}", exit_code=2)
+
+    try:
+        raw_text = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise TriageError("invalid_input_encoding", f"入力ファイルは UTF-8 としてデコードできません: {exc}", exit_code=2) from exc
+
+    try:
+        return json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise TriageError("invalid_json", f"入力 JSON の構文が不正です: {exc}", exit_code=2) from exc
+
+
+def _write_utf8_file(target: Path, content: str) -> None:
+    norm_target = Path(os.path.abspath(target))
+    _raise_if_secret_path(str(norm_target), "--output", display=str(target))
+    if _has_reparse_from_root(target) or _has_reparse_from_root(norm_target):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは --output に指定できません: {target}",
+            exit_code=2,
+        )
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized and not normalized.endswith("\n"):
+        normalized += "\n"
+    try:
+        norm_target.parent.mkdir(parents=True, exist_ok=True)
+        norm_target.write_text(normalized, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise TriageError("output_write_error", f"出力ファイルへ書き込めません ({norm_target}): {exc}", exit_code=2) from exc
+
+
+def _validate_safe_repo_rel_parts(raw_path: str) -> list[str] | None:
+    if not raw_path or not raw_path.strip() or any(ord(ch) < 32 for ch in raw_path):
+        return None
+    if ":" in raw_path:
+        return None
+    trimmed_left = raw_path.lstrip()
+    norm = trimmed_left.replace("\\", "/")
+    if norm.startswith("/") or Path(trimmed_left).is_absolute() or ntpath.isabs(trimmed_left) or posixpath.isabs(norm):
+        return None
+    raw_segments = norm.split("/")
+    if ".." in raw_segments:
+        return None
+    if _check_windows_path_hazards(norm, allow_drive_prefix=False, allow_dot_nav=True) is not None:
+        return None
+    rel_parts = [seg for seg in raw_segments if seg and seg != "."]
+    if not rel_parts:
+        return None
+    if _classify_secret_path("/".join(rel_parts)) is not None:
+        return None
+    return rel_parts
+
+
+def _has_reparse_along_rel_path(cwd: Path, rel_parts: list[str]) -> bool:
+    cur = cwd
+    for part in rel_parts:
+        cur = cur / part
+        if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
+def _extract_valid_head_oid(status_data: dict[str, Any]) -> str | None:
+    pr_obj = status_data.get("pr")
+    if not isinstance(pr_obj, dict):
+        return None
+    raw = pr_obj.get("headRefOid")
+    if isinstance(raw, str) and COMMIT_OID_40_RE.fullmatch(raw.strip()):
+        return raw.strip().lower()
+    return None
+
+
+def _resolve_git_repo_top(cwd: Path) -> Path | None:
+    if _has_reparse_from_root(cwd):
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            shell=False,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    top = Path(proc.stdout.strip())
+    if not top.exists() or not top.is_dir() or _has_reparse_from_root(top):
+        return None
+    dot_git = top / ".git"
+    if os.path.lexists(dot_git) and _is_reparse_or_symlink(dot_git):
+        return None
+    return top
+
+
+def _read_safe_code_snippet(
+    cwd: Path,
+    rel_parts: list[str],
+    target_line: int | None,
+    *,
+    head_oid: str | None = None,
+    repo_top: Path | None = None,
+) -> str | None:
+    if head_oid is None or not COMMIT_OID_40_RE.fullmatch(head_oid):
+        return None
+    if _has_reparse_along_rel_path(cwd, rel_parts):
+        return None
+    top = repo_top if repo_top is not None else _resolve_git_repo_top(cwd)
+    if top is None:
+        return None
+    if top != cwd and _has_reparse_along_rel_path(top, rel_parts):
+        return None
+    rel_posix = "/".join(rel_parts)
+
+    try:
+        tree_proc = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "-C",
+                str(top),
+                "-c",
+                "core.quotePath=false",
+                "ls-tree",
+                "-z",
+                "-l",
+                head_oid,
+                "--",
+                rel_posix,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            shell=False,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    if tree_proc.returncode != 0 or not tree_proc.stdout:
+        return None
+
+    blob_size: int | None = None
+    for entry in tree_proc.stdout.split("\0"):
+        if "\t" not in entry:
+            continue
+        meta, entry_path = entry.split("\t", 1)
+        if entry_path != rel_posix:
+            continue
+        meta_parts = meta.split()
+        if len(meta_parts) < 4:
+            return None
+        mode, obj_type, _oid, size_str = meta_parts[0], meta_parts[1], meta_parts[2], meta_parts[3]
+        if mode not in {"100644", "100755"} or obj_type != "blob":
+            return None
+        try:
+            blob_size = int(size_str)
+        except ValueError:
+            return None
+        break
+    if blob_size is None or blob_size > MAX_SNIPPET_FILE_BYTES:
+        return None
+
+    try:
+        show_proc = subprocess.run(
+            ["git", "-C", str(top), "show", f"{head_oid}:{rel_posix}"],
+            capture_output=True,
+            text=False,
+            shell=False,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if show_proc.returncode != 0:
+        return None
+    raw_bytes = show_proc.stdout
+    if len(raw_bytes) > MAX_SNIPPET_FILE_BYTES or b"\x00" in raw_bytes:
+        return None
+    try:
+        text = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+
+    lines = text.splitlines()
+    if not lines:
+        return None
+    if target_line is not None and target_line >= 1:
+        center = min(target_line, len(lines))
+        start = max(1, center - SNIPPET_CONTEXT_LINES)
+        end = min(len(lines), center + SNIPPET_CONTEXT_LINES)
+    else:
+        start = 1
+        end = min(len(lines), 1 + 2 * SNIPPET_CONTEXT_LINES)
+    return "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(start, end + 1))
+
+
+def _get_recent_commits(
+    cwd: Path,
+    rel_parts: list[str],
+    *,
+    head_oid: str | None = None,
+    repo_top: Path | None = None,
+) -> list[str]:
+    if head_oid is None or not COMMIT_OID_40_RE.fullmatch(head_oid):
+        return []
+    if _has_reparse_along_rel_path(cwd, rel_parts):
+        return []
+    top = repo_top if repo_top is not None else _resolve_git_repo_top(cwd)
+    if top is None:
+        return []
+    if top != cwd and _has_reparse_along_rel_path(top, rel_parts):
+        return []
+    rel_posix = "/".join(rel_parts)
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "--literal-pathspecs",
+                "-C",
+                str(top),
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "-n",
+                "5",
+                "--oneline",
+                head_oid,
+                "--",
+                rel_posix,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _extract_actor_login(entry: dict[str, Any]) -> str:
+    actor = entry.get("author")
+    if isinstance(actor, dict):
+        login = actor.get("login") or actor.get("name")
+        if isinstance(login, str) and login.strip():
+            return login.strip()
+    elif isinstance(actor, str) and actor.strip():
+        return actor.strip()
+    return ""
+
+
+def extract_review_body_items_from_pr_data(
+    pr_data: dict[str, Any],
+    *,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """pr.json の reviews からレビュー総評本文（guardrails:v1 のみ除外）を抽出し、重複 ID をスキップする。"""
+    if not isinstance(pr_data, dict):
+        raise TriageError(
+            "invalid_input_schema",
+            "--pr-json のトップレベルは JSON オブジェクトである必要があります。",
+        )
+    raw_reviews = pr_data.get("reviews")
+    if raw_reviews is None:
+        review_list: list[Any] = []
+    elif isinstance(raw_reviews, dict) and isinstance(raw_reviews.get("nodes"), list):
+        review_list = raw_reviews["nodes"]
+    elif isinstance(raw_reviews, list):
+        review_list = raw_reviews
+    else:
+        raise TriageError(
+            "invalid_input_schema",
+            "--pr-json 内の reviews は配列または nodes を持つオブジェクトである必要があります。",
+        )
+
+    seen_ids: set[str] = set(exclude_ids) if exclude_ids else set()
+    items: list[dict[str, Any]] = []
+    for r_idx, rev in enumerate(review_list):
+        if not isinstance(rev, dict):
+            continue
+        raw_body = rev.get("body")
+        if not isinstance(raw_body, str):
+            continue
+        stripped_body = GUARDRAILS_BLOCK_RE.sub("", raw_body).strip()
+        if not stripped_body:
+            continue
+
+        raw_rev_id = rev.get("id")
+        if not isinstance(raw_rev_id, bool) and raw_rev_id is not None and str(raw_rev_id).strip():
+            rev_id = str(raw_rev_id).strip()
+        else:
+            rev_id = f"PRR_{r_idx + 1}"
+
+        if rev_id in seen_ids:
+            continue
+        seen_ids.add(rev_id)
+
+        author = _extract_actor_login(rev)
+        state = rev.get("state")
+        state_str = state.strip() if isinstance(state, str) and state.strip() else ""
+        header_parts = [p for p in (f"@{author}" if author else "", f"[{state_str}]" if state_str else "") if p]
+        if header_parts:
+            full_body = f"{' '.join(header_parts)}\n{stripped_body}"
+        else:
+            full_body = stripped_body
+
+        items.append(
+            {
+                "id": rev_id,
+                "source": "review_body",
+                "path": None,
+                "line": None,
+                "comment_body": full_body,
+                "code_snippet": None,
+                "recent_commits": [],
+            }
+        )
+    return items
+
+
+def _fit_snippet_to_budget(
+    code_snippet: str,
+    *,
+    target_line: int | None,
+    allowed_chars: int,
+) -> str | None:
+    """秘密情報検査済みのコード抜粋を、レビュー対象行を最優先で残しつつ文字数枠へ収める。"""
+    if not code_snippet or allowed_chars < 64:
+        return None
+    if len(code_snippet) <= allowed_chars:
+        return code_snippet
+
+    snippet_lines = code_snippet.splitlines()
+    if not snippet_lines:
+        return None
+
+    center_idx = 0
+    if target_line is not None:
+        target_prefix = f"{target_line}: "
+        for idx, entry in enumerate(snippet_lines):
+            if entry.startswith(target_prefix):
+                center_idx = idx
+                break
+
+    trunc_marker = "... [truncated to fit --max-chars]"
+    target_entry = snippet_lines[center_idx]
+    if len(target_entry) > allowed_chars:
+        avail = allowed_chars - len("\n" + trunc_marker)
+        if avail < 32:
+            return None
+        return target_entry[:avail] + "\n" + trunc_marker
+
+    reserve_for_markers = 2 * (len(trunc_marker) + 1)
+    budget = allowed_chars - reserve_for_markers
+    if len(target_entry) > budget:
+        # 対象行単体で枠の大半を使う場合は対象行のみを無加工で返す
+        parts = [target_entry]
+        if center_idx > 0 and len(target_entry) + len(trunc_marker) + 1 <= allowed_chars:
+            parts.insert(0, trunc_marker)
+        if center_idx < len(snippet_lines) - 1 and sum(len(p) for p in parts) + len(parts) - 1 + len(trunc_marker) + 1 <= allowed_chars:
+            parts.append(trunc_marker)
+        return "\n".join(parts)
+
+    start_idx = center_idx
+    end_idx = center_idx
+    used = len(target_entry)
+    can_go_up = True
+    can_go_down = True
+
+    while can_go_up or can_go_down:
+        progressed = False
+        if can_go_up:
+            if start_idx > 0:
+                cand = snippet_lines[start_idx - 1]
+                if used + 1 + len(cand) <= budget:
+                    start_idx -= 1
+                    used += 1 + len(cand)
+                    progressed = True
+                else:
+                    can_go_up = False
+            else:
+                can_go_up = False
+        if can_go_down:
+            if end_idx < len(snippet_lines) - 1:
+                cand = snippet_lines[end_idx + 1]
+                if used + 1 + len(cand) <= budget:
+                    end_idx += 1
+                    used += 1 + len(cand)
+                    progressed = True
+                else:
+                    can_go_down = False
+            else:
+                can_go_down = False
+        if not progressed:
+            break
+
+    selected = snippet_lines[start_idx : end_idx + 1]
+    if start_idx > 0:
+        selected.insert(0, trunc_marker)
+    if end_idx < len(snippet_lines) - 1:
+        selected.append(trunc_marker)
+    return "\n".join(selected)
+
+
+def extract_items_from_status_payload(
+    status_data: dict[str, Any],
+    *,
+    pr_data: dict[str, Any] | None = None,
+    cwd: Path | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> list[dict[str, Any]]:
+    """pr_ops.py status 出力（と任意の pr.json / cwd）からレビュー指摘配列を構築する。"""
+    rt = status_data.get("review_threads")
+    if not isinstance(rt, dict) or not isinstance(rt.get("unresolved"), list):
+        raise TriageError(
+            "invalid_input_schema",
+            "入力 JSON のトップレベルはレビュー指摘の配列、または pr_ops.py status の出力オブジェクトである必要があります。",
+        )
+
+    head_oid = _extract_valid_head_oid(status_data)
+    repo_top = _resolve_git_repo_top(cwd) if (cwd is not None and head_oid is not None) else None
+
+    items: list[dict[str, Any]] = []
+    for idx, thread in enumerate(rt["unresolved"]):
+        if not isinstance(thread, dict):
+            raise TriageError(
+                "invalid_input_schema",
+                f"review_threads.unresolved[{idx}] は JSON オブジェクトである必要があります。",
+            )
+        if thread.get("isResolved") is True:
+            continue
+
+        raw_id = thread.get("id")
+        if isinstance(raw_id, bool) or raw_id is None or not str(raw_id).strip():
+            raise TriageError(
+                "invalid_input_schema",
+                f"review_threads.unresolved[{idx}].id は空でない文字列または整数が必要です。",
+            )
+        tid = str(raw_id).strip()
+
+        raw_path = thread.get("path")
+        if raw_path is not None and not isinstance(raw_path, str):
+            raise TriageError(
+                "invalid_input_schema",
+                f"review_threads.unresolved[{idx}].path は文字列または null である必要があります。",
+            )
+        clean_path = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else None
+
+        raw_line = thread.get("line")
+        raw_orig = thread.get("originalLine")
+        is_outdated = thread.get("isOutdated") is True
+        has_current_line = isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 0
+        has_orig_line = isinstance(raw_orig, int) and not isinstance(raw_orig, bool) and raw_orig >= 0
+
+        resolved_line: int | None = None
+        skip_snippet_outdated = False
+        outdated_prefix = ""
+        if is_outdated and not has_current_line:
+            skip_snippet_outdated = True
+            if has_orig_line:
+                outdated_prefix = f"[outdated: originalLine={raw_orig} (現行 HEAD で行位置未確定のため抜粋省略)]\n"
+        elif isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
+            resolved_line = raw_line
+        elif has_orig_line:
+            resolved_line = raw_orig
+        elif isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line == 0:
+            resolved_line = 0
+
+        raw_comments = thread.get("comments")
+        if raw_comments is None:
+            comment_nodes: list[Any] = []
+        elif isinstance(raw_comments, dict) and isinstance(raw_comments.get("nodes"), list):
+            comment_nodes = raw_comments["nodes"]
+        elif isinstance(raw_comments, list):
+            comment_nodes = raw_comments
+        else:
+            raise TriageError(
+                "invalid_input_schema",
+                f"review_threads.unresolved[{idx}].comments の形式が不正です。",
+            )
+
+        formatted_comments: list[str] = []
+        for c in comment_nodes:
+            if not isinstance(c, dict):
+                continue
+            body = c.get("body")
+            if not isinstance(body, str) or not body.strip():
+                continue
+            author = _extract_actor_login(c)
+            cleaned_body = body.strip()
+            formatted_comments.append(f"@{author}: {cleaned_body}" if author else cleaned_body)
+
+        if len(formatted_comments) >= 2:
+            comment_body = f"{formatted_comments[0]}\n\n[最新返信]\n{formatted_comments[-1]}"
+        elif len(formatted_comments) == 1:
+            comment_body = formatted_comments[0]
+        else:
+            comment_body = "(empty comment)"
+        if outdated_prefix:
+            comment_body = outdated_prefix + comment_body
+
+        code_snippet: str | None = None
+        recent_commits: list[str] = []
+        if cwd is not None and head_oid is not None and repo_top is not None and isinstance(raw_path, str) and raw_path.strip():
+            rel_parts = _validate_safe_repo_rel_parts(raw_path)
+            if rel_parts is not None:
+                recent_commits = _get_recent_commits(
+                    cwd,
+                    rel_parts,
+                    head_oid=head_oid,
+                    repo_top=repo_top,
+                )
+                if not skip_snippet_outdated:
+                    code_snippet = _read_safe_code_snippet(
+                        cwd,
+                        rel_parts,
+                        resolved_line,
+                        head_oid=head_oid,
+                        repo_top=repo_top,
+                    )
+                    if code_snippet:
+                        secret_labels = scan_text_for_secrets(code_snippet)
+                        if secret_labels:
+                            joined = ", ".join(secret_labels)
+                            raise TriageError(
+                                "secret_detected",
+                                f"指摘 {tid} の code_snippet に秘密情報パターン（{joined}）が含まれているため送信を遮断しました。",
+                                exit_code=2,
+                            )
+                        probe_item = {
+                            "id": tid,
+                            "source": "review_thread",
+                            "path": clean_path,
+                            "line": resolved_line,
+                            "comment_body": comment_body,
+                            "code_snippet": None,
+                            "recent_commits_text": _format_recent_commits(recent_commits),
+                        }
+                        base_len = len(build_item_input_text(probe_item))
+                        wrapper_overhead = len("\nCode Snippet:\n```\n\n```\n")
+                        allowed = max_chars - base_len - wrapper_overhead
+                        if len(code_snippet) > allowed:
+                            code_snippet = _fit_snippet_to_budget(
+                                code_snippet,
+                                target_line=resolved_line,
+                                allowed_chars=allowed,
+                            )
+
+        items.append(
+            {
+                "id": tid,
+                "source": "review_thread",
+                "path": clean_path,
+                "line": resolved_line,
+                "comment_body": comment_body,
+                "code_snippet": code_snippet,
+                "recent_commits": recent_commits,
+            }
+        )
+
+    if pr_data is not None:
+        seen_ids = {it["id"] for it in items}
+        items.extend(extract_review_body_items_from_pr_data(pr_data, exclude_ids=seen_ids))
+
+    return items
 
 
 def build_item_input_text(item: dict[str, Any]) -> str:
@@ -531,8 +1338,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="PR レビュー指摘を Gemini Decision 1 で並列プリラベルする Stage 1 トリアージ CLI"
     )
-    parser.add_argument("--input", default=None, help="レビュー指摘配列を格納した UTF-8 JSON ファイルパス")
-    parser.add_argument("--stdin", action="store_true", help="標準入力から UTF-8 JSON 配列を読み込む")
+    parser.add_argument("--input", default=None, help="レビュー指摘配列または pr_ops.py status 出力 JSON ファイルパス")
+    parser.add_argument("--stdin", action="store_true", help="標準入力から UTF-8 JSON を読み込む")
+    parser.add_argument("--pr-json", default=None, help="レビュー総評本文を補完抽出する PR JSON ファイルパス（配列入力と status JSON 入力の双方で有効、ID 重複時は入力側を優先）")
+    parser.add_argument("--cwd", default=None, help="status JSON の pr.headRefOid 基準で code_snippet と recent_commits を取得するローカルリポジトリのディレクトリ")
+    parser.add_argument("--output", default=None, help="結果 JSON または Markdown 表の保存先パス（BOM なし UTF-8）")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="Decisions API エンドポイント URL")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="HTTP タイムアウト秒数（既定: 30）")
@@ -574,24 +1384,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_raw_input(args: argparse.Namespace, stdin_text: str | None) -> Any:
-    if bool(args.input) == bool(args.stdin):
+def _paths_refer_to_same_file(path_a: Path, path_b: Path) -> bool:
+    if os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b)):
+        return True
+    if path_a.exists() and path_b.exists():
+        try:
+            return os.path.samefile(path_a, path_b)
+        except OSError:
+            return False
+    return False
+
+
+def _load_raw_input(
+    args: argparse.Namespace,
+    stdin_text: str | None,
+    *,
+    cwd: Path | None = None,
+    resolved_input_path: Path | None = None,
+) -> Any:
+    if (args.input is not None) == bool(args.stdin):
         raise TriageError(
             "invalid_input_source",
             "--input <path> または --stdin のどちらか一方のみを指定してください。",
             exit_code=2,
         )
+    if args.input is not None:
+        target = resolved_input_path if resolved_input_path is not None else _resolve_cli_path(args.input, "--input", cwd=cwd)
+        return _read_json_file_checked(target, "--input")
     try:
-        if args.input:
-            if decision_hygiene.is_blocked_env_path(args.input):
-                raise TriageError(
-                    "secret_env_file",
-                    f"機密環境ファイル (.env) は --input に指定できません: {args.input}",
-                    exit_code=2,
-                )
-            raw_text = Path(args.input).read_text(encoding="utf-8")
-        else:
-            raw_text = stdin_text if stdin_text is not None else sys.stdin.read()
+        raw_text = stdin_text if stdin_text is not None else sys.stdin.read()
         return json.loads(raw_text)
     except UnicodeDecodeError as exc:
         raise TriageError(
@@ -639,12 +1460,73 @@ def main(
                 exit_code=2,
             )
 
-        raw_data = _load_raw_input(args, stdin_text)
-        items = normalize_review_items(raw_data)
+        cwd = _resolve_cwd(getattr(args, "cwd", None))
+        if (args.input is not None) == bool(args.stdin):
+            raise TriageError(
+                "invalid_input_source",
+                "--input <path> または --stdin のどちらか一方のみを指定してください。",
+                exit_code=2,
+            )
+        input_path = _resolve_cli_path(args.input, "--input", cwd=cwd) if args.input is not None else None
+        out_arg = getattr(args, "output", None)
+        out_target = _resolve_cli_path(out_arg, "--output", cwd=cwd) if out_arg is not None else None
+        pr_json_arg = getattr(args, "pr_json", None)
+        pr_path = _resolve_cli_path(pr_json_arg, "--pr-json", cwd=cwd) if pr_json_arg is not None else None
+
+        if out_target is not None:
+            if input_path is not None and _paths_refer_to_same_file(out_target, input_path):
+                raise TriageError(
+                    "output_overwrites_input",
+                    "--output に --input と同じファイルは指定できません。",
+                    exit_code=2,
+                )
+            if pr_path is not None and _paths_refer_to_same_file(out_target, pr_path):
+                raise TriageError(
+                    "output_overwrites_input",
+                    "--output に --pr-json と同じファイルは指定できません。",
+                    exit_code=2,
+                )
+
+        pr_data: dict[str, Any] | None = None
+        if pr_path is not None:
+            loaded_pr = _read_json_file_checked(pr_path, "--pr-json")
+            if not isinstance(loaded_pr, dict):
+                raise TriageError(
+                    "invalid_input_schema",
+                    "--pr-json のトップレベルは JSON オブジェクトである必要があります。",
+                    exit_code=2,
+                )
+            pr_data = loaded_pr
+
+        raw_data = _load_raw_input(args, stdin_text, cwd=cwd, resolved_input_path=input_path)
+        if isinstance(raw_data, dict) and "review_threads" in raw_data:
+            raw_items = extract_items_from_status_payload(
+                raw_data,
+                pr_data=pr_data,
+                cwd=cwd,
+                max_chars=args.max_chars,
+            )
+            items = normalize_review_items(raw_items)
+        else:
+            items = normalize_review_items(raw_data)
+            if pr_data is not None:
+                existing_ids = {it["id"] for it in items}
+                extra_raw = extract_review_body_items_from_pr_data(pr_data, exclude_ids=existing_ids)
+                items.extend(normalize_review_items(extra_raw))
         prepared: list[tuple[dict[str, Any], dict[str, Any]]] = [
             (item, build_item_payload(item, model=args.model, max_chars=args.max_chars))
             for item in items
         ]
+
+        def emit_output(report_obj: dict[str, Any]) -> None:
+            rendered = (
+                format_triage_table(report_obj)
+                if args.format == "table"
+                else json.dumps(report_obj, ensure_ascii=False, indent=2)
+            )
+            if out_target is not None:
+                _write_utf8_file(out_target, rendered)
+            print(rendered)
 
         if args.dry_run:
             dry_report = {
@@ -662,10 +1544,7 @@ def main(
                     for item, payload in prepared
                 ],
             }
-            if args.format == "table":
-                print(format_triage_table(dry_report))
-            else:
-                print(json.dumps(dry_report, ensure_ascii=False, indent=2))
+            emit_output(dry_report)
             return 0
 
         if not prepared:
@@ -677,10 +1556,7 @@ def main(
                 "deep_review_count": 0,
                 "items": [],
             }
-            if args.format == "table":
-                print(format_triage_table(empty_report))
-            else:
-                print(json.dumps(empty_report, ensure_ascii=False, indent=2))
+            emit_output(empty_report)
             return 0
 
         if not api_key:
@@ -712,10 +1588,7 @@ def main(
             "deep_review_count": deep_count,
             "items": results,
         }
-        if args.format == "table":
-            print(format_triage_table(report))
-        else:
-            print(json.dumps(report, ensure_ascii=False, indent=2))
+        emit_output(report)
         return 0
 
     except TriageError as exc:

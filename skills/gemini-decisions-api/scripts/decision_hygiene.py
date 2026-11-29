@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import posixpath
 import re
 import sys
 from typing import Any
@@ -28,6 +29,21 @@ SAFE_ENV_SUFFIXES: tuple[str, ...] = (
     ".dist",
     ".schema",
 )
+
+PRIVATE_KEY_EXACT_NAMES: frozenset[str] = frozenset(
+    {
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        ".netrc",
+        ".pypirc",
+        ".npmrc",
+    }
+)
+PRIVATE_KEY_EXTENSIONS: tuple[str, ...] = (".pem", ".key", ".p12", ".pfx", ".kdbx")
+SENSITIVE_PATH_DIRS: frozenset[str] = frozenset({".ssh", ".gnupg", ".aws"})
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?=/|$)")
 
 PRIVATE_KEY_BLOCK_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----[\s\S]*?"
@@ -94,6 +110,53 @@ def is_blocked_env_path(path: Path | str) -> bool:
     if name.startswith(".env."):
         return not name.endswith(SAFE_ENV_SUFFIXES)
     return False
+
+
+def _canonicalize_secret_segments(path_part: str) -> list[str]:
+    """パス文字列を `/` 分割し、ADS・末尾空白/ドットを除いた比較用セグメント配列を返す。"""
+    canon_parts: list[str] = []
+    for seg in path_part.split("/"):
+        if not seg:
+            continue
+        cseg = seg.split(":", 1)[0].rstrip(" .").lower()
+        if cseg:
+            canon_parts.append(cseg)
+    return canon_parts
+
+
+def classify_secret_path(path: Path | str) -> str | None:
+    """シンボリックリンクを辿らない字句正規化により、.env 系 ('env') または機密パス ('secret') を判定する。"""
+    raw = str(path).lstrip()
+    if not raw.strip():
+        return None
+    if is_blocked_env_path(raw):
+        return "env"
+
+    slash = raw.replace("\\", "/")
+    rest = slash[2:] if _DRIVE_PREFIX_RE.match(slash) else slash
+
+    norm_rest = posixpath.normpath(rest)
+    norm_parts = _canonicalize_secret_segments(norm_rest)
+    if any(is_blocked_env_path(cseg) for cseg in norm_parts):
+        return "env"
+    base = norm_parts[-1] if norm_parts else ""
+    if base in PRIVATE_KEY_EXACT_NAMES:
+        return "secret"
+    if any(base.endswith(ext) for ext in PRIVATE_KEY_EXTENSIONS):
+        return "secret"
+    joined = "/".join(norm_parts)
+    if joined == ".aws/credentials" or joined.endswith("/.aws/credentials"):
+        return "secret"
+    if any(cseg in SENSITIVE_PATH_DIRS for cseg in norm_parts):
+        return "secret"
+
+    # 正規化前の途中に .env や .ssh / .aws 等を経由した .. トラバーサルも遮断する
+    raw_parts = _canonicalize_secret_segments(rest)
+    if any(is_blocked_env_path(cseg) for cseg in raw_parts):
+        return "env"
+    if any(cseg in SENSITIVE_PATH_DIRS for cseg in raw_parts):
+        return "secret"
+    return None
 
 
 def scan_text_for_secrets(
