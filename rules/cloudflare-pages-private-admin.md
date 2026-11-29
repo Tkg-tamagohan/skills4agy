@@ -11,9 +11,10 @@ description: Cloudflare Pages の公開アプリに非公開の管理ツール�
 ## 手順
 
 1. 保護対象を別 Pages プロジェクトとしてデプロイする。
-2. Cloudflare プラグインの `cloudflare-one` スキルと MCP サーバーを使い、Self-hosted アプリケーションと再利用可能ポリシー（`/access/policies`）でそのドメインを保護する。
+2. Cloudflare プラグイン（`antigravity-plugins-partners/plugin/cloudflare`）と MCP サーバーが利用可能か確認し、未導入なら先に導入（または `search_marketplace` で案内）したうえで、`cloudflare-one` スキルと MCP サーバーを使って Self-hosted アプリケーションと再利用可能ポリシー（`/access/policies`）でそのドメインを保護する。
    - 保護対象にはプレビューデプロイ用の `*.<project>.pages.dev` ワイルドカードも含める。
-   - Zero Trust 組織の初回作成（`one.dash.cloudflare.com`）と許可メールの OTP 受領確認はユーザーへ依頼し、API トークンは最小スコープで分ける（ルール `scoped-secret-provisioning`）。
+   - Zero Trust 組織の初回作成（`one.dash.cloudflare.com`）はユーザーへ依頼し、API トークンは最小スコープで分ける（ルール `scoped-secret-provisioning`）。
+3. 設定後、未認証アクセスが `<team>.cloudflareaccess.com` へ 302 されることと非許可メールでは OTP が届かず進めないことを実機で確認し、許可メールの OTP 受領ログイン確認をユーザーへ依頼する。
 
 ## 対象外
 
