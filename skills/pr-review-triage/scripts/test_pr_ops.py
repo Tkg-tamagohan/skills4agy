@@ -2670,6 +2670,179 @@ class TestPrOpsHardening(unittest.TestCase):
             self.assertFalse(res2["verification"]["guardrails_posted_restored"])
             self.assertEqual(res2["verification"]["missing_posted_guardrail_ids"], ["PRG-001"])
 
+    def test_trg_08_paginates_issue_comments_beyond_100_for_guardrail_numbering_and_verification(self) -> None:
+        """TRG-08: Issue コメント 100 件超の PR で GraphQL ページングにより 101 件目以降の PRG-* 採番と事後復元検証を通過させる。"""
+        head_sha = "1234567890abcdef1234567890abcdef12345678"
+        base_comments = [
+            {
+                "id": f"IC_{idx:03d}",
+                "author": {"login": "dev"},
+                "createdAt": f"2026-11-28T00:{idx // 60:02d}:{idx % 60:02d}Z",
+                "body": (
+                    "<!-- pr-review-triage:guardrails:v1 -->\n"
+                    "- [PRG-001] (active) 対象: `scripts/**` | ルール: 先頭ページルール\n"
+                    "<!-- /pr-review-triage:guardrails:v1 -->"
+                )
+                if idx == 50
+                else f"noise comment {idx}",
+            }
+            for idx in range(1, 101)
+        ]
+        page2_comments: list[dict[str, object]] = [
+            {
+                "id": "IC_101",
+                "author": {"login": "dev"},
+                "createdAt": "2026-11-28T02:00:00Z",
+                "body": (
+                    "<!-- pr-review-triage:guardrails:v1 -->\n"
+                    "- [PRG-011] (active) 対象: `skills/**` | ルール: 2ページ目の既存ルール\n"
+                    "<!-- /pr-review-triage:guardrails:v1 -->"
+                ),
+            }
+        ]
+        gql_comment_cursors: list[str | None] = []
+
+        def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                # gh pr view --json comments の 100 件上限を再現（101 件目以降は返さない）
+                return pr_ops.CmdResult(
+                    0,
+                    json.dumps(
+                        {
+                            "number": 42,
+                            "url": "https://github.com/octo/repo/pull/42",
+                            "title": "101+ comments test",
+                            "state": "OPEN",
+                            "author": {"login": "dev"},
+                            "headRefName": "feat/paging",
+                            "headRefOid": head_sha,
+                            "baseRefName": "main",
+                            "body": "",
+                            "comments": base_comments,
+                            "reviews": [],
+                            "statusCheckRollup": [],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "",
+                )
+            if cmd[:3] == ["gh", "pr", "comment"]:
+                bf_idx = cmd.index("--body-file")
+                page2_comments.append(
+                    {
+                        "id": f"IC_{101 + len(page2_comments)}",
+                        "author": {"login": "dev"},
+                        "createdAt": "2026-11-29T01:00:00Z",
+                        "body": Path(cmd[bf_idx + 1]).read_text(encoding="utf-8"),
+                    }
+                )
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo/pull/42#issuecomment-102\n", "")
+            if cmd[:3] == ["gh", "api", "graphql"]:
+                payload = json.loads(input_text or "{}")
+                query = payload.get("query") or ""
+                variables = payload.get("variables") or {}
+                if "reviewThreads" in query:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps(
+                            {
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "headRefOid": head_sha,
+                                            "reviewThreads": {
+                                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                "nodes": [],
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        "",
+                    )
+                if "comments(" in query:
+                    cursor = variables.get("cursor")
+                    gql_comment_cursors.append(cursor)
+                    if cursor is None:
+                        return pr_ops.CmdResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "data": {
+                                        "repository": {
+                                            "pullRequest": {
+                                                "comments": {
+                                                    "pageInfo": {"hasNextPage": True, "endCursor": "CUR_100"},
+                                                    "nodes": base_comments,
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                ensure_ascii=False,
+                            ),
+                            "",
+                        )
+                    if cursor == "CUR_100":
+                        return pr_ops.CmdResult(
+                            0,
+                            json.dumps(
+                                {
+                                    "data": {
+                                        "repository": {
+                                            "pullRequest": {
+                                                "comments": {
+                                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                    "nodes": page2_comments,
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                ensure_ascii=False,
+                            ),
+                            "",
+                        )
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps(
+                    {
+                        "summary_comment": "102件目サマリ",
+                        "guardrail_items": [
+                            {"scope": "skills/**", "rule": "101件目以降のページング復元", "evidence": "commit {{COMMIT_SHORT}}"}
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. status でも 2 ページ目の PRG-011 を取得し next_id=PRG-012 になる
+            c_st, out_st, err_st = _run_cli_capture(["status", "--pr", "42", "--cwd", tmp], runner=fake_runner)
+            self.assertEqual(c_st, 0, err_st)
+            st_json = json.loads(out_st)
+            self.assertEqual([g["id"] for g in st_json["guardrails"]["active"]], ["PRG-001", "PRG-011"])
+            self.assertEqual(st_json["guardrails"]["next_id"], "PRG-012")
+            self.assertEqual(gql_comment_cursors, [None, "CUR_100"])
+
+            # 2. apply-triage 本実行で PRG-012 が 102 件目（2 ページ目）に投稿されても事後検証で復元され exit 0
+            c_ap, out_ap, err_ap = _run_cli_capture(
+                ["apply-triage", "--pr", "42", "--cwd", tmp, "--plan", str(plan_path), "--commit-sha", head_sha],
+                runner=fake_runner,
+            )
+            self.assertEqual(c_ap, 0, err_ap)
+            ap_json = json.loads(out_ap)
+            self.assertTrue(ap_json["ok"])
+            self.assertTrue(ap_json["verification"]["guardrails_posted_restored"])
+            self.assertEqual(ap_json["verification"]["missing_posted_guardrail_ids"], [])
+            self.assertEqual(ap_json["verification"]["guardrails_active_count"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

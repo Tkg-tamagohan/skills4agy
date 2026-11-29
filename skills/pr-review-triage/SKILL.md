@@ -124,7 +124,7 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scrip
    - `pr_ops.py status --trigger-devin` の事前 GET ガードはローカルロックや永続状態を持たないベストエフォートガードであり、並行セッション間の近接実行による二重 POST を完全には排他できない。
    - API 側が競合で HTTP `409` を返した場合は `check_devin_review.py` が `already_running`（終了コード `0`）として吸収するが、同時 POST 競合時の厳密なサーバー側冪等性は未検証である。
 4. **`fallback_github_only`（環境変数未設定）**：Devin API キーまたは組織 ID が未登録のため終了コード `0` でフォールバックし、従来の GitHub GraphQL 監視のみを継続する。
-5. **`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：未知ステータス（ジョブ失敗やキャンセル等）またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
+5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--trigger-devin` 実行時に認証情報未設定で返る `config_error`（終了コード `2`、ルール `scoped-secret-provisioning` に従い設定を案内）、未知ステータス（ジョブ失敗やキャンセル等）、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
 
 再レビューループの迎合スパイラルを防ぐため、次の収束基準を守る。
 

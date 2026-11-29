@@ -193,6 +193,29 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
 }
 """.strip()
 
+ISSUE_COMMENTS_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $cursor) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          id
+          author {
+            login
+          }
+          createdAt
+          body
+        }
+      }
+    }
+  }
+}
+""".strip()
+
 ADD_THREAD_REPLY_MUTATION = """
 mutation($threadId: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, body: $body}) {
@@ -655,10 +678,67 @@ def _run_gh_json(args: list[str], cwd: Path, runner: CommandRunner, *, input_obj
         raise PrOpsError("gh_invalid_json", f"gh 出力の JSON パースに失敗しました: {exc}") from exc
 
 
+def _fetch_issue_comments_graphql(
+    owner: str,
+    repo_name: str,
+    pr_num: int,
+    cwd: Path,
+    runner: CommandRunner,
+) -> list[dict[str, Any]]:
+    cursor: str | None = None
+    comments: list[dict[str, Any]] = []
+
+    for _page_idx in range(MAX_GRAPHQL_PAGES):
+        variables: dict[str, Any] = {
+            "owner": owner,
+            "repo": repo_name,
+            "number": pr_num,
+            "cursor": cursor,
+        }
+        resp = _run_gh_json(
+            ["api", "graphql", "--input", "-"],
+            cwd,
+            runner,
+            input_obj={"query": ISSUE_COMMENTS_QUERY, "variables": variables},
+        )
+        if not isinstance(resp, dict) or resp.get("errors"):
+            raise PrOpsError(
+                "graphql_error",
+                f"GraphQL Issue コメント取得エラー: {_mask(str(resp.get('errors') if isinstance(resp, dict) else resp))}",
+            )
+        pr_node = ((resp.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not isinstance(pr_node, dict):
+            raise PrOpsError("graphql_error", "GraphQL 応答に pullRequest が含まれていません。")
+        conn = pr_node.get("comments") or {}
+        for node in conn.get("nodes") or []:
+            if isinstance(node, dict):
+                comments.append(node)
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            return comments
+        cursor = page_info.get("endCursor")
+        if not cursor:
+            raise PrOpsError("graphql_truncated", "GraphQL comments ページングカーソルが欠落しています。")
+
+    raise PrOpsError(
+        "graphql_truncated",
+        f"PR #{pr_num} の Issue コメントページ数が上限 ({MAX_GRAPHQL_PAGES}) を超えました。",
+    )
+
+
 def _fetch_pr_view(pr_num: int, repo: str, cwd: Path, runner: CommandRunner, *, fields: str) -> dict[str, Any]:
     data = _run_gh_json(["pr", "view", str(pr_num), "--repo", repo, "--json", fields], cwd, runner)
     if not isinstance(data, dict):
         raise PrOpsError("gh_invalid_json", "gh pr view の応答が JSON オブジェクトではありません。")
+    field_set = {f.strip() for f in fields.split(",") if f.strip()}
+    if (
+        "comments" in field_set
+        and isinstance(data.get("comments"), list)
+        and len(data["comments"]) >= 100
+        and "/" in repo
+    ):
+        owner, repo_name = repo.split("/", 1)
+        data["comments"] = _fetch_issue_comments_graphql(owner, repo_name, pr_num, cwd, runner)
     return data
 
 

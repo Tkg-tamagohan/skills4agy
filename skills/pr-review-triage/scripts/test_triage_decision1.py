@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""triage_decision1.py の単体テスト（P3-01〜P3-24）。
+"""triage_decision1.py の単体テスト（P3-01〜P3-25）。
 
 外部ネットワーク通信を行わず、モック opener 注入と一時ディレクトリを用いて
 ドライラン、3 区分プリラベル、dispatch_mode 抽出と後方互換、信頼度・要確認エスカレーション、
@@ -1841,6 +1841,89 @@ class TestTriageDecision1(unittest.TestCase):
             self.assertEqual(out_sec, "")
             self.assertIn("secret_detected", err_sec)
             self.assertNotIn(late_secret, err_sec)
+
+    def test_P3_25_long_preceding_line_preserves_target_line_in_snippet_budget(self) -> None:
+        """P3-25: 対象行より前に長い行があっても対象行を優先保持し、切り詰め前に全文へ秘密情報検査を行う。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            long_first_line = "const gen = '" + ("a" * 55_000) + "';"
+            target_line_code = "def target_review_line(): return 42"
+            after_line_code = "after_line = True"
+            (repo_dir / "src" / "gen.js").write_text(
+                f"{long_first_line}\n{target_line_code}\n{after_line_code}\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/gen.js"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add generated file"], check=True, capture_output=True)
+            sha_ok = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            status_ok = tmp_dir / "status_p3_25.json"
+            status_ok.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_ok},
+                        "review_threads": {
+                            "unresolved": [
+                                {"id": "T_TARGET_LINE2", "path": "src/gen.js", "line": 2, "comments": [{"body": "Check line 2"}]}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, out, err = _run_cli(["--input", str(status_ok), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code, 0, msg=err)
+            report = json.loads(out)
+            text = report["items"][0]["payload"]["input"][0]["text"]
+            self.assertLessEqual(len(text), td.DEFAULT_MAX_CHARS)
+            self.assertIn("2: def target_review_line(): return 42", text)
+            self.assertIn("3: after_line = True", text)
+            self.assertIn("... [truncated to fit --max-chars]", text)
+
+            # 省略される前方巨大行の中に秘密トークンがあっても切り詰め前に secret_detected で遮断される
+            hidden_secret = "ghp_" + ("K" * 30)
+            (repo_dir / "src" / "gen_sec.js").write_text(
+                f"const s = '{hidden_secret}' + '" + ("b" * 55_000) + "';\n" + f"{target_line_code}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/gen_sec.js"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add secret in line 1"], check=True, capture_output=True)
+            sha_sec = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            status_sec = tmp_dir / "status_p3_25_sec.json"
+            status_sec.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_sec},
+                        "review_threads": {
+                            "unresolved": [
+                                {"id": "T_LINE1_SEC", "path": "src/gen_sec.js", "line": 2, "comments": [{"body": "Check line 2"}]}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            c_sec, o_sec, e_sec = _run_cli(["--input", str(status_sec), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(c_sec, 2)
+            self.assertEqual(o_sec, "")
+            self.assertIn("secret_detected", e_sec)
+            self.assertNotIn(hidden_secret, e_sec)
 
 
 if __name__ == "__main__":

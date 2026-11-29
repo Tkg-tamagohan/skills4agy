@@ -769,6 +769,90 @@ def extract_review_body_items_from_pr_data(
     return items
 
 
+def _fit_snippet_to_budget(
+    code_snippet: str,
+    *,
+    target_line: int | None,
+    allowed_chars: int,
+) -> str | None:
+    """秘密情報検査済みのコード抜粋を、レビュー対象行を最優先で残しつつ文字数枠へ収める。"""
+    if not code_snippet or allowed_chars < 64:
+        return None
+    if len(code_snippet) <= allowed_chars:
+        return code_snippet
+
+    snippet_lines = code_snippet.splitlines()
+    if not snippet_lines:
+        return None
+
+    center_idx = 0
+    if target_line is not None:
+        target_prefix = f"{target_line}: "
+        for idx, entry in enumerate(snippet_lines):
+            if entry.startswith(target_prefix):
+                center_idx = idx
+                break
+
+    trunc_marker = "... [truncated to fit --max-chars]"
+    target_entry = snippet_lines[center_idx]
+    if len(target_entry) > allowed_chars:
+        avail = allowed_chars - len("\n" + trunc_marker)
+        if avail < 32:
+            return None
+        return target_entry[:avail] + "\n" + trunc_marker
+
+    reserve_for_markers = 2 * (len(trunc_marker) + 1)
+    budget = allowed_chars - reserve_for_markers
+    if len(target_entry) > budget:
+        # 対象行単体で枠の大半を使う場合は対象行のみを無加工で返す
+        parts = [target_entry]
+        if center_idx > 0 and len(target_entry) + len(trunc_marker) + 1 <= allowed_chars:
+            parts.insert(0, trunc_marker)
+        if center_idx < len(snippet_lines) - 1 and sum(len(p) for p in parts) + len(parts) - 1 + len(trunc_marker) + 1 <= allowed_chars:
+            parts.append(trunc_marker)
+        return "\n".join(parts)
+
+    start_idx = center_idx
+    end_idx = center_idx
+    used = len(target_entry)
+    can_go_up = True
+    can_go_down = True
+
+    while can_go_up or can_go_down:
+        progressed = False
+        if can_go_up:
+            if start_idx > 0:
+                cand = snippet_lines[start_idx - 1]
+                if used + 1 + len(cand) <= budget:
+                    start_idx -= 1
+                    used += 1 + len(cand)
+                    progressed = True
+                else:
+                    can_go_up = False
+            else:
+                can_go_up = False
+        if can_go_down:
+            if end_idx < len(snippet_lines) - 1:
+                cand = snippet_lines[end_idx + 1]
+                if used + 1 + len(cand) <= budget:
+                    end_idx += 1
+                    used += 1 + len(cand)
+                    progressed = True
+                else:
+                    can_go_down = False
+            else:
+                can_go_down = False
+        if not progressed:
+            break
+
+    selected = snippet_lines[start_idx : end_idx + 1]
+    if start_idx > 0:
+        selected.insert(0, trunc_marker)
+    if end_idx < len(snippet_lines) - 1:
+        selected.append(trunc_marker)
+    return "\n".join(selected)
+
+
 def extract_items_from_status_payload(
     status_data: dict[str, Any],
     *,
@@ -907,11 +991,11 @@ def extract_items_from_status_payload(
                         wrapper_overhead = len("\nCode Snippet:\n```\n\n```\n")
                         allowed = max_chars - base_len - wrapper_overhead
                         if len(code_snippet) > allowed:
-                            trunc_note = "\n... [truncated to fit --max-chars]"
-                            if allowed >= len(trunc_note) + 64:
-                                code_snippet = code_snippet[: allowed - len(trunc_note)] + trunc_note
-                            else:
-                                code_snippet = None
+                            code_snippet = _fit_snippet_to_budget(
+                                code_snippet,
+                                target_line=resolved_line,
+                                allowed_chars=allowed,
+                            )
 
         items.append(
             {
