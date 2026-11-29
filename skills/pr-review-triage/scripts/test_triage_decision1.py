@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""triage_decision1.py の単体テスト（P3-01〜P3-21）。
+"""triage_decision1.py の単体テスト（P3-01〜P3-24）。
 
 外部ネットワーク通信を行わず、モック opener 注入と一時ディレクトリを用いて
 ドライラン、3 区分プリラベル、dispatch_mode 抽出と後方互換、信頼度・要確認エスカレーション、
@@ -1667,6 +1667,180 @@ class TestTriageDecision1(unittest.TestCase):
             )
             self.assertEqual(code_dotdot_env, 2)
             self.assertIn("secret_env_file", err_dotdot_env)
+
+    def test_P3_22_rejects_output_colliding_with_input_or_pr_json(self) -> None:
+        """P3-22: --output が --input または --pr-json と同一ファイル（相対表現含む）のとき書き込み前に exit 2 で拒否する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            reviews_path = tmp_dir / "reviews.json"
+            pr_path = tmp_dir / "pr.json"
+            reviews_raw = json.dumps([_make_sample_items()[0]], ensure_ascii=False)
+            pr_raw = json.dumps({"reviews": []}, ensure_ascii=False)
+            reviews_path.write_text(reviews_raw, encoding="utf-8")
+            pr_path.write_text(pr_raw, encoding="utf-8")
+
+            for argv in (
+                ["--input", str(reviews_path), "--output", str(reviews_path), "--dry-run"],
+                ["--input", "reviews.json", "--cwd", str(tmp_dir), "--output", "./reviews.json", "--dry-run"],
+                ["--input", str(reviews_path), "--pr-json", str(pr_path), "--output", str(pr_path), "--dry-run"],
+                ["--input", "reviews.json", "--pr-json", "pr.json", "--cwd", str(tmp_dir), "--output", "./pr.json", "--dry-run"],
+            ):
+                with self.subTest(argv=argv):
+                    code, out, err = _run_cli(argv, env={})
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn("output_overwrites_input", err)
+
+            self.assertEqual(reviews_path.read_text(encoding="utf-8"), reviews_raw)
+            self.assertEqual(pr_path.read_text(encoding="utf-8"), pr_raw)
+
+    def test_P3_23_outdated_thread_without_current_line_omits_head_snippet(self) -> None:
+        """P3-23: isOutdated=True かつ line=None の古いスレッドでは現行 HEAD のコード抜粋を省略し、旧行番号を注記する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            app_lines = [f"curr_line_{i:02d} = {i}" for i in range(1, 41)]
+            (repo_dir / "src" / "app.py").write_text("\n".join(app_lines) + "\n", encoding="utf-8")
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/app.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init app"], check=True, capture_output=True)
+            head_sha = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            status_path = tmp_dir / "status.json"
+            status_path.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": head_sha},
+                        "review_threads": {
+                            "unresolved": [
+                                {
+                                    "id": "T_OUTDATED_NULL",
+                                    "isOutdated": True,
+                                    "path": "src/app.py",
+                                    "line": None,
+                                    "originalLine": 25,
+                                    "comments": [{"author": {"login": "bot"}, "body": "Old line 25 finding"}],
+                                },
+                                {
+                                    "id": "T_ACTIVE_LINE",
+                                    "isOutdated": False,
+                                    "path": "src/app.py",
+                                    "line": 10,
+                                    "originalLine": 10,
+                                    "comments": [{"author": {"login": "bot"}, "body": "Current line 10 finding"}],
+                                },
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            code, out, err = _run_cli(["--input", str(status_path), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code, 0, msg=err)
+            report = json.loads(out)
+            by_id = {it["id"]: it for it in report["items"]}
+
+            outdated_entry = by_id["T_OUTDATED_NULL"]
+            self.assertIsNone(outdated_entry["line"])
+            outdated_text = outdated_entry["payload"]["input"][0]["text"]
+            self.assertNotIn("Code Snippet:", outdated_text)
+            self.assertNotIn("curr_line_25", outdated_text)
+            self.assertIn("[outdated: originalLine=25", outdated_text)
+
+            active_entry = by_id["T_ACTIVE_LINE"]
+            self.assertEqual(active_entry["line"], 10)
+            active_text = active_entry["payload"]["input"][0]["text"]
+            self.assertIn("Code Snippet:", active_text)
+            self.assertIn("curr_line_10 = 10", active_text)
+
+    def test_P3_24_long_auto_snippet_truncates_after_secret_scan_without_blocking_other_items(self) -> None:
+        """P3-24: 長大コード行の自動スニペットは全文を秘密情報検査したうえで --max-chars へ収容し、他項目の処理を止めない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            minified_line = "var a=" + "+".join(["1"] * 30_000) + ";"
+            (repo_dir / "src" / "bundle.min.js").write_text(minified_line + "\n", encoding="utf-8")
+            (repo_dir / "src" / "normal.py").write_text("NORMAL_CODE = 1\n", encoding="utf-8")
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/bundle.min.js", "src/normal.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add bundle and normal"], check=True, capture_output=True)
+            sha_ok = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            status_ok = tmp_dir / "status_long.json"
+            status_ok.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_ok},
+                        "review_threads": {
+                            "unresolved": [
+                                {"id": "T_MINIFIED", "path": "src/bundle.min.js", "line": 1, "comments": [{"body": "Check minified line"}]},
+                                {"id": "T_NORMAL", "path": "src/normal.py", "line": 1, "comments": [{"body": "Check normal file"}]},
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, out, err = _run_cli(["--input", str(status_ok), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code, 0, msg=err)
+            report = json.loads(out)
+            self.assertEqual(report["item_count"], 2)
+            by_id = {it["id"]: it["payload"]["input"][0]["text"] for it in report["items"]}
+            self.assertLessEqual(len(by_id["T_MINIFIED"]), td.DEFAULT_MAX_CHARS)
+            self.assertIn("[truncated to fit --max-chars]", by_id["T_MINIFIED"])
+            self.assertIn("NORMAL_CODE = 1", by_id["T_NORMAL"])
+
+            # 切り詰め境界の後ろ（55,000 文字以降）に秘密トークンがある場合でも切り詰め前に secret_detected で遮断される
+            late_secret = "ghp_" + ("Q" * 30)
+            (repo_dir / "src" / "bundle_secret.min.js").write_text(
+                ("x" * 55_000) + f'"{late_secret}"\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/bundle_secret.min.js"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add late secret"], check=True, capture_output=True)
+            sha_sec = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            status_sec = tmp_dir / "status_sec.json"
+            status_sec.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_sec},
+                        "review_threads": {
+                            "unresolved": [
+                                {"id": "T_LATE_SECRET", "path": "src/bundle_secret.min.js", "line": 1, "comments": [{"body": "Check"}]}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_sec, out_sec, err_sec = _run_cli(["--input", str(status_sec), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code_sec, 2)
+            self.assertEqual(out_sec, "")
+            self.assertIn("secret_detected", err_sec)
+            self.assertNotIn(late_secret, err_sec)
 
 
 if __name__ == "__main__":

@@ -1912,11 +1912,14 @@ class TestPrOpsHardening(unittest.TestCase):
     def test_trg_01_guardrail_author_filters_sources_and_preserves_pr_body_author(self) -> None:
         """TRG-01: --guardrail-author 指定時に許可外投稿者を除外し、PR 本文の author を保持・判定する。"""
         observed_rules_text = ""
+        posted_comments: list[dict[str, object]] = []
 
         def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
             nonlocal observed_rules_text
             if cmd[:4] == ["git", "remote", "get-url", "origin"]:
                 return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+            if cmd[:4] == ["gh", "api", "user", "--jq"]:
+                return pr_ops.CmdResult(0, "trusted-owner\n", "")
             if cmd[:3] == ["gh", "pr", "view"]:
                 pr_view = {
                     "number": 21,
@@ -1954,6 +1957,7 @@ class TestPrOpsHardening(unittest.TestCase):
                                 "<!-- /pr-review-triage:guardrails:v1 -->"
                             ),
                         },
+                        *posted_comments,
                     ],
                     "reviews": [],
                     "statusCheckRollup": [],
@@ -1980,6 +1984,15 @@ class TestPrOpsHardening(unittest.TestCase):
                     "",
                 )
             if cmd[:3] == ["gh", "pr", "comment"]:
+                bf_idx = cmd.index("--body-file")
+                posted_comments.append(
+                    {
+                        "id": "IC_posted",
+                        "author": {"login": "trusted-owner"},
+                        "createdAt": "2026-11-29T00:00:00Z",
+                        "body": Path(cmd[bf_idx + 1]).read_text(encoding="utf-8"),
+                    }
+                )
                 return pr_ops.CmdResult(0, "https://github.com/octo/repo/pull/21#issuecomment-1\n", "")
             if cmd[:4] == ["git", "-c", "core.quotePath=false", "status"]:
                 return pr_ops.CmdResult(0, "", "")
@@ -2101,7 +2114,8 @@ class TestPrOpsHardening(unittest.TestCase):
             self.assertEqual(code_apply_live, 0, err_apply_live)
             apply_live_json = json.loads(out_apply_live)
             self.assertTrue(apply_live_json["ok"])
-            self.assertEqual(apply_live_json["verification"]["guardrails_active_count"], 2)
+            self.assertEqual(apply_live_json["verification"]["guardrails_active_count"], 3)
+            self.assertTrue(apply_live_json["verification"]["guardrails_posted_restored"])
 
             # 4. 空文字・空白のみの --guardrail-author は終了コード 2 で拒否する
             for bad_author in ("", "   "):
@@ -2378,7 +2392,12 @@ class TestPrOpsHardening(unittest.TestCase):
             return fake_runner, devin_calls
 
         with tempfile.TemporaryDirectory() as tmp:
-            for skip_decision, exp_code in (("completed", 0), ("in_progress", 0), ("auth_error", 2)):
+            for skip_decision, exp_code in (
+                ("completed", 0),
+                ("in_progress", 0),
+                ("auth_error", 2),
+                ("config_error", 2),
+            ):
                 with self.subTest(skip_decision=skip_decision):
                     runner, devin_calls = make_runner(skip_decision, exp_code)
                     code, stdout, stderr = _run_cli_capture(
@@ -2388,6 +2407,7 @@ class TestPrOpsHardening(unittest.TestCase):
                     self.assertEqual(code, exp_code, stderr)
                     self.assertEqual(len(devin_calls), 1)
                     self.assertNotIn("--trigger", devin_calls[0])
+                    self.assertIn("--require-configured", devin_calls[0])
                     payload = json.loads(stdout)
                     self.assertEqual(payload["devin_review"]["trigger_skipped_reason"], f"precheck_{skip_decision}")
 
@@ -2401,6 +2421,7 @@ class TestPrOpsHardening(unittest.TestCase):
                     self.assertEqual(code, 0, stderr)
                     self.assertEqual(len(devin_calls), 2)
                     self.assertNotIn("--trigger", devin_calls[0])
+                    self.assertIn("--require-configured", devin_calls[0])
                     self.assertIn("--trigger", devin_calls[1])
                     payload = json.loads(stdout)
                     self.assertEqual(payload["devin_review"]["decision"], "triggered")
@@ -2468,6 +2489,186 @@ class TestPrOpsHardening(unittest.TestCase):
             resolved_example = pr_ops._validate_non_secret_path(".env.example", "--input", cwd=tmp_dir)
             self.assertEqual(resolved_example, Path(os.path.abspath(tmp_dir / ".env.example")))
             self.assertEqual(aws_creds.read_text(encoding="utf-8"), "AWS_KEEP\n")
+
+    def test_trg_06_validate_non_secret_path_and_cwd_reject_intermediate_reparse_with_dotdot(self) -> None:
+        """TRG-06: pr_ops.py の _validate_non_secret_path / _resolve_cwd が link/.. を含む中間リパースポイントを拒否し上書きを防ぐ。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work_dir = tmp_dir / "work"
+            work_dir.mkdir()
+            archive_dir = tmp_dir / "archive"
+            archive_run = archive_dir / "run"
+            archive_run.mkdir(parents=True)
+            work_report = work_dir / "report.json"
+            work_report.write_text('{"keep": "work"}\n', encoding="utf-8")
+            archive_report = archive_dir / "report.json"
+            archive_report.write_text('{"keep": "archive"}\n', encoding="utf-8")
+
+            link_path = work_dir / "link"
+            created_real = False
+            if os.name == "nt":
+                mk = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_path), str(archive_run)],
+                    capture_output=True,
+                    text=True,
+                )
+                created_real = mk.returncode == 0
+            else:
+                os.symlink(archive_run, link_path)
+                created_real = True
+
+            if created_real:
+                for bad_rel in ("link/../report.json", "link/sub"):
+                    with self.subTest(real_rel=bad_rel):
+                        if bad_rel.endswith(".json"):
+                            with self.assertRaises(pr_ops.PrOpsError) as ctx:
+                                pr_ops._validate_non_secret_path(bad_rel, "--output", cwd=work_dir)
+                            self.assertEqual(ctx.exception.code, "symlink_rejected")
+                        abs_dotdot = str(work_dir / "link" / ".." / "report.json")
+                        with self.assertRaises(pr_ops.PrOpsError) as ctx_abs:
+                            pr_ops._validate_non_secret_path(abs_dotdot, "--output", cwd=work_dir)
+                        self.assertEqual(ctx_abs.exception.code, "symlink_rejected")
+
+                        code, _, stderr = _run_cli_capture(
+                            ["status", "--pr", "1", "--cwd", str(work_dir), "--output", "link/../report.json"],
+                            runner=lambda *_a: pr_ops.CmdResult(0, "", ""),
+                        )
+                        self.assertEqual(code, 2)
+                        self.assertIn("[ERROR:symlink_rejected]", stderr)
+
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_cwd:
+                    pr_ops._resolve_cwd(str(link_path / ".."))
+                self.assertEqual(ctx_cwd.exception.code, "symlink_rejected")
+
+            # モック経路でも中間ディレクトリがリンクの場合に相対・絶対双方の .. パスを拒否する
+            mock_dir = tmp_dir / "mock_work"
+            (mock_dir / "mid_link" / "sub").mkdir(parents=True)
+            orig_is_reparse = pr_ops._is_reparse_or_symlink
+            with mock.patch.object(
+                pr_ops,
+                "_is_reparse_or_symlink",
+                side_effect=lambda p: True if p.name == "mid_link" else orig_is_reparse(p),
+            ):
+                for cand in ("mid_link/../report.json", str(mock_dir / "mid_link" / ".." / "report.json")):
+                    with self.assertRaises(pr_ops.PrOpsError) as ctx_m:
+                        pr_ops._validate_non_secret_path(cand, "--output", cwd=mock_dir)
+                    self.assertEqual(ctx_m.exception.code, "symlink_rejected")
+                with self.assertRaises(pr_ops.PrOpsError) as ctx_mcwd:
+                    pr_ops._resolve_cwd(str(mock_dir / "mid_link" / "sub"))
+                self.assertEqual(ctx_mcwd.exception.code, "symlink_rejected")
+
+            self.assertEqual(work_report.read_text(encoding="utf-8"), '{"keep": "work"}\n')
+            self.assertEqual(archive_report.read_text(encoding="utf-8"), '{"keep": "archive"}\n')
+
+    def test_trg_07_apply_triage_blocks_unlisted_guardrail_author_and_verifies_restoration(self) -> None:
+        """TRG-07: apply-triage --guardrail-author 指定時の事前 gh user 検証と事後復元確認（guardrails_posted_restored）を検証する。"""
+        head_sha = "1234567890abcdef1234567890abcdef12345678"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "plan.json"
+            plan_path.write_text(
+                json.dumps(
+                    {
+                        "guardrail_items": [
+                            {"scope": "scripts/**", "rule": "新規ルール", "evidence": "commit {{COMMIT_SHORT}}"}
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. gh api user が --guardrail-author に含まれない場合はコメント投稿前に exit 2 で中断する
+            mutations_1: list[list[str]] = []
+
+            def runner_unlisted(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+                if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                    return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"author": {"login": "trusted-bot"}, "headRefOid": head_sha, "body": "", "comments": [], "reviews": []}),
+                        "",
+                    )
+                if cmd[:4] == ["gh", "api", "user", "--jq"]:
+                    return pr_ops.CmdResult(0, "maintainer\n", "")
+                mutations_1.append(cmd)
+                raise AssertionError(f"Unexpected mutation command: {cmd}")
+
+            code1, _, err1 = _run_cli_capture(
+                [
+                    "apply-triage",
+                    "--pr",
+                    "25",
+                    "--cwd",
+                    tmp,
+                    "--plan",
+                    str(plan_path),
+                    "--commit-sha",
+                    head_sha,
+                    "--guardrail-author",
+                    "trusted-bot",
+                ],
+                runner=runner_unlisted,
+            )
+            self.assertEqual(code1, 2)
+            self.assertIn("[ERROR:guardrail_author_mismatch]", err1)
+            self.assertEqual(mutations_1, [])
+
+            # 2. 投稿後に pr_after へ新規投稿 ID (PRG-001) が復元されない場合は guardrails_posted_restored=False で exit 1 になる
+            def runner_missing_restore(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+                if cmd[:4] == ["git", "remote", "get-url", "origin"]:
+                    return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
+                if cmd[:4] == ["gh", "api", "user", "--jq"]:
+                    return pr_ops.CmdResult(0, "trusted-owner\n", "")
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps({"author": {"login": "trusted-owner"}, "headRefOid": head_sha, "body": "", "comments": [], "reviews": []}),
+                        "",
+                    )
+                if cmd[:3] == ["gh", "pr", "comment"]:
+                    return pr_ops.CmdResult(0, "https://github.com/octo/repo/pull/25#issuecomment-1\n", "")
+                if cmd[:3] == ["gh", "api", "graphql"]:
+                    return pr_ops.CmdResult(
+                        0,
+                        json.dumps(
+                            {
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "headRefOid": head_sha,
+                                            "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []},
+                                        }
+                                    }
+                                }
+                            }
+                        ),
+                        "",
+                    )
+                raise AssertionError(f"Unexpected command: {cmd}")
+
+            code2, out2, _ = _run_cli_capture(
+                [
+                    "apply-triage",
+                    "--pr",
+                    "25",
+                    "--cwd",
+                    tmp,
+                    "--plan",
+                    str(plan_path),
+                    "--commit-sha",
+                    head_sha,
+                    "--guardrail-author",
+                    "trusted-owner",
+                ],
+                runner=runner_missing_restore,
+            )
+            self.assertEqual(code2, 1)
+            res2 = json.loads(out2)
+            self.assertFalse(res2["ok"])
+            self.assertFalse(res2["verification"]["guardrails_posted_restored"])
+            self.assertEqual(res2["verification"]["missing_posted_guardrail_ids"], ["PRG-001"])
 
 
 if __name__ == "__main__":

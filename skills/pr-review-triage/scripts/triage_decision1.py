@@ -774,6 +774,7 @@ def extract_items_from_status_payload(
     *,
     pr_data: dict[str, Any] | None = None,
     cwd: Path | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
 ) -> list[dict[str, Any]]:
     """pr_ops.py status 出力（と任意の pr.json / cwd）からレビュー指摘配列を構築する。"""
     rt = status_data.get("review_threads")
@@ -814,10 +815,20 @@ def extract_items_from_status_payload(
 
         raw_line = thread.get("line")
         raw_orig = thread.get("originalLine")
+        is_outdated = thread.get("isOutdated") is True
+        has_current_line = isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 0
+        has_orig_line = isinstance(raw_orig, int) and not isinstance(raw_orig, bool) and raw_orig >= 0
+
         resolved_line: int | None = None
-        if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
+        skip_snippet_outdated = False
+        outdated_prefix = ""
+        if is_outdated and not has_current_line:
+            skip_snippet_outdated = True
+            if has_orig_line:
+                outdated_prefix = f"[outdated: originalLine={raw_orig} (現行 HEAD で行位置未確定のため抜粋省略)]\n"
+        elif isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
             resolved_line = raw_line
-        elif isinstance(raw_orig, int) and not isinstance(raw_orig, bool) and raw_orig >= 0:
+        elif has_orig_line:
             resolved_line = raw_orig
         elif isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line == 0:
             resolved_line = 0
@@ -852,25 +863,55 @@ def extract_items_from_status_payload(
             comment_body = formatted_comments[0]
         else:
             comment_body = "(empty comment)"
+        if outdated_prefix:
+            comment_body = outdated_prefix + comment_body
 
         code_snippet: str | None = None
         recent_commits: list[str] = []
         if cwd is not None and head_oid is not None and repo_top is not None and isinstance(raw_path, str) and raw_path.strip():
             rel_parts = _validate_safe_repo_rel_parts(raw_path)
             if rel_parts is not None:
-                code_snippet = _read_safe_code_snippet(
-                    cwd,
-                    rel_parts,
-                    resolved_line,
-                    head_oid=head_oid,
-                    repo_top=repo_top,
-                )
                 recent_commits = _get_recent_commits(
                     cwd,
                     rel_parts,
                     head_oid=head_oid,
                     repo_top=repo_top,
                 )
+                if not skip_snippet_outdated:
+                    code_snippet = _read_safe_code_snippet(
+                        cwd,
+                        rel_parts,
+                        resolved_line,
+                        head_oid=head_oid,
+                        repo_top=repo_top,
+                    )
+                    if code_snippet:
+                        secret_labels = scan_text_for_secrets(code_snippet)
+                        if secret_labels:
+                            joined = ", ".join(secret_labels)
+                            raise TriageError(
+                                "secret_detected",
+                                f"指摘 {tid} の code_snippet に秘密情報パターン（{joined}）が含まれているため送信を遮断しました。",
+                                exit_code=2,
+                            )
+                        probe_item = {
+                            "id": tid,
+                            "source": "review_thread",
+                            "path": clean_path,
+                            "line": resolved_line,
+                            "comment_body": comment_body,
+                            "code_snippet": None,
+                            "recent_commits_text": _format_recent_commits(recent_commits),
+                        }
+                        base_len = len(build_item_input_text(probe_item))
+                        wrapper_overhead = len("\nCode Snippet:\n```\n\n```\n")
+                        allowed = max_chars - base_len - wrapper_overhead
+                        if len(code_snippet) > allowed:
+                            trunc_note = "\n... [truncated to fit --max-chars]"
+                            if allowed >= len(trunc_note) + 64:
+                                code_snippet = code_snippet[: allowed - len(trunc_note)] + trunc_note
+                            else:
+                                code_snippet = None
 
         items.append(
             {
@@ -1259,11 +1300,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _paths_refer_to_same_file(path_a: Path, path_b: Path) -> bool:
+    if os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b)):
+        return True
+    if path_a.exists() and path_b.exists():
+        try:
+            return os.path.samefile(path_a, path_b)
+        except OSError:
+            return False
+    return False
+
+
 def _load_raw_input(
     args: argparse.Namespace,
     stdin_text: str | None,
     *,
     cwd: Path | None = None,
+    resolved_input_path: Path | None = None,
 ) -> Any:
     if (args.input is not None) == bool(args.stdin):
         raise TriageError(
@@ -1272,7 +1325,7 @@ def _load_raw_input(
             exit_code=2,
         )
     if args.input is not None:
-        target = _resolve_cli_path(args.input, "--input", cwd=cwd)
+        target = resolved_input_path if resolved_input_path is not None else _resolve_cli_path(args.input, "--input", cwd=cwd)
         return _read_json_file_checked(target, "--input")
     try:
         raw_text = stdin_text if stdin_text is not None else sys.stdin.read()
@@ -1324,12 +1377,34 @@ def main(
             )
 
         cwd = _resolve_cwd(getattr(args, "cwd", None))
+        if (args.input is not None) == bool(args.stdin):
+            raise TriageError(
+                "invalid_input_source",
+                "--input <path> または --stdin のどちらか一方のみを指定してください。",
+                exit_code=2,
+            )
+        input_path = _resolve_cli_path(args.input, "--input", cwd=cwd) if args.input is not None else None
         out_arg = getattr(args, "output", None)
         out_target = _resolve_cli_path(out_arg, "--output", cwd=cwd) if out_arg is not None else None
-        pr_data: dict[str, Any] | None = None
         pr_json_arg = getattr(args, "pr_json", None)
-        if pr_json_arg is not None:
-            pr_path = _resolve_cli_path(pr_json_arg, "--pr-json", cwd=cwd)
+        pr_path = _resolve_cli_path(pr_json_arg, "--pr-json", cwd=cwd) if pr_json_arg is not None else None
+
+        if out_target is not None:
+            if input_path is not None and _paths_refer_to_same_file(out_target, input_path):
+                raise TriageError(
+                    "output_overwrites_input",
+                    "--output に --input と同じファイルは指定できません。",
+                    exit_code=2,
+                )
+            if pr_path is not None and _paths_refer_to_same_file(out_target, pr_path):
+                raise TriageError(
+                    "output_overwrites_input",
+                    "--output に --pr-json と同じファイルは指定できません。",
+                    exit_code=2,
+                )
+
+        pr_data: dict[str, Any] | None = None
+        if pr_path is not None:
             loaded_pr = _read_json_file_checked(pr_path, "--pr-json")
             if not isinstance(loaded_pr, dict):
                 raise TriageError(
@@ -1339,9 +1414,14 @@ def main(
                 )
             pr_data = loaded_pr
 
-        raw_data = _load_raw_input(args, stdin_text, cwd=cwd)
+        raw_data = _load_raw_input(args, stdin_text, cwd=cwd, resolved_input_path=input_path)
         if isinstance(raw_data, dict) and "review_threads" in raw_data:
-            raw_items = extract_items_from_status_payload(raw_data, pr_data=pr_data, cwd=cwd)
+            raw_items = extract_items_from_status_payload(
+                raw_data,
+                pr_data=pr_data,
+                cwd=cwd,
+                max_chars=args.max_chars,
+            )
             items = normalize_review_items(raw_items)
         else:
             items = normalize_review_items(raw_data)

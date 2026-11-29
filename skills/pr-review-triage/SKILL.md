@@ -119,7 +119,7 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/pr-review-triage/scrip
 出力 JSON の `decision` フィールドに基づき、次のとおり分岐する。
 
 1. **`completed`（`can_conclude_clean: true`）**：保留合意分を除く未 Resolve スレッドが 0 件であれば完了として改善ループを終了し、新規未処理スレッドが 1 件以上あれば下記「収束上限とピンポン防止」に従い次ラウンドの Stage 1 へ進む。
-2. **`in_progress` または `stale_commit`**：解析中または前コミットの結果が残っている状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
+2. **`in_progress`、`stale_commit`、`triggered`、または `already_running`**：解析中、前コミット結果残存、または再トリガ受理直後の状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
 3. **`not_found`（HTTP 404）**：push 後の自動起動待ち（30 秒から 60 秒）ののち再照会しても `not_found` が解消しない場合、またはユーザーから明示指示がある場合に限り、エージェント側の運用上限として同一 `commit_sha` あたり最大 1 回だけ `--trigger-devin`（または `check_devin_review.py --trigger`）を実行してよい。
    - `pr_ops.py status --trigger-devin` の事前 GET ガードはローカルロックや永続状態を持たないベストエフォートガードであり、並行セッション間の近接実行による二重 POST を完全には排他できない。
    - API 側が競合で HTTP `409` を返した場合は `check_devin_review.py` が `already_running`（終了コード `0`）として吸収するが、同時 POST 競合時の厳密なサーバー側冪等性は未検証である。
