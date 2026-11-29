@@ -209,6 +209,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           }
           createdAt
           body
+          url
         }
       }
     }

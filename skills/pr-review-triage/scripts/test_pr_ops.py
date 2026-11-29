@@ -2678,6 +2678,7 @@ class TestPrOpsHardening(unittest.TestCase):
                 "id": f"IC_{idx:03d}",
                 "author": {"login": "dev"},
                 "createdAt": f"2026-11-28T00:{idx // 60:02d}:{idx % 60:02d}Z",
+                "url": f"https://github.com/octo/repo/pull/42#issuecomment-{idx}",
                 "body": (
                     "<!-- pr-review-triage:guardrails:v1 -->\n"
                     "- [PRG-001] (active) 対象: `scripts/**` | ルール: 先頭ページルール\n"
@@ -2693,6 +2694,7 @@ class TestPrOpsHardening(unittest.TestCase):
                 "id": "IC_101",
                 "author": {"login": "dev"},
                 "createdAt": "2026-11-28T02:00:00Z",
+                "url": "https://github.com/octo/repo/pull/42#issuecomment-101",
                 "body": (
                     "<!-- pr-review-triage:guardrails:v1 -->\n"
                     "- [PRG-011] (active) 対象: `skills/**` | ルール: 2ページ目の既存ルール\n"
@@ -2735,6 +2737,7 @@ class TestPrOpsHardening(unittest.TestCase):
                         "id": f"IC_{101 + len(page2_comments)}",
                         "author": {"login": "dev"},
                         "createdAt": "2026-11-29T01:00:00Z",
+                        "url": f"https://github.com/octo/repo/pull/42#issuecomment-{101 + len(page2_comments)}",
                         "body": Path(cmd[bf_idx + 1]).read_text(encoding="utf-8"),
                     }
                 )
@@ -2764,6 +2767,12 @@ class TestPrOpsHardening(unittest.TestCase):
                         "",
                     )
                 if "comments(" in query:
+                    include_url = "\n          url" in query or " url\n" in query
+                    def _proj(nodes: list[dict[str, object]]) -> list[dict[str, object]]:
+                        if include_url:
+                            return nodes
+                        return [{k: v for k, v in n.items() if k != "url"} for n in nodes]
+
                     cursor = variables.get("cursor")
                     gql_comment_cursors.append(cursor)
                     if cursor is None:
@@ -2776,7 +2785,7 @@ class TestPrOpsHardening(unittest.TestCase):
                                             "pullRequest": {
                                                 "comments": {
                                                     "pageInfo": {"hasNextPage": True, "endCursor": "CUR_100"},
-                                                    "nodes": base_comments,
+                                                    "nodes": _proj(base_comments),
                                                 }
                                             }
                                         }
@@ -2796,7 +2805,7 @@ class TestPrOpsHardening(unittest.TestCase):
                                             "pullRequest": {
                                                 "comments": {
                                                     "pageInfo": {"hasNextPage": False, "endCursor": None},
-                                                    "nodes": page2_comments,
+                                                    "nodes": _proj(page2_comments),
                                                 }
                                             }
                                         }
@@ -2823,11 +2832,33 @@ class TestPrOpsHardening(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. status でも 2 ページ目の PRG-011 を取得し next_id=PRG-012 になる
-            c_st, out_st, err_st = _run_cli_capture(["status", "--pr", "42", "--cwd", tmp], runner=fake_runner)
+            # 1. status でも 2 ページ目の PRG-011 を取得し、source.url と --save-pr-json 内コメント url も保持される
+            saved_pr_path = Path(tmp) / "saved_pr.json"
+            c_st, out_st, err_st = _run_cli_capture(
+                ["status", "--pr", "42", "--cwd", tmp, "--save-pr-json", str(saved_pr_path)],
+                runner=fake_runner,
+            )
             self.assertEqual(c_st, 0, err_st)
             st_json = json.loads(out_st)
             self.assertEqual([g["id"] for g in st_json["guardrails"]["active"]], ["PRG-001", "PRG-011"])
+            self.assertEqual(
+                st_json["guardrails"]["active"][0]["source"]["url"],
+                "https://github.com/octo/repo/pull/42#issuecomment-50",
+            )
+            self.assertEqual(
+                st_json["guardrails"]["active"][1]["source"]["url"],
+                "https://github.com/octo/repo/pull/42#issuecomment-101",
+            )
+            saved_pr_json = json.loads(saved_pr_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved_pr_json["comments"]), 101)
+            self.assertEqual(
+                saved_pr_json["comments"][49]["url"],
+                "https://github.com/octo/repo/pull/42#issuecomment-50",
+            )
+            self.assertEqual(
+                saved_pr_json["comments"][100]["url"],
+                "https://github.com/octo/repo/pull/42#issuecomment-101",
+            )
             self.assertEqual(st_json["guardrails"]["next_id"], "PRG-012")
             self.assertEqual(gql_comment_cursors, [None, "CUR_100"])
 
