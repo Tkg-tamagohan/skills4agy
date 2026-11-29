@@ -8,7 +8,6 @@ Antigravity セッション全体で共有するルールとスキルをまと�
 
 | ルール | 読み込まれる状況 |
 | --- | --- |
-| `cloudflare-cf-cli` | Cloudflare のリソースを CLI から操作または自動化する |
 | `cloudflare-pages-private-admin` | Cloudflare Pages の公開アプリに非公開の管理ツールやステージングを併設する |
 | `external-agent-devin` | Antigravity から外部の Devin CLI を呼び出す際の無料モデル限定と読み取り専用制約 |
 | `library-license` | 外部ライブラリやパッケージを導入する、バージョンを上げる、またはコードを転用する |
@@ -25,9 +24,7 @@ Antigravity セッション全体で共有するルールとスキルをまと�
 
 | スキル | 内容 |
 | --- | --- |
-| `cf-cli` | Cloudflare 公式 CLI `cf` の実行方法、認証、コマンド検索、wrangler との使い分け |
 | `chrome-extension-real-input-testing` | MV3 Chrome 拡張を実 UI（trusted イベント）で検証する際の環境対策と入力手順 |
-| `cloudflare-access-setup` | Cloudflare Access（Zero Trust）で Pages サイト等を保護する設定手順 |
 | `codebase-contract-extract` | 未知ディレクトリの公開シンボル、不変条件、副作用を根拠引用付きで単発抽出する軽量契約調査手順と BFS スコープ探索 CLI |
 | `concise-ui-copy` | UI 作成時に冗長なガイド文や不要なセカンダリラベルを排除する基準と書き換え例、画面の視覚や文言の自動一次検査プリセット |
 | `devin-cli-delegate` | Antigravity の各実行基盤から Devin CLI（ローカル非対話）へ軽量タスクを委任し統合する手順 |
