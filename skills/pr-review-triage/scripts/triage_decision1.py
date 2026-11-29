@@ -249,6 +249,25 @@ def _is_reparse_or_symlink(path: Path) -> bool:
         return True
 
 
+def _has_reparse_in_relative_walk(anchor: Path, rel_path: Path) -> bool:
+    """anchor から rel_path を辿る各既存セグメントにリンク/リパースポイントがないか検査する。"""
+    cur = anchor
+    if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+        return True
+    for part in rel_path.parts:
+        if not part or part == ".":
+            continue
+        if part == "..":
+            cur = cur.parent
+            if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+                return True
+            continue
+        cur = cur / part
+        if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
 def _classify_secret_path(path_str: str) -> str | None:
     if decision_hygiene.is_blocked_env_path(path_str):
         return "secret_env_file"
@@ -256,6 +275,8 @@ def _classify_secret_path(path_str: str) -> str | None:
     low_norm = norm.lower()
     parts = [p for p in low_norm.split("/") if p]
     base = parts[-1] if parts else ""
+    if any(decision_hygiene.is_blocked_env_path(part) for part in parts):
+        return "secret_env_file"
     if base in PRIVATE_KEY_EXACT_NAMES:
         return "blocked_secret_path"
     if any(base.endswith(ext) for ext in PRIVATE_KEY_EXTENSIONS):
@@ -273,7 +294,10 @@ def _resolve_cwd(cwd_arg: str | None) -> Path | None:
     cleaned = cwd_arg.strip()
     if not cleaned:
         raise TriageError("invalid_argument", "--cwd が空です。", exit_code=2)
-    p = Path(cleaned).absolute()
+    raw_path = Path(cleaned)
+    if not raw_path.is_absolute() and _has_reparse_in_relative_walk(Path.cwd(), raw_path):
+        raise TriageError("symlink_rejected", f"--cwd にシンボリックリンク/リパースポイントは指定できません: {cwd_arg}", exit_code=2)
+    p = raw_path.absolute()
     if not p.exists() or not p.is_dir():
         raise TriageError("invalid_cwd", f"--cwd が有効なディレクトリではありません: {cwd_arg}", exit_code=2)
     if _is_reparse_or_symlink(p):
@@ -306,7 +330,26 @@ def _resolve_cli_path(path_str: str, label: str, *, cwd: Path | None = None) -> 
 
     base_cwd = cwd if cwd is not None else Path.cwd()
     path = Path(cleaned)
+    if not path.is_absolute() and _has_reparse_in_relative_walk(base_cwd, path):
+        raise TriageError(
+            "symlink_rejected",
+            f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+            exit_code=2,
+        )
     target = (base_cwd / path) if not path.is_absolute() else path
+    abs_target = Path(os.path.abspath(target))
+    for anchor in (base_cwd, Path.cwd()):
+        abs_anchor = Path(os.path.abspath(anchor))
+        try:
+            rel = abs_target.relative_to(abs_anchor)
+        except ValueError:
+            continue
+        if rel.parts and _has_reparse_along_rel_path(abs_anchor, list(rel.parts)):
+            raise TriageError(
+                "symlink_rejected",
+                f"シンボリックリンクまたはリパースポイントは {label} に指定できません: {path_str}",
+                exit_code=2,
+            )
     if os.path.lexists(target) and _is_reparse_or_symlink(target):
         raise TriageError(
             "symlink_rejected",
@@ -317,6 +360,8 @@ def _resolve_cli_path(path_str: str, label: str, *, cwd: Path | None = None) -> 
 
 
 def _read_json_file_checked(path: Path, label: str) -> Any:
+    if not path.exists() or not path.is_file():
+        raise TriageError("input_read_error", f"{label} が見つからないか通常ファイルではありません: {path}", exit_code=2)
     try:
         raw_bytes = path.read_bytes()
     except OSError as exc:

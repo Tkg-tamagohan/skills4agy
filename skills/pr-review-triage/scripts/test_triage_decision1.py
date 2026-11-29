@@ -909,7 +909,9 @@ class TestTriageDecision1(unittest.TestCase):
             repo_dir = tmp_dir / "repo"
             (repo_dir / "keys").mkdir(parents=True)
             (repo_dir / "sub").mkdir(parents=True)
+            (repo_dir / "nested" / ".env.local").mkdir(parents=True)
             (repo_dir / ".env").write_text("API_KEY=plain_value\n", encoding="utf-8")
+            (repo_dir / "nested" / ".env.local" / "secret.py").write_text("ENV_DIR_SECRET = 1\n", encoding="utf-8")
             (repo_dir / "keys" / "server.pem").write_text("PRIVATE DATA\n", encoding="utf-8")
             (repo_dir / "sub" / "linked.py").write_text("LINKED_SECRET_BODY = 1\n", encoding="utf-8")
             (repo_dir / "bin.dat").write_bytes(b"ELF\x00\x01\x02")
@@ -933,6 +935,7 @@ class TestTriageDecision1(unittest.TestCase):
                         {"id": "T_TRAVERSAL", "path": "../outside.py", "line": 1, "comments": [{"body": "check traversal"}]},
                         {"id": "T_ABS", "path": str(outside_file), "line": 1, "comments": [{"body": "check abs"}]},
                         {"id": "T_ENV", "path": ".env", "line": 1, "comments": [{"body": "check env"}]},
+                        {"id": "T_ENV_DIR", "path": "nested/.env.local/secret.py", "line": 1, "comments": [{"body": "check env dir"}]},
                         {"id": "T_PEM", "path": "keys/server.pem", "line": 1, "comments": [{"body": "check pem"}]},
                         {"id": "T_SYMLINK", "path": "sub/linked.py", "line": 1, "comments": [{"body": "check link"}]},
                         {"id": "T_BIN", "path": "bin.dat", "line": 1, "comments": [{"body": "check binary"}]},
@@ -957,12 +960,13 @@ class TestTriageDecision1(unittest.TestCase):
                 )
             self.assertEqual(code, 0, msg=err)
             report = json.loads(out)
-            self.assertEqual(report["item_count"], 7)
+            self.assertEqual(report["item_count"], 8)
             for entry in report["items"]:
                 text = entry["payload"]["input"][0]["text"]
                 self.assertNotIn("Code Snippet:", text, msg=f"{entry['id']} leaked snippet")
                 self.assertNotIn("SECRET_OUTSIDE", text)
                 self.assertNotIn("API_KEY=plain_value", text)
+                self.assertNotIn("ENV_DIR_SECRET", text)
                 self.assertNotIn("LINKED_SECRET_BODY", text)
 
             # 3. 安全パスの code_snippet に秘密トークンが含まれる場合は送信前に exit 2 で遮断する
@@ -1014,6 +1018,64 @@ class TestTriageDecision1(unittest.TestCase):
                 )
             self.assertEqual(code_link, 2)
             self.assertIn("symlink_rejected", err_link)
+
+            # 5. 中間ディレクトリがリパースポイントの場合も --input / --pr-json / --output / --cwd を拒否する
+            linked_dir = repo_dir / "linked_dir"
+            (linked_dir / "subrepo").mkdir(parents=True)
+            (linked_dir / "status.json").write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+            (linked_dir / "pr.json").write_text('{"reviews": []}', encoding="utf-8")
+            blocked_out = linked_dir / "out.json"
+
+            def fake_dir_reparse(p: Path) -> bool:
+                if p.name == "linked_dir":
+                    return True
+                return orig_is_reparse(p)
+
+            with mock.patch.object(td, "_is_reparse_or_symlink", side_effect=fake_dir_reparse):
+                for cli_args in (
+                    ["--input", "linked_dir/status.json", "--cwd", str(repo_dir), "--dry-run"],
+                    ["--input", str(status_path), "--pr-json", "linked_dir/pr.json", "--cwd", str(repo_dir), "--dry-run"],
+                    ["--input", str(status_path), "--cwd", str(repo_dir), "--output", "linked_dir/out.json", "--dry-run"],
+                ):
+                    code_dir, _, err_dir = _run_cli(cli_args, env={})
+                    self.assertEqual(code_dir, 2)
+                    self.assertIn("symlink_rejected", err_dir)
+                self.assertFalse(blocked_out.exists())
+
+                prev_cwd = os.getcwd()
+                try:
+                    os.chdir(repo_dir)
+                    code_cwd_link, _, err_cwd_link = _run_cli(
+                        ["--input", str(status_path), "--cwd", "linked_dir/subrepo", "--dry-run"],
+                        env={},
+                    )
+                finally:
+                    os.chdir(prev_cwd)
+                self.assertEqual(code_cwd_link, 2)
+                self.assertIn("symlink_rejected", err_cwd_link)
+
+            # Windows 環境では実 NTFS ジャンクション (mklink /J) でも遮断を検証する
+            if os.name == "nt":
+                real_outside = tmp_dir / "real_outside"
+                real_outside.mkdir()
+                (real_outside / "status.json").write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+                junc_path = repo_dir / "real_junc"
+                mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(junc_path), str(real_outside)], capture_output=True, text=True)
+                if mk.returncode == 0:
+                    code_j_in, _, err_j_in = _run_cli(
+                        ["--input", "real_junc/status.json", "--cwd", str(repo_dir), "--dry-run"],
+                        env={},
+                    )
+                    self.assertEqual(code_j_in, 2)
+                    self.assertIn("symlink_rejected", err_j_in)
+
+                    code_j_out, _, err_j_out = _run_cli(
+                        ["--input", str(status_path), "--cwd", str(repo_dir), "--output", "real_junc/out.json", "--dry-run"],
+                        env={},
+                    )
+                    self.assertEqual(code_j_out, 2)
+                    self.assertIn("symlink_rejected", err_j_out)
+                    self.assertFalse((real_outside / "out.json").exists())
 
 
 if __name__ == "__main__":

@@ -1531,10 +1531,10 @@ def handle_apply_triage(args: argparse.Namespace, *, runner: CommandRunner) -> i
         ufffd_found = any("\ufffd" in text for text in verify_texts)
         control_char_found = any(_has_unexpected_control_chars(text) for text in verify_texts)
 
-        commit_match = (head_after.lower() == effective_sha) if effective_sha is not None else None
+        commit_match = (head_after.strip().lower() == effective_sha) if effective_sha is not None else None
         failed_resolve_ids = sorted(set(resolved_ids) & set(unresolved_after))
         requested_resolves_applied = len(failed_resolve_ids) == 0
-        head_unchanged = (head_after.lower() == remote_head) if remote_head else True
+        head_unchanged = (head_after.strip().lower() == remote_head) if remote_head else True
         require_zero_unresolved = bool(getattr(args, "require_zero_unresolved", False))
         zero_unresolved_ok = (len(unresolved_after) == 0) if require_zero_unresolved else True
         guardrails_strict_ok = len(merged_after["warnings"]) == 0

@@ -1979,6 +1979,8 @@ class TestPrOpsHardening(unittest.TestCase):
                     ),
                     "",
                 )
+            if cmd[:3] == ["gh", "pr", "comment"]:
+                return pr_ops.CmdResult(0, "https://github.com/octo/repo/pull/21#issuecomment-1\n", "")
             if cmd[:4] == ["git", "-c", "core.quotePath=false", "status"]:
                 return pr_ops.CmdResult(0, "", "")
             if cmd[:3] == ["git", "rev-parse", "--show-toplevel"]:
@@ -2076,6 +2078,30 @@ class TestPrOpsHardening(unittest.TestCase):
             self.assertEqual(code_apply, 0, err_apply)
             apply_json = json.loads(out_apply)
             self.assertIn("[PRG-003]", apply_json["summary_preview"])
+
+            # 3b. apply-triage 本実行の事後検証 (args.verify) でも --guardrail-author が有効で、許可外コメントを除外する
+            code_apply_live, out_apply_live, err_apply_live = _run_cli_capture(
+                [
+                    "apply-triage",
+                    "--pr",
+                    "21",
+                    "--cwd",
+                    tmp,
+                    "--plan",
+                    str(plan_path),
+                    "--commit-sha",
+                    "1234567890abcdef",
+                    "--guardrail-author",
+                    "trusted-owner",
+                    "--guardrail-author",
+                    "trusted-bot",
+                ],
+                runner=fake_runner,
+            )
+            self.assertEqual(code_apply_live, 0, err_apply_live)
+            apply_live_json = json.loads(out_apply_live)
+            self.assertTrue(apply_live_json["ok"])
+            self.assertEqual(apply_live_json["verification"]["guardrails_active_count"], 2)
 
             # 4. 空文字・空白のみの --guardrail-author は終了コード 2 で拒否する
             for bad_author in ("", "   "):
