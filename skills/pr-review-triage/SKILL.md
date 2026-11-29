@@ -24,7 +24,7 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
    - `pr_ops.py status --save-pr-json <tmp>/pr.json --output <tmp>/pr-status.json`（公開リポジトリや複数 Bot 混在時は `--guardrail-author <login>` を併用）で PR 本文、コメント、レビュー総評、CI チェック集計、GraphQL `reviewThreads`（全ページ）、および既存再発防止策を一括取得する。
    - 取得した PR JSON に対して `scripts/pr_guardrails.py extract --input pr.json --format summary`（必要時は `--author <login>` を併用）を実行し、信頼できる投稿者による有効な再発防止策と失効履歴を確認する。
 2. 指摘件数が多い場合（目安 5 件以上）は、任意で同梱の `scripts/triage_decision1.py` を使い、取得済み `pr-status.json`（または `reviews.json`）を一次プリラベルして確定候補の根拠照合と要精査項目の検証へ集中する。
-   - `--input` は `reviews.json` 配列と `pr_ops.py status` 出力 JSON（`"review_threads"` を持つオブジェクト）を自動判別し、`--pr-json` でレビュー総評本文、`--cwd` でローカル前後 15 行スニペットと直近コミットを安全に補完する。
+   - `--input` は `reviews.json` 配列と `pr_ops.py status` 出力 JSON（`"review_threads"` を持つオブジェクト）を自動判別し、`--pr-json` でレビュー総評本文（配列入力との併用時も有効で、ID 重複時は入力側を優先）、`--cwd` で `pr.headRefOid` 時点の前後 15 行スニペットと直近コミットを安全に補完する。
    - 各指摘を `triage_bucket`、`needs_human_confirmation`、`severity`、`dispatch_mode` の 4 問で並列分類し、API トークンや秘密鍵ヘッダの混入時は送信前に終了コード `2` で遮断する。
    - 信頼度 `0.80` 以上、区分 `other` 以外、要確認度 `0.50` 未満をすべて満たす項目は確定候補（`needs_deep_review: false`）に振り分け、残りを重点精査対象（`needs_deep_review: true`）へ上げる。
    - `dispatch_mode`（`single_session`、`boost_deep`、`swarm_parallel`、`plan_first`、`other`）は `needs_deep_review` 判定には影響させず、Stage 2 の `/boost`、`/swarm`、`/plan` や単一セッション振り分けの参考指標として使う。

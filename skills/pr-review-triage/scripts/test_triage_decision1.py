@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""triage_decision1.py の単体テスト（P3-01〜P3-13）。
+"""triage_decision1.py の単体テスト（P3-01〜P3-20）。
 
 外部ネットワーク通信を行わず、モック opener 注入と一時ディレクトリを用いて
 ドライラン、3 区分プリラベル、dispatch_mode 抽出と後方互換、信頼度・要確認エスカレーション、
@@ -785,9 +785,16 @@ class TestTriageDecision1(unittest.TestCase):
             subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
             subprocess.run(["git", "-C", str(repo_dir), "add", "src/app.py"], check=True, capture_output=True)
             subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "feat: add app module"], check=True, capture_output=True)
+            head_sha = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
 
             status_payload = {
                 "ok": True,
+                "pr": {"headRefOid": head_sha},
                 "review_threads": {
                     "total": 2,
                     "unresolved_count": 1,
@@ -907,15 +914,29 @@ class TestTriageDecision1(unittest.TestCase):
             outside_file.write_text("SECRET_OUTSIDE = 1\n", encoding="utf-8")
 
             repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
             (repo_dir / "keys").mkdir(parents=True)
             (repo_dir / "sub").mkdir(parents=True)
             (repo_dir / "nested" / ".env.local").mkdir(parents=True)
+            (repo_dir / "src" / "control.py").write_text("CONTROL_SAFE_LINE = 42\n", encoding="utf-8")
             (repo_dir / ".env").write_text("API_KEY=plain_value\n", encoding="utf-8")
             (repo_dir / "nested" / ".env.local" / "secret.py").write_text("ENV_DIR_SECRET = 1\n", encoding="utf-8")
             (repo_dir / "keys" / "server.pem").write_text("PRIVATE DATA\n", encoding="utf-8")
             (repo_dir / "sub" / "linked.py").write_text("LINKED_SECRET_BODY = 1\n", encoding="utf-8")
             (repo_dir / "bin.dat").write_bytes(b"ELF\x00\x01\x02")
             (repo_dir / "huge.py").write_text("x = 1\n" * 400_000, encoding="utf-8")
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "-f", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init fixtures"], check=True, capture_output=True)
+            head_sha = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
 
             # 1. 空辞書 {} は --input / --stdin ともに exit 2
             empty_dict_path = tmp_dir / "empty.json"
@@ -928,10 +949,12 @@ class TestTriageDecision1(unittest.TestCase):
             self.assertEqual(code_empty_stdin, 2)
             self.assertIn("invalid_input_schema", err_empty_stdin)
 
-            # 2. 危険パスのスレッド群は安全に code_snippet=None へフォールバックする
+            # 2. 危険パスのスレッド群は安全に code_snippet=None へフォールバックし、安全対照群のみ抽出される
             status_payload = {
+                "pr": {"headRefOid": head_sha},
                 "review_threads": {
                     "unresolved": [
+                        {"id": "T_SAFE_CONTROL", "path": "src/control.py", "line": 1, "comments": [{"body": "safe control"}]},
                         {"id": "T_TRAVERSAL", "path": "../outside.py", "line": 1, "comments": [{"body": "check traversal"}]},
                         {"id": "T_ABS", "path": str(outside_file), "line": 1, "comments": [{"body": "check abs"}]},
                         {"id": "T_ENV", "path": ".env", "line": 1, "comments": [{"body": "check env"}]},
@@ -941,7 +964,7 @@ class TestTriageDecision1(unittest.TestCase):
                         {"id": "T_BIN", "path": "bin.dat", "line": 1, "comments": [{"body": "check binary"}]},
                         {"id": "T_HUGE", "path": "huge.py", "line": 1, "comments": [{"body": "check huge"}]},
                     ]
-                }
+                },
             }
             status_path = tmp_dir / "pr-status.json"
             status_path.write_text(json.dumps(status_payload, ensure_ascii=False), encoding="utf-8")
@@ -960,10 +983,13 @@ class TestTriageDecision1(unittest.TestCase):
                 )
             self.assertEqual(code, 0, msg=err)
             report = json.loads(out)
-            self.assertEqual(report["item_count"], 8)
-            for entry in report["items"]:
-                text = entry["payload"]["input"][0]["text"]
-                self.assertNotIn("Code Snippet:", text, msg=f"{entry['id']} leaked snippet")
+            self.assertEqual(report["item_count"], 9)
+            by_id = {entry["id"]: entry["payload"]["input"][0]["text"] for entry in report["items"]}
+            self.assertIn("Code Snippet:", by_id["T_SAFE_CONTROL"])
+            self.assertIn("CONTROL_SAFE_LINE = 42", by_id["T_SAFE_CONTROL"])
+            for blocked_id in ("T_TRAVERSAL", "T_ABS", "T_ENV", "T_ENV_DIR", "T_PEM", "T_SYMLINK", "T_BIN", "T_HUGE"):
+                text = by_id[blocked_id]
+                self.assertNotIn("Code Snippet:", text, msg=f"{blocked_id} leaked snippet")
                 self.assertNotIn("SECRET_OUTSIDE", text)
                 self.assertNotIn("API_KEY=plain_value", text)
                 self.assertNotIn("ENV_DIR_SECRET", text)
@@ -971,17 +997,25 @@ class TestTriageDecision1(unittest.TestCase):
 
             # 3. 安全パスの code_snippet に秘密トークンが含まれる場合は送信前に exit 2 で遮断する
             fake_gh_token = "ghp_" + "Z" * 30
-            (repo_dir / "src").mkdir(exist_ok=True)
             (repo_dir / "src" / "leak.py").write_text(f'TOKEN = "{fake_gh_token}"\n', encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/leak.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add leak file"], check=True, capture_output=True)
+            leak_sha = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
             leak_status = tmp_dir / "leak-status.json"
             leak_status.write_text(
                 json.dumps(
                     {
+                        "pr": {"headRefOid": leak_sha},
                         "review_threads": {
                             "unresolved": [
                                 {"id": "T_LEAK", "path": "src/leak.py", "line": 1, "comments": [{"body": "check"}]}
                             ]
-                        }
+                        },
                     }
                 ),
                 encoding="utf-8",
@@ -1076,6 +1110,456 @@ class TestTriageDecision1(unittest.TestCase):
                     self.assertEqual(code_j_out, 2)
                     self.assertIn("symlink_rejected", err_j_out)
                     self.assertFalse((real_outside / "out.json").exists())
+
+    def test_P3_16_blocks_windows_ads_reserved_devices_and_trailing_dots_spaces(self) -> None:
+        """P3-16 (修正1): Windows ADS (::$DATA 等)・予約デバイス名・末尾空白/ドットを OS 非依存で snippet と CLI 双方で遮断する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            (repo_dir / "keys").mkdir(parents=True)
+            (repo_dir / ".ssh").mkdir(parents=True)
+            (repo_dir / "src" / "ok.py").write_text("OK_SAFE_LINE = 100\n", encoding="utf-8")
+            (repo_dir / ".env").write_text("SECRET_ENV=1\n", encoding="utf-8")
+            (repo_dir / ".ssh" / "id_rsa").write_text("RSA_BODY\n", encoding="utf-8")
+            (repo_dir / "keys" / "server.pem").write_text("PEM_BODY\n", encoding="utf-8")
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "-f", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add ads fixtures"], check=True, capture_output=True)
+            head_sha = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            # 1. code_snippet 経路: 有効対照 T_OK のみ抽出され、ADS / 予約デバイス / 末尾ドット・空白はすべて拒否
+            bad_snippet_paths = [
+                ("T_ADS_ENV", ".env::$DATA"),
+                ("T_ADS_SSH", ".ssh/id_rsa::$DATA"),
+                ("T_ADS_PEM", "keys/server.pem::$DATA"),
+                ("T_ADS_OK", "src/ok.py::$DATA"),
+                ("T_ADS_STREAM", "src/ok.py:altstream"),
+                ("T_DEV_NUL", "NUL"),
+                ("T_DEV_CON", "CON"),
+                ("T_DEV_CONIN", "CONIN$"),
+                ("T_DEV_CONOUT", "CONOUT$"),
+                ("T_DEV_COM1", "src/COM1.py"),
+                ("T_DEV_LPT9", "LPT9"),
+                ("T_TRAIL_DOT", "src/ok.py."),
+                ("T_TRAIL_SPACE", "src/ok.py "),
+            ]
+            threads = [{"id": "T_OK", "path": "src/ok.py", "line": 1, "comments": [{"body": "ok"}]}]
+            for tid, bad_p in bad_snippet_paths:
+                threads.append({"id": tid, "path": bad_p, "line": 1, "comments": [{"body": f"check {tid}"}]})
+
+            status_path = tmp_dir / "status-ads.json"
+            status_path.write_text(
+                json.dumps({"pr": {"headRefOid": head_sha}, "review_threads": {"unresolved": threads}}),
+                encoding="utf-8",
+            )
+            code, out, err = _run_cli(["--input", str(status_path), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code, 0, msg=err)
+            by_id = {it["id"]: it["payload"]["input"][0]["text"] for it in json.loads(out)["items"]}
+            self.assertIn("OK_SAFE_LINE = 100", by_id["T_OK"])
+            for tid, _ in bad_snippet_paths:
+                self.assertNotIn("Code Snippet:", by_id[tid], msg=f"{tid} should not load snippet")
+                self.assertNotIn("OK_SAFE_LINE", by_id[tid])
+                self.assertNotIn("SECRET_ENV", by_id[tid])
+
+            # 2. CLI パス経路: --input / --pr-json / --output / --cwd の各オプションで拒否
+            valid_reviews = tmp_dir / "reviews.json"
+            valid_reviews.write_text("[]", encoding="utf-8")
+            cli_secret_cases = [
+                (".env::$DATA", "secret_env_file"),
+                ("nested/.env.local::$DATA", "secret_env_file"),
+                (".ssh/id_rsa::$DATA", "blocked_secret_path"),
+                ("keys/server.pem::$DATA", "blocked_secret_path"),
+            ]
+            for bad_cli, expected_code in cli_secret_cases:
+                for flag in ("--input", "--pr-json", "--output"):
+                    argv = [flag, bad_cli, "--dry-run"] if flag == "--input" else ["--input", str(valid_reviews), flag, bad_cli, "--dry-run"]
+                    with self.subTest(flag=flag, bad_cli=bad_cli):
+                        c, _, e = _run_cli(argv, env={})
+                        self.assertEqual(c, 2)
+                        self.assertIn(expected_code, e)
+
+            cli_hazard_cases = [
+                "reviews.json::$DATA",
+                "sub/file.json:hidden",
+                "C:relative.json",
+                "NUL",
+                "CON",
+                "CONIN$",
+                "CONOUT$",
+                "COM1",
+                "LPT1",
+                "reviews.json.",
+                "reviews.json ",
+            ]
+            for bad_cli in cli_hazard_cases:
+                for flag in ("--input", "--pr-json", "--output", "--cwd"):
+                    if flag == "--input":
+                        argv = ["--input", bad_cli, "--dry-run"]
+                    else:
+                        argv = ["--input", str(valid_reviews), flag, bad_cli, "--dry-run"]
+                    with self.subTest(flag=flag, bad_cli=bad_cli):
+                        c, _, e = _run_cli(argv, env={})
+                        self.assertEqual(c, 2)
+                        self.assertTrue("invalid_path" in e or "invalid_cwd" in e, msg=e)
+
+    def test_P3_17_bearer_token_blocked_across_snippet_comment_and_commits_without_leaking(self) -> None:
+        """P3-17 (修正2): Bearer トークンを code_snippet / comment_body / recent_commits の各経路で secret_detected (exit 2) 遮断し実値を漏らさない。"""
+        raw_token_part = "Tok9A_-" * 4
+        fake_bearer = "Bea" + "rer " + raw_token_part
+
+        # mask_secret も Bearer 実値をマスクできること
+        masked = td.mask_secret(f"Authorization: {fake_bearer}")
+        self.assertNotIn(raw_token_part, masked)
+        self.assertIn("[REDACTED]", masked)
+
+        # (a) comment_body 経路 (--stdin)
+        code_c, out_c, err_c = _run_cli(
+            ["--stdin", "--dry-run"],
+            env={},
+            stdin_text=json.dumps(
+                [{"id": "B_COMMENT", "source": "review_thread", "path": "a.py", "line": 1, "comment_body": f"Header {fake_bearer}"}]
+            ),
+        )
+        self.assertEqual(code_c, 2)
+        self.assertEqual(out_c, "")
+        self.assertIn("secret_detected", err_c)
+        self.assertNotIn(raw_token_part, err_c)
+
+        # (b) recent_commits 配列入力経路 (--stdin)
+        code_r, out_r, err_r = _run_cli(
+            ["--stdin", "--dry-run"],
+            env={},
+            stdin_text=json.dumps(
+                [
+                    {
+                        "id": "B_REC",
+                        "source": "review_thread",
+                        "path": "a.py",
+                        "line": 1,
+                        "comment_body": "Check commit log",
+                        "recent_commits": [f"abc1234 test {fake_bearer}"],
+                    }
+                ]
+            ),
+        )
+        self.assertEqual(code_r, 2)
+        self.assertEqual(out_r, "")
+        self.assertIn("secret_detected", err_r)
+        self.assertNotIn(raw_token_part, err_r)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # (c) code_snippet 経路 (pr-status.json + --cwd at headRefOid)
+            repo_snip = tmp_dir / "repo_snip"
+            (repo_snip / "src").mkdir(parents=True)
+            (repo_snip / "src" / "auth.py").write_text(f'HDR = "{fake_bearer}"\n', encoding="utf-8")
+            subprocess.run(["git", "init", str(repo_snip)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_snip), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_snip), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_snip), "add", "src/auth.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_snip), "commit", "-m", "add auth snippet"], check=True, capture_output=True)
+            sha_snip = subprocess.run(
+                ["git", "-C", str(repo_snip), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            status_snip = tmp_dir / "status_snip.json"
+            status_snip.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_snip},
+                        "review_threads": {
+                            "unresolved": [{"id": "B_SNIP", "path": "src/auth.py", "line": 1, "comments": [{"body": "check"}]}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_s, out_s, err_s = _run_cli(["--input", str(status_snip), "--cwd", str(repo_snip), "--dry-run"], env={})
+            self.assertEqual(code_s, 2)
+            self.assertEqual(out_s, "")
+            self.assertIn("secret_detected", err_s)
+            self.assertNotIn(raw_token_part, err_s)
+
+            # (d) git log 経由 recent_commits 経路 (pr-status.json + --cwd)
+            repo_log = tmp_dir / "repo_log"
+            (repo_log / "src").mkdir(parents=True)
+            (repo_log / "src" / "clean.py").write_text("SAFE = 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", str(repo_log)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_log), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_log), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_log), "add", "src/clean.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_log), "commit", "-m", f"chore: {fake_bearer}"], check=True, capture_output=True)
+            sha_log = subprocess.run(
+                ["git", "-C", str(repo_log), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            status_log = tmp_dir / "status_log.json"
+            status_log.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_log},
+                        "review_threads": {
+                            "unresolved": [{"id": "B_LOG", "path": "src/clean.py", "line": 1, "comments": [{"body": "check"}]}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code_l, out_l, err_l = _run_cli(["--input", str(status_log), "--cwd", str(repo_log), "--dry-run"], env={})
+            self.assertEqual(code_l, 2)
+            self.assertEqual(out_l, "")
+            self.assertIn("secret_detected", err_l)
+            self.assertNotIn(raw_token_part, err_l)
+
+    def test_P3_18_head_ref_oid_pins_snippet_and_commits_ignoring_dirty_worktree_and_other_head(self) -> None:
+        """P3-18 (修正3): snippet と recent_commits が pr.headRefOid 基準で取得され、別 HEAD・dirty 作業ツリー・git symlink を混入させない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo_dir = tmp_dir / "repo"
+            (repo_dir / "src").mkdir(parents=True)
+            mod_file = repo_dir / "src" / "mod.py"
+            mod_file.write_text("VALUE = 'from_pr_head_v1'\n", encoding="utf-8")
+
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/mod.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "feat: v1 on pr"], check=True, capture_output=True)
+            sha_v1 = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            # ローカル HEAD を先へ進め、さらに作業ツリーを dirty にする
+            mod_file.write_text("VALUE = 'from_local_head_v2'\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo_dir), "add", "src/mod.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "feat: v2 local unpushed"], check=True, capture_output=True)
+            mod_file.write_text("VALUE = 'from_dirty_worktree_v3'\n", encoding="utf-8")
+
+            status_v1 = tmp_dir / "status_v1.json"
+            status_v1.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_v1},
+                        "review_threads": {
+                            "unresolved": [{"id": "T_V1", "path": "src/mod.py", "line": 1, "comments": [{"body": "check v1"}]}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, out, err = _run_cli(["--input", str(status_v1), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(code, 0, msg=err)
+            text_v1 = json.loads(out)["items"][0]["payload"]["input"][0]["text"]
+            self.assertIn("from_pr_head_v1", text_v1)
+            self.assertNotIn("from_local_head_v2", text_v1)
+            self.assertNotIn("from_dirty_worktree_v3", text_v1)
+            self.assertIn("feat: v1 on pr", text_v1)
+            self.assertNotIn("feat: v2 local unpushed", text_v1)
+
+            # headRefOid 欠落・不正形式・存在しない SHA は code_snippet=None にフォールバックし exit 0
+            for bad_pr in ({}, {"headRefOid": "not-a-sha"}, {"headRefOid": "a" * 40}):
+                bad_status = tmp_dir / "status_bad_head.json"
+                bad_status.write_text(
+                    json.dumps(
+                        {
+                            "pr": bad_pr,
+                            "review_threads": {
+                                "unresolved": [{"id": "T_FALLBACK", "path": "src/mod.py", "line": 1, "comments": [{"body": "fb"}]}]
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                c_fb, o_fb, e_fb = _run_cli(["--input", str(bad_status), "--cwd", str(repo_dir), "--dry-run"], env={})
+                self.assertEqual(c_fb, 0, msg=e_fb)
+                fb_text = json.loads(o_fb)["items"][0]["payload"]["input"][0]["text"]
+                self.assertNotIn("Code Snippet:", fb_text)
+                self.assertNotIn("Recent Commits:", fb_text)
+
+            # git symlink (mode 120000) は blob 取得対象外として code_snippet=None にフォールバックする
+            blob_oid = subprocess.run(
+                ["git", "-C", str(repo_dir), "hash-object", "-w", "--stdin"],
+                input="../outside.py",
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "update-index", "--add", "--cacheinfo", f"120000,{blob_oid},src/sym.py"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add git symlink"], check=True, capture_output=True)
+            sha_sym = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            sym_status = tmp_dir / "status_sym.json"
+            sym_status.write_text(
+                json.dumps(
+                    {
+                        "pr": {"headRefOid": sha_sym},
+                        "review_threads": {
+                            "unresolved": [{"id": "T_GITSYM", "path": "src/sym.py", "line": 1, "comments": [{"body": "sym"}]}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            c_sym, o_sym, e_sym = _run_cli(["--input", str(sym_status), "--cwd", str(repo_dir), "--dry-run"], env={})
+            self.assertEqual(c_sym, 0, msg=e_sym)
+            self.assertNotIn("Code Snippet:", json.loads(o_sym)["items"][0]["payload"]["input"][0]["text"])
+
+    def test_P3_19_abs_path_outside_cwd_rejects_intermediate_reparse_or_symlink(self) -> None:
+        """P3-19 (修正4): cwd 外の絶対パスでも中間ディレクトリにリパースポイント/シンボリックリンクがあれば symlink_rejected (exit 2) にする。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            work_dir = tmp_dir / "work"
+            work_dir.mkdir()
+            ext_dir = tmp_dir / "ext"
+            mid_junc = ext_dir / "mid_junc"
+            (mid_junc / "sub").mkdir(parents=True)
+            (mid_junc / "status.json").write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+            (mid_junc / "pr.json").write_text('{"reviews": []}', encoding="utf-8")
+            (ext_dir / "escape.json").write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+            valid_status = work_dir / "valid.json"
+            valid_status.write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+            blocked_out = mid_junc / "new_sub" / "out.json"
+
+            orig_is_reparse = td._is_reparse_or_symlink
+
+            def fake_mid_reparse(p: Path) -> bool:
+                if p.name == "mid_junc":
+                    return True
+                return orig_is_reparse(p)
+
+            with mock.patch.object(td, "_is_reparse_or_symlink", side_effect=fake_mid_reparse):
+                abs_cases = [
+                    ["--input", str((mid_junc / "status.json").resolve()), "--cwd", str(work_dir), "--dry-run"],
+                    ["--input", str(valid_status), "--pr-json", str((mid_junc / "pr.json").resolve()), "--cwd", str(work_dir), "--dry-run"],
+                    ["--input", str(valid_status), "--cwd", str(work_dir), "--output", str(blocked_out), "--dry-run"],
+                    ["--input", str(valid_status), "--cwd", str((mid_junc / "sub").resolve()), "--dry-run"],
+                    ["--input", str(mid_junc / ".." / "escape.json"), "--cwd", str(work_dir), "--dry-run"],
+                ]
+                for argv in abs_cases:
+                    with self.subTest(argv=argv):
+                        c, _, e = _run_cli(argv, env={})
+                        self.assertEqual(c, 2)
+                        self.assertIn("symlink_rejected", e)
+                self.assertFalse(blocked_out.exists())
+
+            # OS 実リンク（Windows: mklink /J、POSIX: os.symlink）による cwd 外絶対パス検証
+            real_target = tmp_dir / "real_target"
+            real_target.mkdir()
+            (real_target / "sub").mkdir()
+            (real_target / "status.json").write_text('{"review_threads": {"unresolved": []}}', encoding="utf-8")
+            (real_target / "pr.json").write_text('{"reviews": []}', encoding="utf-8")
+            real_link = ext_dir / "real_abs_link"
+            created_real_link = False
+            if os.name == "nt":
+                mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(real_link), str(real_target)], capture_output=True, text=True)
+                created_real_link = mk.returncode == 0
+            else:
+                os.symlink(real_target, real_link)
+                created_real_link = True
+
+            if created_real_link:
+                real_out = real_link / "nested_out" / "out.json"
+                for argv in (
+                    ["--input", str(real_link / "status.json"), "--cwd", str(work_dir), "--dry-run"],
+                    ["--input", str(valid_status), "--pr-json", str(real_link / "pr.json"), "--cwd", str(work_dir), "--dry-run"],
+                    ["--input", str(valid_status), "--cwd", str(work_dir), "--output", str(real_out), "--dry-run"],
+                    ["--input", str(valid_status), "--cwd", str(real_link / "sub"), "--dry-run"],
+                ):
+                    with self.subTest(real_argv=argv):
+                        c, _, e = _run_cli(argv, env={})
+                        self.assertEqual(c, 2)
+                        self.assertIn("symlink_rejected", e)
+                self.assertFalse((real_target / "nested_out" / "out.json").exists())
+
+    def test_P3_20_array_input_with_pr_json_appends_reviews_and_deduplicates_by_id(self) -> None:
+        """P3-20 (修正5): 配列入力と --pr-json 併用時に review_body を補完し、ID 重複時は入力配列側を優先する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            array_items = [
+                {
+                    "id": "PRRT_1",
+                    "source": "review_thread",
+                    "path": "a.py",
+                    "line": 3,
+                    "comment_body": "Thread comment",
+                },
+                {
+                    "id": "PRR_dup",
+                    "source": "review_body",
+                    "path": None,
+                    "line": None,
+                    "comment_body": "Array body wins",
+                },
+            ]
+            pr_payload = {
+                "reviews": [
+                    {
+                        "id": "PRR_dup",
+                        "author": {"login": "bot"},
+                        "state": "COMMENTED",
+                        "body": "PR json duplicate should be skipped",
+                    },
+                    {
+                        "id": "PRR_new",
+                        "author": {"login": "reviewer"},
+                        "state": "CHANGES_REQUESTED",
+                        "body": "Overall review body",
+                    },
+                    {
+                        "id": "PRR_guardrails",
+                        "author": {"login": "bot"},
+                        "state": "COMMENTED",
+                        "body": (
+                            "<!-- pr-review-triage:guardrails:v1 -->\n"
+                            "- [PRG-001] (active) 対象: `a.py` | ルール: テスト\n"
+                            "<!-- /pr-review-triage:guardrails:v1 -->"
+                        ),
+                    },
+                ]
+            }
+            reviews_path = tmp_dir / "reviews.json"
+            pr_path = tmp_dir / "pr.json"
+            reviews_path.write_text(json.dumps(array_items, ensure_ascii=False), encoding="utf-8")
+            pr_path.write_text(json.dumps(pr_payload, ensure_ascii=False), encoding="utf-8")
+
+            for mode_args, stdin_data in (
+                (["--input", str(reviews_path), "--pr-json", str(pr_path), "--dry-run"], None),
+                (["--stdin", "--pr-json", str(pr_path), "--dry-run"], json.dumps(array_items, ensure_ascii=False)),
+            ):
+                with self.subTest(mode_args=mode_args):
+                    code, out, err = _run_cli(mode_args, env={}, stdin_text=stdin_data)
+                    self.assertEqual(code, 0, msg=err)
+                    report = json.loads(out)
+                    self.assertEqual(report["item_count"], 3)
+                    self.assertEqual([it["id"] for it in report["items"]], ["PRRT_1", "PRR_dup", "PRR_new"])
+                    by_id = {it["id"]: it["payload"]["input"][0]["text"] for it in report["items"]}
+                    self.assertIn("Array body wins", by_id["PRR_dup"])
+                    self.assertNotIn("PR json duplicate should be skipped", by_id["PRR_dup"])
+                    self.assertIn("@reviewer [CHANGES_REQUESTED]\nOverall review body", by_id["PRR_new"])
 
 
 if __name__ == "__main__":
