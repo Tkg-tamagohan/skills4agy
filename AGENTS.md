@@ -21,6 +21,8 @@
    python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check
    # プラグイン中身、shared/、または version を変える plugin.json を変更する場合
    python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base origin/main
+   # 一部のプラグインだけを変更する場合（CI と同様に --changed-plugins で対象を指定）
+   python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base origin/main --changed-plugins <plugin1,plugin2>
    # 上記以外の変更のみの場合
    python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py
    python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py

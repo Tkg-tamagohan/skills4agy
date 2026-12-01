@@ -475,6 +475,38 @@ class DriftRepoTests(unittest.TestCase):
                 ["legacy.py:--legacy-bogus", "script.py:--bogus"],
             )
 
+    def test_DRR_10B_home_plugin_nested_runtime_script_paths_and_flags(self) -> None:
+        """DRR-10B: $HOME/.../skills4agy/plugins/<plugin>/scripts/<subdir>/<file.py> の参照切れと未実装フラグを検出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dec_dir = root / "plugins" / "agy-web-cloud" / "scripts" / "decision1"
+            dec_dir.mkdir(parents=True)
+            (dec_dir / "run_decisions.py").write_text(
+                "import argparse\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--min-confidence')\n",
+                encoding="utf-8",
+            )
+            doc_text = (
+                "```powershell\n"
+                'python "$HOME/.gemini/config/skills4agy/plugins/agy-web-cloud/scripts/decision1/run_decisions.py" --not-real\n'
+                'python "$HOME/.gemini/config/skills4agy/plugins/agy-web-cloud/scripts/decision1/absent.py" --ok\n'
+                "```\n"
+            )
+            ctx = dr.collect_repo_context(root, 0)
+            self.assertEqual(
+                dr.extract_missing_path_hints(
+                    doc_text, "plugins/agy-web-cloud/skills/concise-ui-copy/SKILL.md", ctx
+                ),
+                ["plugins/agy-web-cloud/scripts/decision1/absent.py"],
+            )
+            self.assertEqual(
+                dr.extract_missing_flag_hints(
+                    doc_text, "plugins/agy-web-cloud/skills/concise-ui-copy/SKILL.md", ctx
+                ),
+                ["run_decisions.py:--not-real"],
+            )
+
     def test_DRR_11_unstaged_deleted_tracked_file_detected_as_missing(self) -> None:
         """DRR-11: Git 追跡済みファイルの未ステージ削除後に _resolve_repo_candidate が False を返す。"""
         with tempfile.TemporaryDirectory() as tmp:

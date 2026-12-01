@@ -1276,6 +1276,24 @@ class TestPretoolGuard(unittest.TestCase):
                     self.assertIsNotNone(res, f"Expected allow for safe teamwork temp delete: {cmd}")
                     self.assertEqual(res[0], "allow")
 
+            # POSIX ホスト上の rm は Windows ドライブ文字列を安全な絶対一時領域とみなさず force_ask を維持し、Windows コマンド評価は allow を保つ
+            with mock.patch.object(pg, "_is_posix_host_os", return_value=True):
+                res_rm_win_drive = pg.evaluate_stage1(
+                    "rm -rf C:/temp/work",
+                    is_teamwork=True,
+                    cwd=td,
+                    posix_shell=True,
+                )
+                self.assertIsNotNone(res_rm_win_drive)
+                self.assertEqual(res_rm_win_drive[0], "force_ask")
+                res_ps_win_drive = pg.evaluate_stage1(
+                    r"Remove-Item -Recurse -Force C:\temp\work",
+                    is_teamwork=True,
+                    cwd=td,
+                )
+                self.assertIsNotNone(res_ps_win_drive)
+                self.assertEqual(res_ps_win_drive[0], "allow")
+
             # 非 /teamwork 通常セッションでは引き続き force_ask
             self.assertEqual(pg.evaluate_stage1("rm -rf /tmp/build", is_teamwork=False)[0], "force_ask")
 
@@ -2958,26 +2976,50 @@ class TestPretoolGuard(unittest.TestCase):
                 encoding="utf-8",
             )
             (ext_sub / "clean_note.txt").write_text("feat: update docs\n", encoding="utf-8")
-            for ext_secret_cmd in (
+            for ext_git_c_cmd in (
                 f'git -C "{ext_sub}" commit -F leak_note.txt',
                 f'git -C "{ext_sub}" grep -f leak_note.txt foo',
-            ):
-                with self.subTest(ext_secret_cmd=ext_secret_cmd):
-                    self.assertIsNone(
-                        pg.evaluate_stage1(ext_secret_cmd, cwd=str(repo_root)),
-                        f"Expected external git -C secret file deferral for: {ext_secret_cmd}",
-                    )
-            for ext_clean_cmd in (
                 f'git -C "{ext_sub}" commit -F clean_note.txt',
+                f'git -C "{ext_sub}" add clean_note.txt',
+                f'git -C "{ext_sub}" checkout -b feat/ext',
                 f'git -C "{ext_sub}" grep -f clean_note.txt foo',
+                "git -C .. push origin feat/x",
             ):
-                with self.subTest(ext_clean_cmd=ext_clean_cmd):
-                    clean_res = pg.evaluate_stage1(ext_clean_cmd, cwd=str(repo_root))
-                    self.assertIsNotNone(
-                        clean_res,
-                        f"Expected external git -C clean file allow for: {ext_clean_cmd}",
+                with self.subTest(ext_git_c_cmd=ext_git_c_cmd):
+                    self.assertIsNone(
+                        pg.evaluate_stage1(ext_git_c_cmd, cwd=str(repo_root)),
+                        f"Expected outside-workspace git -C deferral for: {ext_git_c_cmd}",
                     )
-                    self.assertEqual(clean_res[0], "allow")
+            with tempfile.TemporaryDirectory() as ws_td:
+                ws_root = Path(ws_td)
+                in_sub = ws_root / "sub"
+                in_sub.mkdir()
+                (in_sub / "leak_note.txt").write_text(
+                    "token=" + "AIza" + "SyDummySecretKeyForProbeTest1234567890\n",
+                    encoding="utf-8",
+                )
+                (in_sub / "clean_note.txt").write_text("feat: update docs\n", encoding="utf-8")
+                for in_secret_cmd in (
+                    f'git -C "{in_sub}" commit -F leak_note.txt',
+                    f'git -C "{in_sub}" grep -f leak_note.txt foo',
+                ):
+                    with self.subTest(in_secret_cmd=in_secret_cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(in_secret_cmd, cwd=str(ws_root)),
+                            f"Expected in-workspace git -C secret file deferral for: {in_secret_cmd}",
+                        )
+                for in_clean_cmd in (
+                    f'git -C "{in_sub}" commit -F clean_note.txt',
+                    f'git -C "{in_sub}" add clean_note.txt',
+                    f'git -C "{in_sub}" grep -f clean_note.txt foo',
+                ):
+                    with self.subTest(in_clean_cmd=in_clean_cmd):
+                        clean_res = pg.evaluate_stage1(in_clean_cmd, cwd=str(ws_root))
+                        self.assertIsNotNone(
+                            clean_res,
+                            f"Expected in-workspace git -C clean file allow for: {in_clean_cmd}",
+                        )
+                        self.assertEqual(clean_res[0], "allow")
 
             with mock.patch.object(
                 pg,

@@ -152,6 +152,10 @@ SKILL_SCRIPT_TAIL_RE = re.compile(
     r"(?:^|/)skills/([a-z0-9-]+)/scripts/([a-z0-9_]+\.py)$",
     re.IGNORECASE,
 )
+PLUGIN_DECISION1_SCRIPT_RE = re.compile(
+    r"(?:^|/)agy-core/scripts/decision1/(run_decisions\.py)$",
+    re.IGNORECASE,
+)
 PYTHON_EXECUTABLES: frozenset[str] = frozenset(
     {"python", "python.exe", "python3", "python3.exe", "py", "py.exe"}
 )
@@ -346,7 +350,11 @@ def _classify_path_origin(
         return "usage"
     is_rel_plugin_asset = norm_path.startswith(("skills/", "rules/")) or (
         norm_path.startswith("plugins/")
-        and ("/skills/" in norm_path or "/rules/" in norm_path)
+        and (
+            "/skills/" in norm_path
+            or "/rules/" in norm_path
+            or "/scripts/" in norm_path
+        )
     )
     if not same_root:
         for rr in repo_roots:
@@ -1317,9 +1325,13 @@ def scan_transcripts(
                         seen_in_call: set[tuple[str, str, str]] = set()
                         for full_tok in executed_paths:
                             m = SKILL_SCRIPT_TAIL_RE.search(full_tok)
-                            if not m:
-                                continue
-                            sname, script_name = m.group(1), m.group(2)
+                            if m:
+                                sname, script_name = m.group(1), m.group(2)
+                            else:
+                                dm = PLUGIN_DECISION1_SCRIPT_RE.search(full_tok)
+                                if not dm:
+                                    continue
+                                sname, script_name = "gemini-decisions-api", dm.group(1)
                             origin = _classify_path_origin(
                                 full_tok,
                                 prod_roots=prod_roots,

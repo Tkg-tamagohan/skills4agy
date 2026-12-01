@@ -2753,7 +2753,11 @@ def _has_unsafe_temp_reparse_or_escape(anchor_path: Path, check_parts: list[str]
 
 
 def _is_safe_teamwork_temp_delete_target(
-    target: str, *, cwd: str = "", allow_relative: bool = True
+    target: str,
+    *,
+    cwd: str = "",
+    allow_relative: bool = True,
+    allow_win_drive_on_posix: bool = False,
 ) -> bool:
     """/teamwork 中の削除対象が安全な一時・キャッシュ・scratch 配下（リンクなし）か検証する。"""
     raw = target.strip()
@@ -2864,6 +2868,17 @@ def _is_safe_teamwork_temp_delete_target(
 
     if not check_parts:
         return False
+    if is_win_abs and _is_posix_host_os():
+        if not allow_win_drive_on_posix:
+            return False
+        if os.name != "nt":
+            base_cwd = Path(cwd) if cwd else Path.cwd()
+            drive_entry = parts[0]
+            if os.path.lexists(base_cwd / drive_entry) or os.path.lexists(
+                Path.cwd() / drive_entry
+            ):
+                return False
+        return True
     if _has_reparse_in_path_from_anchor(anchor_path):
         return False
     if _has_unsafe_temp_reparse_or_escape(anchor_path, check_parts):
@@ -3059,7 +3074,10 @@ def _check_destructive_command(
                 )
                 if targets and all(
                     _is_safe_teamwork_temp_delete_target(
-                        t, cwd=cwd, allow_relative=allow_relative_temp_delete
+                        t,
+                        cwd=cwd,
+                        allow_relative=allow_relative_temp_delete,
+                        allow_win_drive_on_posix=(not posix_shell),
                     )
                     for t in targets
                 ):
@@ -3079,7 +3097,10 @@ def _check_destructive_command(
                 )
                 if targets and all(
                     _is_safe_teamwork_temp_delete_target(
-                        t, cwd=cwd, allow_relative=allow_relative_temp_delete
+                        t,
+                        cwd=cwd,
+                        allow_relative=allow_relative_temp_delete,
+                        allow_win_drive_on_posix=(not posix_shell),
                     )
                     for t in targets
                 ):
@@ -3663,6 +3684,7 @@ def _classify_whitelisted_git(
     tokens: list[str],
     *,
     cwd: str = "",
+    init_cwd: str = "",
     cwd_tainted: bool = False,
     cwd_outside_workspace: bool = False,
     cwd_strict_ancestor: bool = False,
@@ -3676,6 +3698,12 @@ def _classify_whitelisted_git(
 
     git_effective_cwd = cwd
     git_cwd_tainted = cwd_tainted
+    git_outside_workspace = cwd_outside_workspace
+    git_strict_ancestor = cwd_strict_ancestor
+    if c_targets:
+        anchor_init = init_cwd if init_cwd else cwd
+        init_cwd_path = Path(anchor_init) if anchor_init else Path.cwd()
+        norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
     for c_target in c_targets:
         expanded_c = _expand_safe_path_vars(c_target)
         if git_cwd_tainted and (
@@ -3687,6 +3715,11 @@ def _classify_whitelisted_git(
         )
         if target_tainted:
             return False, False
+        norm_git_eff = Path(os.path.normcase(os.path.abspath(git_effective_cwd)))
+        git_outside_workspace = not norm_git_eff.is_relative_to(norm_init)
+        git_strict_ancestor = (
+            git_outside_workspace and norm_init.is_relative_to(norm_git_eff)
+        )
 
     if subcmd in GIT_READONLY_SUBCOMMANDS:
         seen_dd = False
@@ -3709,7 +3742,7 @@ def _classify_whitelisted_git(
                 ):
                     return False, False
                 if arg == "--file":
-                    if git_cwd_tainted or cwd_outside_workspace or i + 1 >= n:
+                    if git_cwd_tainted or git_outside_workspace or i + 1 >= n:
                         return False, False
                     if not _is_safe_non_secret_existing_file(
                         args[i + 1], cwd=git_effective_cwd
@@ -3718,7 +3751,7 @@ def _classify_whitelisted_git(
                     i += 2
                     continue
                 if arg.startswith("--file="):
-                    if git_cwd_tainted or cwd_outside_workspace:
+                    if git_cwd_tainted or git_outside_workspace:
                         return False, False
                     val = arg.split("=", 1)[1]
                     if not _is_safe_non_secret_existing_file(val, cwd=git_effective_cwd):
@@ -3726,7 +3759,7 @@ def _classify_whitelisted_git(
                     i += 1
                     continue
                 if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
-                    if git_cwd_tainted or cwd_outside_workspace:
+                    if git_cwd_tainted or git_outside_workspace:
                         return False, False
                     f_idx = arg.find("f", 1)
                     if f_idx < len(arg) - 1:
@@ -3780,11 +3813,11 @@ def _classify_whitelisted_git(
         return False, False
 
     if subcmd == "push":
-        if cwd_strict_ancestor:
+        if git_strict_ancestor:
             return False, False
         return (_is_whitelisted_git_push(args), True)
 
-    if cwd_outside_workspace:
+    if git_outside_workspace:
         return False, False
 
     if subcmd == "fetch":
@@ -4689,6 +4722,7 @@ def _classify_whitelisted_single_command(
     segment: str,
     *,
     cwd: str = "",
+    init_cwd: str = "",
     cwd_tainted: bool = False,
     cwd_outside_workspace: bool = False,
     cwd_strict_ancestor: bool = False,
@@ -4708,6 +4742,7 @@ def _classify_whitelisted_single_command(
         return _classify_whitelisted_git(
             tokens,
             cwd=cwd,
+            init_cwd=init_cwd,
             cwd_tainted=cwd_tainted,
             cwd_outside_workspace=cwd_outside_workspace,
             cwd_strict_ancestor=cwd_strict_ancestor,
@@ -4839,6 +4874,7 @@ def _classify_whitelisted_command(
         allowed, seg_has_push = _classify_whitelisted_single_command(
             cmd_part,
             cwd=effective_cwd,
+            init_cwd=cwd,
             cwd_tainted=cwd_tainted,
             cwd_outside_workspace=cwd_outside_workspace,
             cwd_strict_ancestor=cwd_strict_ancestor,

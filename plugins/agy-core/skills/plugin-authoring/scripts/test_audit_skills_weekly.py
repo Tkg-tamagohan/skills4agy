@@ -1186,6 +1186,92 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             self.assertEqual(by_name["core-skill"]["usage_7d"], 1)
             self.assertEqual(by_name["gate-skill"]["usage_7d"], 1)
 
+    def test_multi_plugin_decision1_cli_usage_and_maintenance(self) -> None:
+        """新 agy-core/scripts/decision1/run_decisions.py と旧パス双方を gemini-decisions-api の利用・保守で集計する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "prod"
+            app = root / "app"
+            core = repo / "plugins" / "agy-core"
+            _write_text(
+                core / "plugin.json",
+                json.dumps({"name": "agy-core", "version": "0.8.0", "description": "core"}),
+            )
+            _write_text(
+                core / "skills" / "gemini-decisions-api" / "SKILL.md",
+                "---\nname: gemini-decisions-api\ndescription: 判定スキル\n---\n\n# 判定\n",
+            )
+            _write_text(core / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+            _write_text(prod / "agy-core" / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+
+            s_log = app / "brain" / "sess-dec" / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_text(
+                s_log,
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "2026-11-26T10:00:00Z",
+                                "tool_calls": [
+                                    {
+                                        "name": "run_command",
+                                        "args": {
+                                            "CommandLine": (
+                                                f'python "{prod / "agy-core" / "scripts" / "decision1" / "run_decisions.py"}" --dry-run'
+                                            ),
+                                            "Cwd": str(repo),
+                                        },
+                                    },
+                                    {
+                                        "name": "run_command",
+                                        "args": {
+                                            "CommandLine": "python plugins/agy-core/scripts/decision1/run_decisions.py --dry-run",
+                                            "Cwd": str(repo),
+                                        },
+                                    },
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "2026-11-26T11:00:00Z",
+                                "tool_calls": [
+                                    {
+                                        "name": "run_command",
+                                        "args": {
+                                            "CommandLine": (
+                                                'python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/run_decisions.py" --dry-run'
+                                            ),
+                                            "Cwd": str(repo),
+                                        },
+                                    },
+                                ],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+            )
+
+            rep = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=asw.parse_iso_datetime("2026-11-27T12:00:00Z"),
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+            by_name = {r["name"]: r for r in rep["skills"]}
+            gda = by_name["gemini-decisions-api"]
+            self.assertEqual(gda["script_runs_7d"], 2)
+            self.assertEqual(gda["usage_7d"], 2)
+            self.assertEqual(gda["maintenance_touches_28d"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

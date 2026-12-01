@@ -113,8 +113,8 @@ PY_SCRIPT_REF_RE = re.compile(
 )
 HOME_SKILL_SCRIPT_RE = re.compile(
     r"^(?i:\$(?:HOME|\{HOME\})|~|%(?:USERPROFILE|HOME)%)/"
-    r"(?:(?:.+?/)?skills4agy/(plugins/[A-Za-z0-9_.-]+/(?:skills/[A-Za-z0-9_.-]+/)?scripts/[^/\s]+)"
-    r"|(?:.+?/)?(skills/[A-Za-z0-9_.-]+/scripts/[^/\s]+))$"
+    r"(?:(?:.+?/)?skills4agy/(plugins/[A-Za-z0-9_.-]+/(?:skills/[A-Za-z0-9_.-]+/)?scripts/(?:[A-Za-z0-9_.-]+/)*[^/\s]+)"
+    r"|(?:.+?/)?(skills/[A-Za-z0-9_.-]+/scripts/(?:[A-Za-z0-9_.-]+/)*[^/\s]+))$"
 )
 SHELL_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 CMD_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;)\s*")
