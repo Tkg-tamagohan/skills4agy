@@ -3012,6 +3012,8 @@ class TestPretoolGuard(unittest.TestCase):
                     f'git -C "{in_sub}" commit -F clean_note.txt',
                     f'git -C "{in_sub}" add clean_note.txt',
                     f'git -C "{in_sub}" grep -f clean_note.txt foo',
+                    "cd sub && git -C .. checkout -b feat/docs",
+                    "cd sub; git -C .. commit -m test",
                 ):
                     with self.subTest(in_clean_cmd=in_clean_cmd):
                         clean_res = pg.evaluate_stage1(in_clean_cmd, cwd=str(ws_root))
@@ -3020,6 +3022,24 @@ class TestPretoolGuard(unittest.TestCase):
                             f"Expected in-workspace git -C clean file allow for: {in_clean_cmd}",
                         )
                         self.assertEqual(clean_res[0], "allow")
+                # PRRT_kwDOV4nq-86-AuXF: cwd="" 省略時と cwd=str(ws_root) 明示時で cd sub && git -C .. の判定が一致する
+                with mock.patch("pathlib.Path.cwd", return_value=ws_root):
+                    omitted_cwd_res = pg.evaluate_stage1(
+                        "cd sub && git -C .. checkout -b feat/docs", cwd=""
+                    )
+                    self.assertIsNotNone(omitted_cwd_res)
+                    self.assertEqual(omitted_cwd_res[0], "allow")
+                # PRRT_kwDOV4nq-86-Aubs: 不在ディレクトリへの cd 失敗後に git -C .. で戻る疑似操作は即時許可しない
+                for nonexistent_cd_cmd in (
+                    "cd nonexistent_a/nonexistent_b; git -C .. commit -m test",
+                    "cd nonexistent_a/nonexistent_b; git -C .. add clean_note.txt",
+                    "cd nonexistent_a/nonexistent_b && git -C .. commit -m test",
+                ):
+                    with self.subTest(nonexistent_cd_cmd=nonexistent_cd_cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(nonexistent_cd_cmd, cwd=str(ws_root)),
+                            f"Expected nonexistent cd + git -C deferral for: {nonexistent_cd_cmd}",
+                        )
 
             with mock.patch.object(
                 pg,

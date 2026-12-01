@@ -1205,6 +1205,30 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             _write_text(core / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
             _write_text(prod / "agy-core" / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
 
+            spec_p = repo / "plugins" / "agy-spec-writing"
+            _write_text(
+                spec_p / "plugin.json",
+                json.dumps({"name": "agy-spec-writing", "version": "0.8.0", "description": "spec"}),
+            )
+            _write_text(
+                spec_p / "skills" / "spec-cold-review" / "SKILL.md",
+                "---\nname: spec-cold-review\ndescription: 仕様レビュー\n---\n\n# 仕様レビュー\n",
+            )
+            _write_text(spec_p / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+            _write_text(prod / "agy-spec-writing" / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+
+            web_p = repo / "plugins" / "agy-web-cloud"
+            _write_text(
+                web_p / "plugin.json",
+                json.dumps({"name": "agy-web-cloud", "version": "0.8.0", "description": "web"}),
+            )
+            _write_text(
+                web_p / "skills" / "concise-ui-copy" / "SKILL.md",
+                "---\nname: concise-ui-copy\ndescription: UI 文言\n---\n\n# UI 文言\n",
+            )
+            _write_text(web_p / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+            _write_text(prod / "agy-web-cloud" / "scripts" / "decision1" / "run_decisions.py", "print('ok')\n")
+
             s_log = app / "brain" / "sess-dec" / ".system_generated" / "logs" / "transcript.jsonl"
             _write_text(
                 s_log,
@@ -1228,6 +1252,24 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                                         "name": "run_command",
                                         "args": {
                                             "CommandLine": "python plugins/agy-core/scripts/decision1/run_decisions.py --dry-run",
+                                            "Cwd": str(repo),
+                                        },
+                                    },
+                                    {
+                                        "name": "run_command",
+                                        "args": {
+                                            "CommandLine": (
+                                                f'python "{prod / "agy-spec-writing" / "scripts" / "decision1" / "run_decisions.py"}" --dry-run'
+                                            ),
+                                            "Cwd": str(repo),
+                                        },
+                                    },
+                                    {
+                                        "name": "run_command",
+                                        "args": {
+                                            "CommandLine": (
+                                                f'python "{prod / "agy-web-cloud" / "scripts" / "decision1" / "run_decisions.py"}" --dry-run'
+                                            ),
                                             "Cwd": str(repo),
                                         },
                                     },
@@ -1271,6 +1313,8 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             self.assertEqual(gda["script_runs_7d"], 2)
             self.assertEqual(gda["usage_7d"], 2)
             self.assertEqual(gda["maintenance_touches_28d"], 1)
+            self.assertEqual(by_name["spec-cold-review"]["script_runs_7d"], 1)
+            self.assertEqual(by_name["concise-ui-copy"]["script_runs_7d"], 1)
 
 
 if __name__ == "__main__":

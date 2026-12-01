@@ -152,8 +152,13 @@ SKILL_SCRIPT_TAIL_RE = re.compile(
     r"(?:^|/)skills/([a-z0-9-]+)/scripts/([a-z0-9_]+\.py)$",
     re.IGNORECASE,
 )
+PLUGIN_DECISION1_SKILL_MAP: dict[str, str] = {
+    "agy-core": "gemini-decisions-api",
+    "agy-spec-writing": "spec-cold-review",
+    "agy-web-cloud": "concise-ui-copy",
+}
 PLUGIN_DECISION1_SCRIPT_RE = re.compile(
-    r"(?:^|/)agy-core/scripts/decision1/(run_decisions\.py)$",
+    r"(?:^|/)(agy-core|agy-spec-writing|agy-web-cloud)/scripts/decision1/(run_decisions\.py)$",
     re.IGNORECASE,
 )
 PYTHON_EXECUTABLES: frozenset[str] = frozenset(
@@ -1331,7 +1336,8 @@ def scan_transcripts(
                                 dm = PLUGIN_DECISION1_SCRIPT_RE.search(full_tok)
                                 if not dm:
                                     continue
-                                sname, script_name = "gemini-decisions-api", dm.group(1)
+                                sname = PLUGIN_DECISION1_SKILL_MAP[dm.group(1).lower()]
+                                script_name = dm.group(2)
                             origin = _classify_path_origin(
                                 full_tok,
                                 prod_roots=prod_roots,

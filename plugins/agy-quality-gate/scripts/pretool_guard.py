@@ -4826,8 +4826,10 @@ def _classify_whitelisted_command(
     last_kind: str | None = None
     effective_cwd = cwd
     init_cwd_path = Path(cwd) if cwd else Path.cwd()
+    init_cwd_str = str(init_cwd_path)
+    init_cwd_exists = init_cwd_path.is_dir()
     cwd_tainted = _has_reparse_in_path_from_anchor(init_cwd_path)
-    norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
+    norm_init = Path(os.path.normcase(os.path.abspath(init_cwd_str)))
     cwd_outside_workspace = False
     cwd_strict_ancestor = False
     for seg in segments:
@@ -4860,11 +4862,14 @@ def _classify_whitelisted_command(
             cwd_tainted = next_tainted
             if not next_tainted:
                 effective_cwd = os.path.abspath(next_cwd)
-                norm_eff = Path(os.path.normcase(effective_cwd))
-                cwd_outside_workspace = not norm_eff.is_relative_to(norm_init)
-                cwd_strict_ancestor = (
-                    cwd_outside_workspace and norm_init.is_relative_to(norm_eff)
-                )
+                if init_cwd_exists and not Path(effective_cwd).is_dir():
+                    cwd_tainted = True
+                else:
+                    norm_eff = Path(os.path.normcase(effective_cwd))
+                    cwd_outside_workspace = not norm_eff.is_relative_to(norm_init)
+                    cwd_strict_ancestor = (
+                        cwd_outside_workspace and norm_init.is_relative_to(norm_eff)
+                    )
             last_kind = "cd"
             continue
 
@@ -4874,7 +4879,7 @@ def _classify_whitelisted_command(
         allowed, seg_has_push = _classify_whitelisted_single_command(
             cmd_part,
             cwd=effective_cwd,
-            init_cwd=cwd,
+            init_cwd=init_cwd_str,
             cwd_tainted=cwd_tainted,
             cwd_outside_workspace=cwd_outside_workspace,
             cwd_strict_ancestor=cwd_strict_ancestor,
