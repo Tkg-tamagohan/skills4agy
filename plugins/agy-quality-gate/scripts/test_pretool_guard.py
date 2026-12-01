@@ -4046,10 +4046,13 @@ class TestPretoolGuard(unittest.TestCase):
                 # 1. 動的コード評価シンク
                 ("'Remove-Item src' | iex", False),
                 ("iex -Command ('Write-Output ok')", False),
+                ("return iex 'Write-Output ok'", False),
+                ("$x = Invoke-Expression $cmd", False),
                 ("Invoke-Expression $cmd", False),
                 ("Invoke-Command -ScriptBlock { Get-ChildItem }", False),
                 ("[scriptblock]::Create('Get-ChildItem').Invoke()", False),
                 ("eval 'echo ok'", True),
+                ("exec eval 'echo ok'", True),
                 ("source <(echo 'echo hi')", True),
                 ("echo 'echo hi' | bash", True),
                 ("echo 'echo hi' | sh", True),
@@ -4059,6 +4062,7 @@ class TestPretoolGuard(unittest.TestCase):
                 ("&$('rm') -rf src", False),
                 (". $script_path", False),
                 ("Remove-Item @params", False),
+                ("1 | %{Remove-Item @params}", False),
                 ("CMD=rm; $CMD -rf src", True),
                 ("${CMD} -rf src", True),
                 ("$(echo rm) -rf src", True),
@@ -4185,17 +4189,34 @@ class TestPretoolGuard(unittest.TestCase):
                 clean_dir / "decision1",
                 ignore=shutil.ignore_patterns("__pycache__"),
             )
+            clean_env = {
+                k: v for k, v in os.environ.items() if k.upper() != "PYTHONDONTWRITEBYTECODE"
+            }
             for meta_flag in ("--version", "--cli-schema", "--help"):
                 proc_meta = subprocess.run(
                     [sys.executable, str(clean_dir / "pretool_guard.py"), meta_flag],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
+                    env=clean_env,
                     check=True,
                 )
                 self.assertEqual(proc_meta.returncode, 0)
             self.assertFalse((clean_dir / "__pycache__").exists())
             self.assertFalse((clean_dir / "decision1" / "__pycache__").exists())
+
+            # 通常フック実行では .pyc が生成されることを確認（環境除外が効いている対照検証）
+            proc_normal = subprocess.run(
+                [sys.executable, str(clean_dir / "pretool_guard.py")],
+                input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=clean_env,
+                check=True,
+            )
+            self.assertEqual(json.loads(proc_normal.stdout)["decision"], "allow")
+            self.assertTrue((clean_dir / "__pycache__").is_dir())
 
 
 if __name__ == "__main__":

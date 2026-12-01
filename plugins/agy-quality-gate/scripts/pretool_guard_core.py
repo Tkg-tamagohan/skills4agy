@@ -5910,6 +5910,9 @@ def _check_destructive_in_text(
 TEAMWORK_DYNAMIC_EVAL_COMMANDS: frozenset[str] = frozenset(
     {"eval", "iex", "invoke-expression", "invoke-command", "icm"}
 )
+TEAMWORK_DYNAMIC_PREFIX_KEYWORDS: frozenset[str] = frozenset(
+    {"return", "exec", "command", "builtin", "time", "nohup", "nice", "!"}
+)
 TEAMWORK_SCRIPTBLOCK_CREATE_RE = re.compile(
     r"\bscriptblock\s*\]?\s*::\s*create\b",
     re.IGNORECASE,
@@ -5922,7 +5925,7 @@ TEAMWORK_PIPE_SHELL_RE = re.compile(
     r"(?:sh|bash|zsh|dash|ksh|pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?)(?=$|\s|;|[|&])",
     re.IGNORECASE,
 )
-TEAMWORK_PS_SPLAT_RE = re.compile(r"(?:^|[\s;|(&])@[A-Za-z_][A-Za-z0-9_]*(?=$|[\s;|)&])")
+TEAMWORK_PS_SPLAT_RE = re.compile(r"(?:^|[\s;|(&{])@[A-Za-z_][A-Za-z0-9_]*(?=$|[\s;|)&}])")
 TEAMWORK_BRACE_TOKEN_RE = re.compile(r"\{[^{}\s;]*,[^{}\s;]*\}")
 TEAMWORK_FLAG_BRACE_TOKEN_RE = re.compile(
     r"(?:^|[\s;|(&])(?:-[A-Za-z0-9_-]*\{[^{}\s;]*,[^{}\s;]*\}|\{-[^{}\s;]*,[^{}\s;]*\})"
@@ -6051,15 +6054,29 @@ def _detect_teamwork_dynamic_exec_or_obfuscation(
     2. 間接コマンド呼び出し（& $var / &(...) / . $var / @var スプラッティング / コマンド位置変数展開）
     3. 文字列難読化リテラル（ANSI-C $'...' / クォート外ブレース展開 {a,b} / PowerShell バッククォート難読化）
     """
-    # 1. 動的コード評価シンク（引用境界を尊重してコマンド位置のみを判定）
+    # 1. 動的コード評価シンク（引用境界を尊重し、return / 代入右辺等の前置を外してコマンド位置を判定）
     qa_segments = _collect_quote_aware_segments(scan_text, posix_shell=posix_shell)
     effective_segments = qa_segments if qa_segments is not None else segments
     for seg in effective_segments:
         if not seg:
             continue
-        cmd_name = _command_basename(seg[0]).lower()
-        if cmd_name in TEAMWORK_DYNAMIC_EVAL_COMMANDS:
-            return f"dynamic code-eval sink ({cmd_name})"
+        idx = 0
+        # PowerShell の `$x = <cmd>` 形式を剥がす
+        if (
+            not posix_shell
+            and len(seg) >= 3
+            and seg[0].startswith("$")
+            and seg[1] in ("=", "+=")
+        ):
+            idx = 2
+        while idx < len(seg):
+            head_low = _command_basename(seg[idx]).lower()
+            if head_low in TEAMWORK_DYNAMIC_PREFIX_KEYWORDS:
+                idx += 1
+                continue
+            if head_low in TEAMWORK_DYNAMIC_EVAL_COMMANDS:
+                return f"dynamic code-eval sink ({head_low})"
+            break
 
     exec_text = _extract_executable_text_chunks(scan_text, posix_shell=posix_shell)
     if TEAMWORK_SCRIPTBLOCK_CREATE_RE.search(exec_text):
