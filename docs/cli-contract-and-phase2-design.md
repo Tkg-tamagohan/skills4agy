@@ -1,6 +1,6 @@
 # 4 プラグイン構成の共通 CLI 仕様と Phase 1.5／Phase 2 実行計画
 
-状態: 進行中
+状態: 完了
 
 本書は、`skills4agy` の 4 プラグイン構成（PR #20 `34b9b68` 反映済み）において、Phase 1.5 の Hook 新設と Phase 2 のバイナリ移行が衝突しないように定める共通 CLI 仕様、品質ゲートとの整合策、配布方針、および進行計画を記録する。
 意思決定の経緯と却下案は `docs/decision-records.md` の `ADR-CLI-01` および `ADR-BIN-01` を参照する。
@@ -30,9 +30,9 @@ Phase 2 で共有するネイティブロジック（秘密マスク、JSONL 走
 
 | プラグイン | スクリプトパス | 行数 | 負荷分類 | 実測中央値 | Phase 2 判定 |
 | --- | --- | ---: | --- | --- | --- |
-| `agy-quality-gate` | `scripts/pretool_guard.py` | 6,303 | 高頻度フック（`PreToolUse`） | 133.5 ms（直接）／152.5–157.8 ms（`cmd /c`） | 条件付き保留（先に遅延 import 最適化と `FU-001` 確定） |
-| `agy-quality-gate` | `scripts/teamwork_iteration_guard.py`（Phase 1.5 新設） | 1,049 | 高頻度フック（`PreInvocation`） | 47.7 ms（直接）／61.5 ms（`cmd /c` 通常）、73.5 ms（`cmd /c --dry-run`）、77.3 ms（`cmd /c` 18 件走査） | Python 維持候補（G1 基準 100 ms 未満を達成、差し替え可能仕様を維持） |
-| `agy-core` | `skills/session-context-audit/scripts/audit_context_metrics.py` | 2,302 | 重量ローカル走査 | 5.0–7.7 s（`--no-full-lookup`）／6.0 s 温、33.0 s 冷（full） | 最有力候補（最小 PoC 対象） |
+| `agy-quality-gate` | `scripts/pretool_guard.py` | 6,303 | 高頻度フック（`PreToolUse`） | 133.5 ms（直接）／150.4–157.8 ms（`cmd /c`）、最適化試算 69.3 ms（`cmd /c`） | Python 維持（遅延 import と `.pyc` 分離＋`FU-001` を別 PR で実施） |
+| `agy-quality-gate` | `scripts/teamwork_iteration_guard.py`（Phase 1.5 新設） | 1,049 | 高頻度フック（`PreInvocation`） | 47.7 ms（直接）／61.5 ms（`cmd /c` 通常）、73.5 ms（`cmd /c --dry-run`）、77.3 ms（`cmd /c` 18 件走査） | Python 維持（G1 基準 100 ms 未満を達成、差し替え可能仕様を維持） |
+| `agy-core` | `skills/session-context-audit/scripts/audit_context_metrics.py` | 2,302 | 重量ローカル走査 | 5.0–7.7 s（`--no-full-lookup`）／5.86–6.0 s 温、33.0–62.0 s 冷（full） | 現時点 No-Go 保留（ROI 不足、必要時は先に純 Python 並列化を検討） |
 | `agy-core` | `skills/session-log-search/scripts/search_session_logs.py` | 1,779 | 重量ローカル走査 | 3.0–3.1 s 温、8.0 s 冷（`rg`）／3.8–4.3 s（`--no-rg`） | 有力候補（次点） |
 | `agy-quality-gate` | `skills/repo-drift-audit/scripts/preflight_drift.py`（`drift_repo.py`、`drift_format.py` 含む） | 2,675 計 | 重量ローカル走査 | 2.28–2.36 s（110 ファイル規模） | 条件付き候補（AST 突合部は Python 維持かスキーマ化） |
 | `agy-spec-writing` | `skills/japanese-tech-writing/scripts/slop_lint.py`（`slop_diff.py`、`markdown_visibility.py`、`markdown_bold.py` 含む） | 7,555 計 | ローカル走査 | 単発 152.4–159.1 ms／全リポ一括差分 387–425 ms | Python 維持（`check_hygiene.py` の `importlib` 依存と上流追従性） |
@@ -153,11 +153,19 @@ Hook 実行中の暗黙ネットワーク通信は禁止し、取得は明示コ
 - `test_audit_context_metrics.py` およびゴールデンパリティ試験の差分解消が 2 ラウンド以内で収束しない場合。
 - CI 実行時間の増分が PR あたり 5 分を超える場合、または Windows 環境でゼロ設定 `git pull` とフォールバック運用を安定維持できない場合。
 
+## PR 前 Phase 2 判断結果と PR 分割（`ADR-BIN-02`）
+
+- **`pretool_guard.py` 遅延 import と `.pyc` 分離検証**：一時コピーによる非破壊実測で `cmd /c` 経由のウォーム中央値が 150.4 ms から 69.3 ms、p95 が 160.9 ms から 96.5 ms（G1 基準 100 ms 未満）へ短縮されることを確認した。
+  Hook 系 2 本はいずれも Python 維持とし、ネイティブ移植は行わない。
+- **`FU-001` 方針**：許可コマンドの厳格ホワイトリスト化ではなく、動的実行シンク、間接呼び出し、および文字列難読化リテラルの 3 構文クラスを一括で `force_ask` 化する不変条件チェックと既知限界の `REVIEW.md` 明文化（案 A）を採用する。
+- **`audit_context_metrics` Rust 最小 PoC**：ウォーム 5.86 秒（CPU 比率 97.2%）は技術基準 G2 の前提を満たすが、Hook 系が Rust 不要となった状況で手動監査 CLI 1 本のためだけに Rust 配布基盤と 2 言語パリティ保守を導入する費用対効果が低いため、現時点は **No-Go（保留）** とする。
+- **PR 構成**：本ブランチは Phase 1.5 単独 PR（PR A）として切り出し、`pretool_guard.py` の遅延 import と `.pyc` コア分離（`FU-003`）および `FU-001` 案 A の実装は後続の別 PR（PR B）へ分離する。
+
 ## 実行計画チェックリスト
 
 - [x] 4 プラグイン全スクリプトの棚卸し、ホットパスおよび重量走査系の実測、CLI 仕様と Phase 2 Go / No-Go 基準の確定（`ADR-CLI-01`、`ADR-BIN-01`、本書）
 - [x] **Phase 1.5 実装**：`plugins/agy-quality-gate/scripts/teamwork_iteration_guard.py`、`.cli-schema.json`、`test_teamwork_iteration_guard.py`、`hooks.json` 更新、`plugin.json` バージョン更新、および `argparse_flag_audit.py` の `.cli-schema.json` 優先読込対応（必要に応じて `shared/` 同期）を実施する
 - [x] **Phase 1.5 ローカル検証（PR 未作成）**：`sync_shared_runtime.py --check`、`check_plugin.py --version-base origin/main`、`check_hygiene.py`、`run_all_tests.py`、および `PreInvocation` 応答時間の実測を通過させる
-- [ ] **PR 前 Phase 2 判断 (1)**：`pretool_guard.py` の遅延 import 最適化（`run_decisions` と `argparse` の遅延化等）の効果を検証する
-- [ ] **PR 前 Phase 2 判断 (2)**：`docs/deferred-followups.md` の `FU-001`（`is_teamwork=True` 経路のフェイルクローズ化）の方針を整理する
-- [ ] **PR 前 Phase 2 判断 (3)**：`audit_context_metrics` Rust 最小 PoC の Go / No-Go 判断（実施可否および実施時の実測評価）を行い、PR 構成（Phase 1.5 単独 PR か統合か）を決定する
+- [x] **PR 前 Phase 2 判断 (1)**：`pretool_guard.py` の遅延 import 最適化（`run_decisions` と `argparse` の遅延化等）の効果を検証する
+- [x] **PR 前 Phase 2 判断 (2)**：`docs/deferred-followups.md` の `FU-001`（`is_teamwork=True` 経路のフェイルクローズ化）の方針を整理する
+- [x] **PR 前 Phase 2 判断 (3)**：`audit_context_metrics` Rust 最小 PoC の Go / No-Go 判断（実施可否および実施時の実測評価）を行い、PR 構成（Phase 1.5 単独 PR か統合か）を決定する

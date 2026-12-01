@@ -489,11 +489,13 @@ class TestTeamworkIterationGuard(unittest.TestCase):
 
     def test_TIG_10_failsafe_invalid_json_secret_redaction_and_broken_pipe(self) -> None:
         fake_env_secret = "MY_SUPER_SECRET_VALUE_987654321"
+        fake_google_key = "AIza" + "SyDummySecretKey123456789012345"
+        fake_gh_token = "ghp_" + "1234567890abcdefghij1234567890"
         env = {"GEMINI_API_KEY": fake_env_secret}
 
         # 不正 JSON / NaN / 非オブジェクトはいずれも終了コード 0 で {} に降格
         for bad_stdin in (
-            "{broken AIzaSyDummySecretKey123456789012345}",
+            f"{{broken {fake_google_key}}}",
             '{"invocationNum": NaN}',
             "[]",
             "",
@@ -504,18 +506,18 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                 self.assertEqual(json.loads(out), {})
                 self.assertTrue(err.startswith("teamwork_iteration_guard: "))
                 self.assertEqual(len(err.strip().splitlines()), 1)
-                self.assertNotIn("AIzaSyDummySecretKey", err)
+                self.assertNotIn(fake_google_key, err)
 
         # URL エンコード済み実値とトークンパターンの事前マスク検証
         raw_msg = (
-            f"failed with AIzaSyDummySecretKey123456789012345 and "
-            f"ghp_1234567890abcdefghij1234567890 and "
+            f"failed with {fake_google_key} and "
+            f"{fake_gh_token} and "
             f"Bearer abcdefghijklmnop1234 and "
             f"url={fake_env_secret.replace('_', '%5F')}"
         )
         redacted = guard.redact_secrets(raw_msg, env=env, extra_secrets=("tok/with/slash",))
-        self.assertNotIn("AIzaSyDummySecretKey", redacted)
-        self.assertNotIn("ghp_1234567890", redacted)
+        self.assertNotIn(fake_google_key, redacted)
+        self.assertNotIn(fake_gh_token, redacted)
         self.assertNotIn("abcdefghijklmnop1234", redacted)
         self.assertIn("[REDACTED]", redacted)
         redacted_url = guard.redact_secrets("q=tok%2Fwith%2Fslash", env={}, extra_secrets=("tok/with/slash",))

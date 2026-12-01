@@ -115,3 +115,45 @@ audit_context_metrics.py (full lookup) json    : med 5989.2 ms (温) / 32998.0 m
 
 - **Revert Condition（再検討条件）**：最小 PoC で高速化倍率が 4 倍未満またはウォーム中央値が 1.0 秒超過の場合、パリティ差分が 2 ラウンド以内で収束しない場合、CI 増分が PR あたり 5 分を超える場合、または Windows 環境でゼロ設定 `git pull` とフォールバック運用を安定維持できない場合は Phase 2 を撤退して Python 維持へ戻す。
 - **Source**：[session](conversation://eec018c6-26b8-4fb2-9b0c-0d89911bd077)、設計文書 `docs/cli-contract-and-phase2-design.md`
+
+## ADR-BIN-02: PR 前 Phase 2 実測判断結果（Hook 系 Rust 不要、FU-001 方針確定、Rust PoC 保留、PR 段階分離）
+
+- **Status / Supersedes**：`active` / `なし`（`ADR-BIN-01` の判断手順を実行した結果を確定）
+- **Decision**：Phase 1.5（`teamwork_iteration_guard.py` および `.cli-schema.json` 優先監査）のローカル検証完了後に実施した PR 前 Phase 2 判断 3 点の結果を受け、以下を決定する。
+  1. Hook 系 2 本（`pretool_guard.py` と `teamwork_iteration_guard.py`）はいずれもネイティブ移植を行わず Python を維持する。
+     `teamwork_iteration_guard.py` は実測ウォーム p95 が 65.5 ms（18 件走査でも 94.5 ms）で G1 基準（100 ms 以上）を下回り、`pretool_guard.py` も遅延 import と薄いエントリポイントによる `.pyc` キャッシュ分離のシミュレーションでウォーム中央値 69.3 ms、p95 96.5 ms（現行 150.4 ms から 54% 削減）と G1 基準を下回ることを確認した。
+  2. `FU-001`（`pretool_guard.py` の `is_teamwork=True` 経路フェイルクローズ化）は、許可コマンドの厳格ホワイトリスト化ではなく、動的実行シンク、間接コマンド呼び出し、および文字列難読化リテラルの 3 構文クラスを一括で `force_ask` へ落とす不変条件チェックを追加し、残余の既知限界を `REVIEW.md` へ明文化する方針（案 A）を採用する。
+  3. `audit_context_metrics` の Rust 最小 PoC は現時点で **No-Go（保留）** とする。
+     ウォーム実行時間 5.86 秒（CPU 比率 97.2%）は技術的には G2 の前提を満たすものの、Hook 系 2 本が Rust 不要となった状況で、日次から週次実行の手動監査 CLI 1 本のみを理由に Rust ワークスペース、GitHub Releases バイナリ配布、SHA-256 マニフェスト同期、および 2 言語パリティ保守を導入する費用対効果が見合わない。
+  4. PR は段階分離する。
+     PR A（現ブランチ `feat/phase15-teamwork-iteration-guard`）では Phase 1.5 実装と本判断記録を単独でまとめ、PR B（後続別 PR）で `pretool_guard.py` の遅延 import と `.pyc` コア分離（`FU-003`）および `FU-001` 案 A をセットで実装する。
+- **Rejected Alternatives & Reason**
+  - Phase 1.5 と `pretool_guard.py` 最適化を 1 本の PR へ統合する案：新設 Hook（`PreInvocation`）のレビューと既存 6,303 行の `PreToolUse` リファクタリングが混在し、差分レビューと切り戻しの粒度が粗くなる。
+  - `FU-001` で許可コマンド集合による厳格ホワイトリスト化を採用する案：`/teamwork` が扱う多様なビルドツールや補助コマンドで誤停止が頻発し、自律実行の摩擦と保守コストが増大する。
+  - `audit_context_metrics` 単体のために Rust 最小 PoC を即時着手する案：コールド実行では Windows の `io.open` 自体が 53.58 秒（87%）を占めており、ウォーム 5.5 秒短縮のみに対するマルチ言語配布基盤の保守負荷が過大である。
+- **Verbatim Raw Evidence**
+
+```text
+計測環境: Windows 10.0.26300 / 16 vCPU / Python 3.11.9 / rustc 1.100.0 / cargo 1.100.0
+
+[Phase 1.5 PreInvocation 実測 (runs=15, warmup=2)]
+direct: hook fast-path (non-teamwork)       : med= 47.7 ms  p95=100.3 ms
+cmd /c: hook fast-path (non-teamwork)       : med= 61.5 ms  p95= 65.5 ms
+cmd /c: --dry-run (empty stdin)             : med= 73.5 ms  p95= 79.5 ms
+cmd /c: hook teamwork (18 subagents, hard)  : med= 77.3 ms  p95= 94.5 ms
+
+[pretool_guard.py 遅延 import + .pyc 分離シミュレーション (cmd /c, git status, runs=15)]
+CURRENT cmd /c pretool_guard                : med=150.4 ms  p95=160.9 ms
+SIM A cmd /c (lazy rd+argparse, single)     : med= 95.7 ms  p95=110.4 ms
+SIM B cmd /c (lazy rd+argparse + .pyc core) : med= 69.3 ms  p95= 96.5 ms
+SIM B direct (lazy rd+argparse + .pyc core) : med= 55.9 ms  p95= 58.8 ms
+import 内訳: rd=45.2-47.7 ms, pathlib=6.4 ms, dh=5.9-6.3 ms, argparse=2.1-2.8 ms, dc=0.6-0.7 ms
+
+[audit_context_metrics.py 実測プロファイル (1,131 セッション / transcript.jsonl 251.3 MB)]
+ウォーム: discover+sub_types=398.5 ms, analyze(lookup_full=T)=5461.6 ms, analyze(lookup_full=F)=4352.3 ms
+          pure open+read seq=123.9 ms (2.8%), 8 threads=98.6 ms -> CPU 比率 97.2%
+コールド (cProfile): total=61.97 s のうち io.open (1,969 回)=53.58 s (87%, 27 ms/回)
+```
+
+- **Revert Condition（再検討条件）**：ローカルログ母集団の増大により `audit_context_metrics.py` のウォーム実行時間が純 Python 並列化後も 5 秒以上へ悪化した場合、または高頻度実行が必要な複数の走査 CLI で共通の Rust バイナリ投資対効果が成立した場合。
+- **Source**：[session](conversation://887318b5-24e0-4db8-95c3-4bc1c1e20e5e)、設計文書 `docs/cli-contract-and-phase2-design.md`、引継ぎ一覧 `docs/deferred-followups.md`
