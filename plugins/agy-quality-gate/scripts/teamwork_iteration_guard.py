@@ -151,6 +151,29 @@ def _is_broken_pipe_error(exc: BaseException) -> bool:
     return False
 
 
+def _silence_broken_stdout() -> None:
+    """出力パイプ切断後に CPython 終了処理の再フラッシュが exit 120 を起こさないよう無害化する。"""
+    if sys.stdout is not sys.__stdout__:
+        return
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (OSError, ValueError, AttributeError):
+        return
+    try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        os.dup2(devnull_fd, stdout_fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(devnull_fd)
+        except OSError:
+            pass
+
+
 def _safe_write_line(stream: Any, text: str) -> bool:
     try:
         stream.write(text + "\n")
@@ -158,6 +181,8 @@ def _safe_write_line(stream: Any, text: str) -> bool:
         return True
     except BaseException as exc:
         if _is_broken_pipe_error(exc):
+            if stream is sys.stdout:
+                _silence_broken_stdout()
             return False
         raise
 
@@ -320,31 +345,45 @@ def _resolve_os_temp_state_root() -> str:
     return os.path.join(tempfile.gettempdir(), "skills4agy-teamwork-guard")
 
 
-def _resolve_state_file_path(
+def _has_non_dir_existing_ancestor(target_dir: str) -> bool:
+    """target_dir 自身または既存祖先に通常ファイル等の非ディレクトリが含まれるか判定する。"""
+    cur = os.path.abspath(target_dir)
+    while True:
+        if os.path.lexists(cur):
+            return not os.path.isdir(cur)
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            return False
+        cur = parent
+
+
+def _iter_state_file_candidates(
     conversation_id: str,
     *,
     explicit_state_dir: str | None,
     artifact_dir: str,
     env: dict[str, str],
-) -> str | None:
-    """PLUGIN_ROOT 書込禁止と非リパースポイント境界を満たす状態ファイルパスを解決する。
+) -> list[str]:
+    """PLUGIN_ROOT 書込禁止・非リパース・ディレクトリ適格を満たす状態ファイル候補を優先順で返す。
 
     優先順: --state-dir -> PLUGIN_DATA -> artifactDirectoryPath -> OS 一時領域。
     """
     filename = _safe_state_filename(conversation_id or "anonymous")
     forbidden_roots = _plugin_roots(env)
 
-    candidates: list[tuple[str, str, str | None]] = []
+    raw_candidates: list[tuple[str, str, str | None]] = []
     if explicit_state_dir and explicit_state_dir.strip():
-        candidates.append(("state-dir", explicit_state_dir.strip(), None))
+        raw_candidates.append(("state-dir", explicit_state_dir.strip(), None))
     plugin_data = env.get("PLUGIN_DATA", "").strip()
     if plugin_data:
-        candidates.append(("PLUGIN_DATA", plugin_data, "teamwork_iteration_guard"))
+        raw_candidates.append(("PLUGIN_DATA", plugin_data, "teamwork_iteration_guard"))
     if artifact_dir and artifact_dir.strip():
-        candidates.append(("artifactDirectoryPath", artifact_dir.strip(), ".teamwork_iteration_guard"))
-    candidates.append(("os-temp", _resolve_os_temp_state_root(), None))
+        raw_candidates.append(("artifactDirectoryPath", artifact_dir.strip(), ".teamwork_iteration_guard"))
+    raw_candidates.append(("os-temp", _resolve_os_temp_state_root(), None))
 
-    for source_label, base_str, subdir in candidates:
+    valid_candidates: list[str] = []
+    seen: set[str] = set()
+    for source_label, base_str, subdir in raw_candidates:
         base_path = os.path.abspath(base_str)
         target_dir = os.path.join(base_path, subdir) if subdir else base_path
         if any(_is_inside_dir(target_dir, root) for root in forbidden_roots):
@@ -354,12 +393,67 @@ def _resolve_state_file_path(
         if _has_reparse_in_path_from_anchor(target_dir):
             _emit_diag(f"rejected symlink/reparse state dir ({source_label})", env=env)
             continue
-        if os.path.lexists(state_file) and _is_reparse_or_symlink(state_file):
-            _emit_diag(f"rejected symlink/reparse state file ({source_label})", env=env)
+        if _has_non_dir_existing_ancestor(target_dir):
+            _emit_diag(f"rejected non-directory state dir ({source_label})", env=env)
             continue
-        return state_file
+        if os.path.lexists(state_file):
+            if _is_reparse_or_symlink(state_file):
+                _emit_diag(f"rejected symlink/reparse state file ({source_label})", env=env)
+                continue
+            if os.path.isdir(state_file):
+                _emit_diag(f"rejected directory at state file path ({source_label})", env=env)
+                continue
+        norm_key = os.path.normcase(state_file)
+        if norm_key in seen:
+            continue
+        seen.add(norm_key)
+        valid_candidates.append(state_file)
 
-    return None
+    return valid_candidates
+
+
+def _resolve_state_file_path(
+    conversation_id: str,
+    *,
+    explicit_state_dir: str | None,
+    artifact_dir: str,
+    env: dict[str, str],
+) -> str | None:
+    """最優先の安全状態ファイルパスを返す（互換ヘルパ）。"""
+    candidates = _iter_state_file_candidates(
+        conversation_id,
+        explicit_state_dir=explicit_state_dir,
+        artifact_dir=artifact_dir,
+        env=env,
+    )
+    return candidates[0] if candidates else None
+
+
+def _read_best_state(
+    candidates: list[str], conversation_id: str, *, env: dict[str, str]
+) -> dict[str, Any]:
+    """候補群から読み取れる有効状態のうち last_warned_round が最大のものを返す。"""
+    best: dict[str, Any] = {}
+    best_round = -1
+    for cand in candidates:
+        st = _read_state(cand, conversation_id, env=env)
+        if not st:
+            continue
+        warned = _parse_non_negative_int(st.get("last_warned_round")) or 0
+        if warned > best_round:
+            best = st
+            best_round = warned
+    return best
+
+
+def _write_state_with_fallback(
+    candidates: list[str], state_obj: dict[str, Any], *, env: dict[str, str]
+) -> bool:
+    """優先順に候補へ原子的書込を試行し、最初に成功した保存先で完了する。"""
+    for cand in candidates:
+        if _write_state_atomic(cand, state_obj, env=env):
+            return True
+    return False
 
 
 def _read_state(state_file: str, conversation_id: str, *, env: dict[str, str]) -> dict[str, Any]:
@@ -710,14 +804,14 @@ def evaluate_pre_invocation(
     exceeds_max_invocations = invocation_num >= max_invocations
     if exceeds_hard_rounds or exceeds_max_invocations:
         if not dry_run:
-            state_file = _resolve_state_file_path(
+            candidates = _iter_state_file_candidates(
                 conversation_id,
                 explicit_state_dir=explicit_state_dir,
                 artifact_dir=artifact_dir,
                 env=environ,
             )
-            if state_file is not None:
-                prev = _read_state(state_file, conversation_id, env=environ)
+            if candidates:
+                prev = _read_best_state(candidates, conversation_id, env=environ)
                 next_state = {
                     "schema_version": 1,
                     "conversation_id": conversation_id,
@@ -728,7 +822,7 @@ def evaluate_pre_invocation(
                     "warn_count": _parse_non_negative_int(prev.get("warn_count")) or 0,
                     "terminated": True,
                 }
-                _write_state_atomic(state_file, next_state, env=environ)
+                _write_state_with_fallback(candidates, next_state, env=environ)
         return {
             "injectSteps": [
                 {
@@ -746,21 +840,21 @@ def evaluate_pre_invocation(
         }
 
     if verification_rounds > soft_max_rounds:
-        state_file = _resolve_state_file_path(
+        candidates = _iter_state_file_candidates(
             conversation_id,
             explicit_state_dir=explicit_state_dir,
             artifact_dir=artifact_dir,
             env=environ,
         )
         prev_state: dict[str, Any] = {}
-        if state_file is not None:
-            prev_state = _read_state(state_file, conversation_id, env=environ)
+        if candidates:
+            prev_state = _read_best_state(candidates, conversation_id, env=environ)
         last_warned_round = _parse_non_negative_int(prev_state.get("last_warned_round")) or 0
 
         if verification_rounds <= last_warned_round:
             return {}
 
-        if not dry_run and state_file is not None:
+        if not dry_run and candidates:
             next_state = {
                 "schema_version": 1,
                 "conversation_id": conversation_id,
@@ -771,7 +865,7 @@ def evaluate_pre_invocation(
                 "warn_count": (_parse_non_negative_int(prev_state.get("warn_count")) or 0) + 1,
                 "terminated": False,
             }
-            _write_state_atomic(state_file, next_state, env=environ)
+            _write_state_with_fallback(candidates, next_state, env=environ)
 
         return {
             "injectSteps": [
@@ -914,7 +1008,21 @@ def main(
         opts, parser = _parse_cli_args(argv)
     except SystemExit as exc:
         code = exc.code
-        return int(code) if isinstance(code, int) else (0 if code is None else 1)
+        rc = int(code) if isinstance(code, int) else (0 if code is None else 1)
+        if rc == 0:
+            try:
+                sys.stdout.flush()
+            except BaseException as flush_exc:
+                if _is_broken_pipe_error(flush_exc):
+                    _silence_broken_stdout()
+                    return 0
+                raise
+        return rc
+    except BaseException as exc:
+        if _is_broken_pipe_error(exc):
+            _silence_broken_stdout()
+            return 0
+        raise
 
     try:
         if opts["version"]:
@@ -1037,6 +1145,7 @@ def main(
         return int(code) if isinstance(code, int) else (0 if code is None else 1)
     except BaseException as exc:
         if _is_broken_pipe_error(exc):
+            _silence_broken_stdout()
             return 0
         if isinstance(exc, KeyboardInterrupt):
             return 130

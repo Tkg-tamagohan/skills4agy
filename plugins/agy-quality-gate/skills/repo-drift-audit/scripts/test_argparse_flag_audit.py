@@ -683,6 +683,41 @@ class ArgparseFlagAuditTests(unittest.TestCase):
         self.assertIn("--cli-schema", root_flags)
         self.assertEqual(sub_map, {})
 
+    def test_AFA_23_allowed_schema_paths_blocks_untracked_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tool.py"
+            tool.write_text(
+                "import argparse\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--live-flag')\n",
+                encoding="utf-8",
+            )
+            stale_schema = root / "tool.cli-schema.json"
+            stale_schema.write_text(
+                '{"schema_version": 1, "name": "tool", "root_flags": ["--old-mode", "--live-flag"], "subcommands": {}}',
+                encoding="utf-8",
+            )
+
+            # allowed_schema_paths=[]（未追跡扱い）ではスキーマを無視して AST へフォールバックし --old-mode を検出
+            self.assertEqual(
+                afa.find_doc_only_flags_in_text(
+                    "`tool.py --old-mode --live-flag`",
+                    [tool],
+                    allowed_schema_paths=[],
+                ),
+                ["tool.py:--old-mode"],
+            )
+            # 追跡対象へ含めた場合はスキーマを優先して許容
+            self.assertEqual(
+                afa.find_doc_only_flags_in_text(
+                    "`tool.py --old-mode --live-flag`",
+                    [tool],
+                    allowed_schema_paths=[stale_schema],
+                ),
+                [],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

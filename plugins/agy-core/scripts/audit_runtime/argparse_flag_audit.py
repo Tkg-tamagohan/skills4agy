@@ -154,12 +154,25 @@ def _is_valid_long_flag(value: object) -> bool:
     )
 
 
-def load_cli_schema_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[str]]] | None:
+def _norm_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def load_cli_schema_flag_spec(
+    py_path: Path,
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
+) -> tuple[set[str], dict[str, set[str]]] | None:
     """隣接 .cli-schema.json を厳格 JSON 検証付きで読み込み (root_flags, subcommand_flags) を返す。
 
-    未配置、シンボリックリンク/リパースポイント、サイズ超過、またはスキーマ不正時は None を返す。
+    allowed_schema_paths が指定された場合は、その集合に含まれるスキーマファイルのみを読み込む。
+    未配置、許可集合外、シンボリックリンク/リパースポイント、サイズ超過、またはスキーマ不正時は None を返す。
     """
     schema_path = cli_schema_path_for(py_path)
+    if allowed_schema_paths is not None:
+        allowed_keys = {_norm_path_key(p) for p in allowed_schema_paths}
+        if _norm_path_key(schema_path) not in allowed_keys:
+            return None
     if not os.path.lexists(schema_path):
         return None
     if _is_reparse_or_symlink(schema_path):
@@ -203,11 +216,17 @@ def load_cli_schema_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[st
     return set(raw_root), sub_map
 
 
-def extract_argparse_flags(py_path: Path) -> set[str]:
+def extract_argparse_flags(
+    py_path: Path,
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
+) -> set[str]:
     """隣接 .cli-schema.json を優先読込し、未配置時は Python AST から --flag を抽出する。"""
     if _is_reparse_or_symlink(py_path):
         return set()
-    schema_spec = load_cli_schema_flag_spec(py_path)
+    schema_spec = load_cli_schema_flag_spec(
+        py_path, allowed_schema_paths=allowed_schema_paths
+    )
     if schema_spec is not None:
         root_flags, sub_map = schema_spec
         flat = set(root_flags)
@@ -221,7 +240,11 @@ def extract_argparse_flags(py_path: Path) -> set[str]:
     return flat_flags
 
 
-def extract_argparse_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[str]]]:
+def extract_argparse_flag_spec(
+    py_path: Path,
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
+) -> tuple[set[str], dict[str, set[str]]]:
     """隣接 .cli-schema.json を優先読込し、未配置時は Python AST から (root_flags, subcommand_flags) を抽出する。
 
     静的スキーマが存在し妥当な場合は Python AST に依存せずスキーマを正として返す。
@@ -230,7 +253,9 @@ def extract_argparse_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[s
     """
     if _is_reparse_or_symlink(py_path):
         return set(), {}
-    schema_spec = load_cli_schema_flag_spec(py_path)
+    schema_spec = load_cli_schema_flag_spec(
+        py_path, allowed_schema_paths=allowed_schema_paths
+    )
     if schema_spec is not None:
         return schema_spec
     tree = _parse_python_ast(py_path)
@@ -696,14 +721,19 @@ def extract_doc_flags_by_script(
 def _find_doc_only_flags_from_line_batches(
     line_batches: Iterable[Iterable[str]],
     script_paths: Iterable[Path],
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
 ) -> list[str]:
     scripts = list(script_paths)
     if not scripts:
         return []
+    allowed_list = list(allowed_schema_paths) if allowed_schema_paths is not None else None
     root_by_script: dict[str, set[str]] = {}
     subs_by_script: dict[str, dict[str, set[str]]] = {}
     for sp in scripts:
-        rflags, sub_map = extract_argparse_flag_spec(sp)
+        rflags, sub_map = extract_argparse_flag_spec(
+            sp, allowed_schema_paths=allowed_list
+        )
         root_by_script.setdefault(sp.name, set()).update(rflags)
         target_subs = subs_by_script.setdefault(sp.name, {})
         for sub_name, sflags in sub_map.items():
@@ -745,14 +775,26 @@ def _find_doc_only_flags_from_line_batches(
 def find_doc_only_flags(
     md_paths: Iterable[Path],
     script_paths: Iterable[Path],
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
 ) -> list[str]:
-    """文書にのみ存在し対象スクリプトの AST にないフラグを script.py:--flag 昇順で返す。"""
-    return _find_doc_only_flags_from_line_batches(_iter_safe_md_lines(md_paths), script_paths)
+    """文書にのみ存在し対象スクリプトの仕様にないフラグを script.py:--flag 昇順で返す。"""
+    return _find_doc_only_flags_from_line_batches(
+        _iter_safe_md_lines(md_paths),
+        script_paths,
+        allowed_schema_paths=allowed_schema_paths,
+    )
 
 
 def find_doc_only_flags_in_text(
     doc_text: str,
     script_paths: Iterable[Path],
+    *,
+    allowed_schema_paths: Iterable[Path] | None = None,
 ) -> list[str]:
     """メモリ上の Markdown 文字列に対して不在フラグ一覧（script.py:--flag）を返す。"""
-    return _find_doc_only_flags_from_line_batches([doc_text.splitlines()], script_paths)
+    return _find_doc_only_flags_from_line_batches(
+        [doc_text.splitlines()],
+        script_paths,
+        allowed_schema_paths=allowed_schema_paths,
+    )

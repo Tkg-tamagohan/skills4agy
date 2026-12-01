@@ -1129,7 +1129,16 @@ def extract_missing_flag_hints(
     script_paths = _resolve_referenced_py_scripts(doc_text, doc_relpath, ctx)
     if not script_paths:
         return []
-    return argparse_flag_audit.find_doc_only_flags_in_text(doc_text, script_paths)
+    allowed_schema_paths = [
+        ctx.repo_root / rel
+        for rel in ctx.repo_files
+        if rel.lower().endswith(".cli-schema.json")
+    ]
+    return argparse_flag_audit.find_doc_only_flags_in_text(
+        doc_text,
+        script_paths,
+        allowed_schema_paths=allowed_schema_paths,
+    )
 
 
 def select_doc_files(ctx: RepoContext, path_patterns: list[str] | None) -> list[str]:

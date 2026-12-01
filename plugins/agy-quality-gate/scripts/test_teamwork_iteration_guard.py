@@ -509,10 +509,11 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                 self.assertNotIn(fake_google_key, err)
 
         # URL エンコード済み実値とトークンパターンの事前マスク検証
+        fake_bearer = "Bearer " + "abcdefghijklmnop1234"
         raw_msg = (
             f"failed with {fake_google_key} and "
             f"{fake_gh_token} and "
-            f"Bearer abcdefghijklmnop1234 and "
+            f"{fake_bearer} and "
             f"url={fake_env_secret.replace('_', '%5F')}"
         )
         redacted = guard.redact_secrets(raw_msg, env=env, extra_secrets=("tok/with/slash",))
@@ -602,6 +603,114 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             )
             self.assertEqual(proc_dry.returncode, 0)
             self.assertEqual(proc_dry.stdout, b"{}\n")
+
+    def test_TIG_12_real_closed_pipe_subprocess_exits_zero(self) -> None:
+        cases = [
+            (["--version"], b""),
+            (["--cli-schema"], b""),
+            (["--help"], b""),
+            ([], b"{}"),
+        ]
+        for args, stdin_bytes in cases:
+            with self.subTest(args=args):
+                r_fd, w_fd = os.pipe()
+                os.close(r_fd)
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPT_PATH), *args],
+                        input=stdin_bytes,
+                        stdout=w_fd,
+                        stderr=subprocess.PIPE,
+                        check=False,
+                    )
+                finally:
+                    os.close(w_fd)
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"unexpected rc={proc.returncode} stderr={proc.stderr.decode('utf-8', errors='replace')!r}",
+                )
+                self.assertEqual(proc.stderr, b"")
+
+    def test_TIG_13_state_dir_non_directory_and_write_failure_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            tr, art = _setup_conversation(
+                brain,
+                CID_ORCH,
+                subagents=[
+                    ("a1000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
+                    ("a1000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
+                    ("a1000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                ],
+            )
+            payload = json.dumps(
+                {
+                    "conversationId": CID_ORCH,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 15,
+                }
+            )
+
+            # (1) PLUGIN_DATA が既存の通常ファイルを指す場合、artifactDirectoryPath へフォールバックし重複警告を抑止
+            file_as_dir = Path(tmp) / "not_a_dir.txt"
+            file_as_dir.write_text("occupied", encoding="utf-8")
+            env_file = {"PLUGIN_DATA": str(file_as_dir)}
+
+            rc1, out1, err1 = _run_main([], stdin_text=payload, env=env_file)
+            self.assertEqual(rc1, 0)
+            self.assertEqual(json.loads(out1)["terminationBehavior"], "")
+            self.assertIn("non-directory", err1)
+            art_state = art / ".teamwork_iteration_guard" / f"{CID_ORCH}.json"
+            self.assertTrue(art_state.is_file())
+
+            rc2, out2, _ = _run_main([], stdin_text=payload, env=env_file)
+            self.assertEqual(rc2, 0)
+            self.assertEqual(json.loads(out2), {})
+
+            # (2) 優先保存先への _write_state_atomic 失敗時に次候補へフォールバックして重複警告を抑止
+            cid_second = "66666666-6666-4666-8666-666666666666"
+            tr2, art2 = _setup_conversation(
+                brain,
+                cid_second,
+                subagents=[
+                    ("a2000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
+                    ("a2000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
+                    ("a2000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                ],
+            )
+            payload2 = json.dumps(
+                {
+                    "conversationId": cid_second,
+                    "transcriptPath": str(tr2),
+                    "artifactDirectoryPath": str(art2),
+                    "invocationNum": 15,
+                }
+            )
+            unwritable_pd = Path(tmp) / "unwritable_plugin_data"
+            unwritable_pd.mkdir()
+            orig_write = guard._write_state_atomic
+
+            def fail_first_candidate(state_file: str, state_obj: dict, *, env: dict) -> bool:
+                if str(unwritable_pd) in state_file:
+                    return False
+                return orig_write(state_file, state_obj, env=env)
+
+            with mock.patch.object(guard, "_write_state_atomic", side_effect=fail_first_candidate):
+                rc3, out3, _ = _run_main(
+                    [], stdin_text=payload2, env={"PLUGIN_DATA": str(unwritable_pd)}
+                )
+                self.assertEqual(rc3, 0)
+                self.assertEqual(json.loads(out3)["terminationBehavior"], "")
+                art2_state = art2 / ".teamwork_iteration_guard" / f"{cid_second}.json"
+                self.assertTrue(art2_state.is_file())
+
+                rc4, out4, _ = _run_main(
+                    [], stdin_text=payload2, env={"PLUGIN_DATA": str(unwritable_pd)}
+                )
+                self.assertEqual(rc4, 0)
+                self.assertEqual(json.loads(out4), {})
 
 
 if __name__ == "__main__":
