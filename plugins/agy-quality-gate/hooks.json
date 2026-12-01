@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python skills/gemini-decisions-api/scripts/pretool_guard.py",
+            "command": "python scripts/pretool_guard.py",
             "timeout": 15
           }
         ]
