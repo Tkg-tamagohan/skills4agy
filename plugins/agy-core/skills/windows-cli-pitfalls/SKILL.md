@@ -70,9 +70,9 @@ PowerShell は `Set-Location` などのコマンドレットでは `~` をホー
 
 ```powershell
 # NG（外部コマンド引数中の ~ は展開されず Errno 2 で失敗する）
-python ~/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py --dry-run
+python ~/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py --dry-run
 # OK（二重引用の "$HOME/..." は PowerShell と bash の双方で展開される）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py" --dry-run
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" --dry-run
 ```
 
 ## Python の既定文字コード

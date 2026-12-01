@@ -29,14 +29,14 @@ description: 現セッションを区切り、Decision 1 事前選別 CLI と圧
    - 通常時は `--min-steps 80 --min-bytes 150000` を付けて実行し、80 ステップ以上または 150 KB 以上の会話を選別対象にする（両方未満の短会話では API を呼ばず 0 コストで自動スキップされるため、そのまま手動確認のみで次手順へ進む）。
    - コンテキスト圧縮（`/compact` や自動圧縮）の発生後はステップ数やサイズにかかわらず前半の決定事項が欠落しているため、`--min-steps` と `--min-bytes` を外して強制実行する。
    - `--conversation-id` には `<user_information>` の `Conversation ID` を指定し、並列セッションやサブエージェント稼働時に別会話を誤認するおそれがある `--latest` は使用しない。
-   - 作業ディレクトリに依存しないよう `"$HOME/.gemini/config/plugins/shared-skills/..."` 形式で呼び出すか、`Available skills` に提示される本スキルの絶対パスから同階層の `scripts/triage_transcript_decision1.py` を解決する。
+   - 作業ディレクトリに依存しないよう `"$HOME/.gemini/config/skills4agy/plugins/agy-core/..."` 形式で呼び出すか、`Available skills` に提示される本スキルの絶対パスから同階層の `scripts/triage_transcript_decision1.py` を解決する。
    - `App Data Directory` が既定の `~/.gemini/antigravity` と異なる環境では `--app-data-dir <path>` を併用する。
      ```powershell
      $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
      # 通常実行（80 ステップ以上または 150 KB 以上なら選別し、両方未満なら API 非呼び出しでスキップ）
-     python "$HOME/.gemini/config/plugins/shared-skills/skills/session-handoff/scripts/triage_transcript_decision1.py" --conversation-id <conversation-id> --min-steps 80 --min-bytes 150000
+     python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py" --conversation-id <conversation-id> --min-steps 80 --min-bytes 150000
      # コンテキスト圧縮発生後の強制実行（しきい値なし）
-     python "$HOME/.gemini/config/plugins/shared-skills/skills/session-handoff/scripts/triage_transcript_decision1.py" --conversation-id <conversation-id>
+     python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py" --conversation-id <conversation-id>
      ```
    - CLI はシークレットをマスクした上で 1 回の Decision 1 呼び出し（出力トークン 0）により各ステップを `keep_decision`、`keep_gotcha`、`keep_state`、`drop_noise` へ分類し、末尾の直近ステップを無条件保護して Markdown で出力する。
      - 各ステップには 0 始まりの `line_idx` と `step_index` を併記して出力するため、UI でプロンプトを巻き戻して `step_index` が 0 から末尾へ再追記された場合でも、原文の特定には `line_idx` を使う（`read_file` では `StartLine` に `line_idx + 1` を指定する）。
@@ -112,7 +112,7 @@ description: 現セッションを区切り、Decision 1 事前選別 CLI と圧
 `/compact` はメモリ上の履歴を約 5K トークンの要約に置き換えるが、ディスク上の `transcript.jsonl` と `transcript_full.jsonl` は残る（2026-11 実測）。
 ただし要約によって会話中の経緯、却下案、原文へのポインタはメモリから失われる。
 
-1. `/compact` を実行する前に、未記録の決定、却下案と理由、再検討条件を計画書または決定記録（`requirements-definition` の ADR 形式）へ追記する。
+1. `/compact` を実行する前に、未記録の決定、却下案と理由、再検討条件を計画書または決定記録（対象スキルが利用可能な場合は `requirements-definition` の ADR 形式）へ追記する。
 2. 根拠は `[session](conversation://<id>)` と `(conv_id, line_idx, step_index)` で指す（同梱 CLI を `--min-steps` と `--min-bytes` なしで実行すると `line_idx` が出力される）。
 3. `/compact` 後に作業を再開するときは要約だけに頼らず、記録したポインタから原文を読み直す。
 

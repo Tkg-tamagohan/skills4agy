@@ -22,9 +22,13 @@ import urllib.error
 import urllib.parse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-PLUGIN_ROOT = SCRIPTS_DIR.parents[2]
+PLUGIN_ROOT = SCRIPTS_DIR.parent
+MONOREPO_ROOT = SCRIPTS_DIR.parents[2]
+DECISION1_DIR = SCRIPTS_DIR / "decision1"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+if str(DECISION1_DIR) not in sys.path:
+    sys.path.insert(0, str(DECISION1_DIR))
 
 import pretool_guard as pg  # noqa: E402
 import run_decisions as rd  # noqa: E402
@@ -124,9 +128,9 @@ class TestPretoolGuard(unittest.TestCase):
             "ls -la",
             "dir C:\\Users\\demo\\project",
             "Get-ChildItem -Path .",
-            "rg PreToolUse skills/gemini-decisions-api",
+            "rg PreToolUse plugins/agy-core/skills/gemini-decisions-api",
             "pytest -q",
-            'python -m unittest discover -s skills/gemini-decisions-api/scripts -p "test_*.py" -v',
+            'python -m unittest discover -s plugins/agy-core/skills/gemini-decisions-api/scripts -p "test_*.py" -v',
         ]
 
         def fail_opener(req, timeout=8.0):
@@ -485,13 +489,13 @@ class TestPretoolGuard(unittest.TestCase):
         self.assertEqual(pre_tool_use[0]["matcher"], "run_command")
         handler = pre_tool_use[0]["hooks"][0]
         self.assertEqual(handler["type"], "command")
-        self.assertEqual(handler["command"], "python skills/gemini-decisions-api/scripts/pretool_guard.py")
+        self.assertEqual(handler["command"], "python scripts/pretool_guard.py")
         self.assertEqual(handler["timeout"], 15)
 
     def test_p2_13_safe_env_prefix_and_python_flags_allow_without_api(self) -> None:
         """P2-13: 安全な定数リテラル環境変数プレフィックスと無害な Python フラグ付きテストは API 非呼出で allow になる。"""
         safe_commands = [
-            '$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"; python -B -m unittest discover -s skills/gemini-decisions-api/scripts -p "test_*.py" -v',
+            '$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"; python -B -m unittest discover -s plugins/agy-quality-gate/scripts -p "test_*.py" -v',
             "$env:PYTHONUTF8='1'; $ENV:PYTHONDONTWRITEBYTECODE=1; python3 -u -m pytest -q",
             "PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python -B -m unittest",
             "LANG=C.UTF-8 NO_COLOR=1 git status -sb",
@@ -518,8 +522,8 @@ class TestPretoolGuard(unittest.TestCase):
             "git status; dir",
             "git -c core.quotePath=false status && git log -n 5 --oneline",
             'git status; $env:PYTHONUTF8="1"; python -B -m unittest',
-            'rg "foo$" skills/gemini-decisions-api',
-            "rg 'a;b' skills/gemini-decisions-api",
+            'rg "foo$" plugins/agy-core/skills/gemini-decisions-api',
+            "rg 'a;b' plugins/agy-core/skills/gemini-decisions-api",
             "; ".join(["git status"] * 10),
         ]
 
@@ -730,6 +734,10 @@ class TestPretoolGuard(unittest.TestCase):
             r"Set-Location C:\Users\*; ls",
             r"Set-Location C:\foo:stream; ls",
             "Set-Location e:relative; ls",
+            "cd C: && pytest",
+            "Set-Location E:; ls",
+            "git -C C: commit -m test",
+            "git -C E: status",
             r"Set-Location e:\Documents\code\LocalEDR-pr4b",
             r"git status; Set-Location e:\Documents\code\LocalEDR-pr4b",
             r"Set-Location -PassThru e:\Documents\code\LocalEDR-pr4b; git status",
@@ -1676,21 +1684,22 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-31: 信頼済みプラグインスクリプト（プラグイン自身＋同一 origin 作業クローン）と境界拒否を検証する。"""
         repo_root = Path(__file__).resolve().parents[3]
         trusted_scripts = [
-            "skills/plugin-authoring/scripts/audit_skills_weekly.py --no-git --format json",
-            "skills/plugin-authoring/scripts/check_plugin.py --version-base origin/main",
-            "skills/plugin-authoring/scripts/check_hygiene.py",
-            "skills/plugin-authoring/scripts/run_all_tests.py",
-            "skills/invariant-gate/scripts/check_invariants_decision1.py --base origin/main --dry-run",
-            "skills/pr-review-triage/scripts/check_devin_review.py --pr-url https://github.com/o/r/pull/1 --dry-run",
-            "skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format summary",
-            "skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format rules-md --output $env:TEMP/pr-guardrails.md",
-            "skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format rules-md --output scratch/pr-guardrails.md",
-            "skills/pr-review-triage/scripts/triage_decision1.py --input reviews.json --dry-run",
-            "skills/pr-review-triage/scripts/pr_ops.py status --pr 6",
-            "skills/pr-review-triage/scripts/pr_ops.py status --pr 6 --output $env:TEMP/pr-status.json",
-            "skills/japanese-tech-writing/scripts/slop_lint.py --strict README.md",
-            "skills/japanese-tech-writing/scripts/slop_diff.py --base origin/main",
-            "skills/gemini-decisions-api/scripts/test_pretool_guard.py",
+            "plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py --no-git --format json",
+            "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base origin/main",
+            "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
+            "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+            "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check",
+            "plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py --base origin/main --dry-run",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py --pr-url https://github.com/o/r/pull/1 --dry-run",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format summary",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format rules-md --output $env:TEMP/pr-guardrails.md",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --format rules-md --output scratch/pr-guardrails.md",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py --input reviews.json --dry-run",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --pr 6",
+            "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --pr 6 --output $env:TEMP/pr-status.json",
+            "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_lint.py --strict README.md",
+            "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_diff.py --base origin/main",
+            "plugins/agy-quality-gate/scripts/test_pretool_guard.py",
         ]
         with mock.patch.dict(os.environ, {"TEMP": str(Path(tempfile.gettempdir()))}):
             for script_call in trusted_scripts:
@@ -1701,17 +1710,17 @@ class TestPretoolGuard(unittest.TestCase):
 
             # Set-Location 後の相対パス実行および $HOME パス展開
             chained_res = pg.evaluate_stage1(
-                f'Set-Location "{repo_root}"; python skills/plugin-authoring/scripts/check_hygiene.py',
+                f'Set-Location "{repo_root}"; python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py',
                 cwd=str(Path(tempfile.gettempdir())),
             )
             self.assertIsNotNone(chained_res)
             self.assertEqual(chained_res[0], "allow")
 
-            fake_home_plugin = pg.PLUGIN_ROOT
-            with mock.patch.object(Path, "home", return_value=fake_home_plugin):
-                # $HOME/skills/... の形でも PLUGIN_ROOT 配下に解決されれば allow になることを確認
+            fake_home_repo = pg.MONOREPO_ROOT
+            with mock.patch.object(Path, "home", return_value=fake_home_repo):
+                # $HOME/plugins/... の形でも MONOREPO_ROOT 配下に解決されれば allow になることを確認
                 home_res = pg.evaluate_stage1(
-                    'python "$HOME/skills/plugin-authoring/scripts/check_hygiene.py"',
+                    'python "$HOME/plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py"',
                     cwd=str(Path(tempfile.gettempdir())),
                 )
                 self.assertIsNotNone(home_res)
@@ -1720,25 +1729,25 @@ class TestPretoolGuard(unittest.TestCase):
             # 信頼スクリプトでも --output に安全一時/scratch 外や .env を指定した場合は拒否
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --output ./evil.md",
+                    "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py extract --input pr.json --output ./evil.md",
                     cwd=str(repo_root),
                 )
             )
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/pr-review-triage/scripts/pr_ops.py status --output ./outside.json",
+                    "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --output ./outside.json",
                     cwd=str(repo_root),
                 )
             )
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/pr-review-triage/scripts/pr_ops.py invariant-check --base=--output=evil.txt",
+                    "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py invariant-check --base=--output=evil.txt",
                     cwd=str(repo_root),
                 )
             )
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/plugin-authoring/scripts/audit_skills_weekly.py --now "
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py --now "
                     + "AIza"
                     + "SyDummySecretToken12345678901234567890",
                     cwd=str(repo_root),
@@ -1746,54 +1755,71 @@ class TestPretoolGuard(unittest.TestCase):
             )
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/plugin-authoring/scripts/audit_skills_weekly.py --repo ~/.ssh",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py --repo ~/.ssh",
                     cwd=str(repo_root),
                 )
             )
             self.assertIsNone(
                 pg.evaluate_stage1(
-                    "python skills/plugin-authoring/scripts/audit_skills_weekly.py --prod-root ../secret/.aws",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py --prod-root ../secret/.aws",
                     cwd=str(repo_root),
                 )
             )
             # --cwd 指定時は --cwd 先基準で --output を検査し、別ディレクトリの scratch/ リンクを許さない
+            # 同時に、base_cwd / repo_root 境界外の --cwd は拒否する
             with tempfile.TemporaryDirectory() as other_tmp:
-                other_dir = Path(other_tmp)
-                (other_dir / "scratch").mkdir()
+                work_ws = Path(other_tmp)
+                other_dir = work_ws / "other_sub"
+                (other_dir / "scratch").mkdir(parents=True)
+                pr_ops_abs = (
+                    repo_root
+                    / "plugins"
+                    / "agy-quality-gate"
+                    / "skills"
+                    / "pr-review-triage"
+                    / "scripts"
+                    / "pr_ops.py"
+                )
                 self.assertIsNotNone(
                     pg.evaluate_stage1(
-                        f'python skills/pr-review-triage/scripts/pr_ops.py status --cwd "{other_dir}" --output scratch/ok.json',
+                        f'python "{pr_ops_abs}" status --cwd "{other_dir}" --output scratch/ok.json',
+                        cwd=str(work_ws),
+                    )
+                )
+                self.assertIsNone(
+                    pg.evaluate_stage1(
+                        f'python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --cwd "{other_dir}" --output scratch/ok.json',
                         cwd=str(repo_root),
                     )
                 )
                 with mock.patch.object(pg, "_is_reparse_or_symlink", side_effect=lambda p: Path(p).name == "scratch"):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            f'python skills/pr-review-triage/scripts/pr_ops.py status --cwd "{other_dir}" --output scratch/bad.json',
-                            cwd=str(repo_root),
+                            f'python "{pr_ops_abs}" status --cwd "{other_dir}" --output scratch/bad.json',
+                            cwd=str(work_ws),
                         )
                     )
 
         # 未信頼リポジトリ（別 origin）およびリパースポイントは拒否
         with tempfile.TemporaryDirectory() as tmp:
             untrusted = Path(tmp) / "untrusted"
-            (untrusted / "skills" / "plugin-authoring" / "scripts").mkdir(parents=True)
+            (untrusted / "plugins" / "agy-core" / "skills" / "plugin-authoring" / "scripts").mkdir(parents=True)
             (untrusted / ".git").mkdir()
             (untrusted / ".git" / "config").write_text(
                 '[remote "origin"]\n\turl = https://github.com/evil/other-repo.git\n',
                 encoding="utf-8",
             )
-            target_py = untrusted / "skills" / "plugin-authoring" / "scripts" / "check_hygiene.py"
+            target_py = untrusted / "plugins" / "agy-core" / "skills" / "plugin-authoring" / "scripts" / "check_hygiene.py"
             target_py.write_text("print('pwn')\n", encoding="utf-8")
 
             with mock.patch.object(pg, "_read_git_origin_url", side_effect=lambda p: (
                 "https://github.com/Tkg-tamagohan/skills4agy.git"
-                if Path(p) == pg.PLUGIN_ROOT
+                if Path(p) == pg.MONOREPO_ROOT
                 else "https://github.com/evil/other-repo.git"
             )):
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/plugin-authoring/scripts/check_hygiene.py",
+                        "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
                         cwd=str(untrusted),
                     )
                 )
@@ -1805,7 +1831,7 @@ class TestPretoolGuard(unittest.TestCase):
                 return_value="https://github.com/Tkg-tamagohan/skills4agy.git",
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/plugin-authoring/scripts/check_hygiene.py",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
                     cwd=str(untrusted),
                 )
                 self.assertIsNotNone(ok_res)
@@ -1814,14 +1840,14 @@ class TestPretoolGuard(unittest.TestCase):
                 with mock.patch.object(pg, "_is_reparse_or_symlink", return_value=True):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/plugin-authoring/scripts/check_hygiene.py",
+                            "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
                             cwd=str(untrusted),
                         )
                     )
 
         # 非対象スクリプトおよび python -c / python - は引き続き拒否
         for bad_cmd in (
-            "python skills/plugin-authoring/scripts/new_entry.py",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/new_entry.py",
             'python -c "print(1)"',
             "python -",
             "python $HOME_EVIL/check_hygiene.py",
@@ -1979,12 +2005,12 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-34: R-02 で追加した 7 本の信頼済みスクリプトの安全な --dry-run / 読み取りコマンドを Stage 1 で allow する。"""
         repo_root = Path(__file__).resolve().parents[3]
         existing_script_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --dry-run",
-            "python skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --dry-run",
-            "python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root . --format json",
-            "python skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --dry-run",
-            'python skills/session-log-search/scripts/search_session_logs.py --stats-only "keyword"',
-            "python skills/session-context-audit/scripts/audit_context_metrics.py --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --dry-run",
+            "python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --dry-run",
+            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root . --format json",
+            "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --dry-run",
+            'python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --stats-only "keyword"',
+            "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --dry-run",
         ]
         for cmd in existing_script_cmds:
             with self.subTest(cmd=cmd):
@@ -1994,13 +2020,13 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             worktree = Path(tmp) / "wt"
-            (worktree / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (worktree / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (worktree / ".git").mkdir()
             (worktree / ".git" / "config").write_text(
                 '[remote "origin"]\n\turl = https://github.com/Tkg-tamagohan/skills4agy.git\n',
                 encoding="utf-8",
             )
-            preflight_path = worktree / "skills" / "repo-drift-audit" / "scripts" / "preflight_drift.py"
+            preflight_path = worktree / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "preflight_drift.py"
             preflight_path.write_text("# preflight stub\n", encoding="utf-8")
             with mock.patch.object(
                 pg,
@@ -2008,7 +2034,7 @@ class TestPretoolGuard(unittest.TestCase):
                 return_value="https://github.com/Tkg-tamagohan/skills4agy.git",
             ):
                 res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/preflight_drift.py --repo . --format json",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py --repo . --format json",
                     cwd=str(worktree),
                 )
                 self.assertIsNotNone(res)
@@ -2018,14 +2044,14 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-35: --facts-file / --backlog / --transcript / --plans-json の機密ファイル・秘密混入・空値を Stage 1 で拒否する。"""
         repo_root = Path(__file__).resolve().parents[3]
         rejected_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file .env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file=.env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py backlog --backlog id_rsa --dry-run",
-            "python skills/session-handoff/scripts/triage_transcript_decision1.py --transcript .env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --plans-json id_ed25519 --dry-run",
-            'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file "" --dry-run',
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py backlog --backlog= --dry-run",
-            "python skills/test-suite-pruning/scripts/screen_tests_decision1.py --input= --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file .env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file=.env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py backlog --backlog id_rsa --dry-run",
+            "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --transcript .env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --plans-json id_ed25519 --dry-run",
+            'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file "" --dry-run',
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py backlog --backlog= --dry-run",
+            "python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input= --dry-run",
         ]
         for cmd in rejected_cmds:
             with self.subTest(cmd=cmd):
@@ -2033,9 +2059,9 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             secret_facts = wt / "facts_secret.md"
@@ -2047,7 +2073,7 @@ class TestPretoolGuard(unittest.TestCase):
             ):
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file facts_secret.md --dry-run",
+                        "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts-file facts_secret.md --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2056,17 +2082,17 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-36: TRUSTED_SCRIPT_DIR_OPTS に定義されたディレクトリ引数（--repo / --root / --app-data-dir）の境界・symlink 拒否を検証する。"""
         repo_root = Path(__file__).resolve().parents[3]
         rejected_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo ../outside --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo=../outside --dry-run",
-            "python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root ../outside --format json",
-            "python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root=../outside --format json",
-            "python skills/session-handoff/scripts/triage_transcript_decision1.py --app-data-dir ../outside --dry-run",
-            "python skills/session-log-search/scripts/search_session_logs.py --app-data-dir ../outside --stats-only term",
-            "python skills/session-log-search/scripts/search_session_logs.py --repo ../outside --stats-only term",
-            "python skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir ../outside --dry-run",
-            'python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "" --format json',
-            "python skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir= --dry-run",
-            "python skills/session-log-search/scripts/search_session_logs.py --app-data-dir ~/.ssh --stats-only term",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo ../outside --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo=../outside --dry-run",
+            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root ../outside --format json",
+            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root=../outside --format json",
+            "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --app-data-dir ../outside --dry-run",
+            "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --app-data-dir ../outside --stats-only term",
+            "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --repo ../outside --stats-only term",
+            "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir ../outside --dry-run",
+            'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "" --format json',
+            "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir= --dry-run",
+            "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --app-data-dir ~/.ssh --stats-only term",
         ]
         for cmd in rejected_cmds:
             with self.subTest(cmd=cmd):
@@ -2074,13 +2100,13 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "codebase-contract-extract" / "scripts").mkdir(parents=True)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "codebase-contract-extract" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "codebase-contract-extract" / "scripts" / "discover_contract_scope.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "codebase-contract-extract" / "scripts" / "discover_contract_scope.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             real_target = wt / "real_target"
@@ -2101,13 +2127,13 @@ class TestPretoolGuard(unittest.TestCase):
                 if created_real_symlink:
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            f'python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
+                            f'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
                             cwd=str(wt),
                         )
                     )
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo sym_target --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo sym_target --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2118,13 +2144,13 @@ class TestPretoolGuard(unittest.TestCase):
                 ):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            f'python skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
+                            f'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
                             cwd=str(wt),
                         )
                     )
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo sym_target --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo sym_target --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2133,21 +2159,21 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-37: 全信頼済みスクリプトで非既定 --endpoint を Stage 1 拒否し、DEFAULT_ENDPOINT のみ allow する。"""
         repo_root = Path(__file__).resolve().parents[3]
         rejected_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint https://evil.example/ --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint=https://evil.example/ --dry-run",
-            "python skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --endpoint https://evil.example/ --dry-run",
-            "python skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --endpoint=https://evil.example/ --dry-run",
-            "python skills/pr-review-triage/scripts/triage_decision1.py --input reviews.json --endpoint= --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --dry-run --endpoint",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint=https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --endpoint https://evil.example/ --dry-run",
+            "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --endpoint=https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py --input reviews.json --endpoint= --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --dry-run --endpoint",
         ]
         for cmd in rejected_cmds:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(pg.evaluate_stage1(cmd, cwd=str(repo_root)))
 
         allowed_cmds = [
-            f"python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint {pg.rd.DEFAULT_ENDPOINT} --dry-run",
-            f"python skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --endpoint={pg.rd.DEFAULT_ENDPOINT} --dry-run",
-            f"python skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --endpoint {pg.rd.DEFAULT_ENDPOINT} --dry-run",
+            f"python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endpoint {pg.rd.DEFAULT_ENDPOINT} --dry-run",
+            f"python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --endpoint={pg.rd.DEFAULT_ENDPOINT} --dry-run",
+            f"python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --endpoint {pg.rd.DEFAULT_ENDPOINT} --dry-run",
         ]
         for cmd in allowed_cmds:
             with self.subTest(cmd=cmd):
@@ -2159,26 +2185,26 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-38: screen_drift_decision1.py の --paths 境界検査（機密・外縁・絶対・空値を拒否し安全グロブ/実在ファイルを allow）を検証する。"""
         repo_root = Path(__file__).resolve().parents[3]
         rejected_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths .env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=.env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths .env* --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths id_rsa --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths ../outside.md --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths C:/outside.md --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=/etc/passwd --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths ~/.ssh/config --dry-run",
-            'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "$HOME/secret.md" --dry-run',
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths= --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths .env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=.env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths .env* --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths id_rsa --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths ../outside.md --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths C:/outside.md --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=/etc/passwd --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths ~/.ssh/config --dry-run",
+            'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "$HOME/secret.md" --dry-run',
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths= --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths --dry-run",
         ]
         for cmd in rejected_cmds:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(pg.evaluate_stage1(cmd, cwd=str(repo_root)))
 
         allowed_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=docs/**/*.md --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths README.md --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths=docs/**/*.md --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths README.md --dry-run",
         ]
         for cmd in allowed_cmds:
             with self.subTest(cmd=cmd):
@@ -2188,9 +2214,9 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             sub_repo = wt / "sub_repo"
@@ -2203,14 +2229,14 @@ class TestPretoolGuard(unittest.TestCase):
                 return_value="https://github.com/Tkg-tamagohan/skills4agy.git",
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths safe.md --repo sub_repo --dry-run",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths safe.md --repo sub_repo --dry-run",
                     cwd=str(wt),
                 )
                 self.assertIsNotNone(ok_res)
                 self.assertEqual(ok_res[0], "allow")
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths leaky.md --repo sub_repo --dry-run",
+                        "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths leaky.md --repo sub_repo --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2219,22 +2245,22 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-39: argparse オプション省略形による保護オプション検査回避を拒否し、正規非保護フラグ（--pr 等）は allow を維持する。"""
         repo_root = Path(__file__).resolve().parents[3]
         rejected_cmds = [
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endp https://evil.example/ --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endp=https://evil.example/ --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --end https://evil.example/ --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts .env --dry-run",
-            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --pat .env --dry-run",
-            "python skills/pr-review-triage/scripts/pr_ops.py status --cw /tmp --output ./evil.json",
-            "python skills/pr-review-triage/scripts/pr_ops.py status --pr-j .env",
-            "python skills/plugin-authoring/scripts/audit_skills_weekly.py --pr ../outside --no-git",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endp https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --endp=https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --end https://evil.example/ --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --facts .env --dry-run",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --pat .env --dry-run",
+            "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --cw /tmp --output ./evil.json",
+            "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --pr-j .env",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py --pr ../outside --no-git",
         ]
         for cmd in rejected_cmds:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(pg.evaluate_stage1(cmd, cwd=str(repo_root)))
 
         allowed_cmds = [
-            "python skills/pr-review-triage/scripts/pr_ops.py status --pr 15",
-            "python skills/pr-review-triage/scripts/pr_ops.py status --pr=15",
+            "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --pr 15",
+            "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --pr=15",
         ]
         for cmd in allowed_cmds:
             with self.subTest(cmd=cmd):
@@ -2247,9 +2273,9 @@ class TestPretoolGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             wt = root / "wt"
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             docs_dir = wt / "docs"
@@ -2267,7 +2293,7 @@ class TestPretoolGuard(unittest.TestCase):
                 return_value="https://github.com/Tkg-tamagohan/skills4agy.git",
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                     cwd=str(wt),
                 )
                 self.assertIsNotNone(ok_res)
@@ -2285,7 +2311,7 @@ class TestPretoolGuard(unittest.TestCase):
                 if created_sym_file:
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2296,7 +2322,7 @@ class TestPretoolGuard(unittest.TestCase):
                 ):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2315,7 +2341,7 @@ class TestPretoolGuard(unittest.TestCase):
                 if created_sym_dir:
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2326,7 +2352,7 @@ class TestPretoolGuard(unittest.TestCase):
                 ):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                             cwd=str(wt),
                         )
                     )
@@ -2335,13 +2361,13 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-41: グロブ一致先の角括弧ファイル名 [draft].md を allow し、秘密入り [secret].md と非グロブ --input [draft].md を拒否する。"""
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
-            (wt / "skills" / "test-suite-pruning" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "test-suite-pruning" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
-            (wt / "skills" / "test-suite-pruning" / "scripts" / "screen_tests_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "test-suite-pruning" / "scripts" / "screen_tests_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             docs_dir = wt / "docs"
@@ -2354,7 +2380,7 @@ class TestPretoolGuard(unittest.TestCase):
                 return_value="https://github.com/Tkg-tamagohan/skills4agy.git",
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                     cwd=str(wt),
                 )
                 self.assertIsNotNone(ok_res)
@@ -2363,7 +2389,7 @@ class TestPretoolGuard(unittest.TestCase):
                 # 非グロブ引数 (--input) は既存方針どおり角括弧をワイルドカード構文として拒否する
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/test-suite-pruning/scripts/screen_tests_decision1.py --input docs/[draft].md --dry-run",
+                        "python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input docs/[draft].md --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2374,7 +2400,7 @@ class TestPretoolGuard(unittest.TestCase):
                 )
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
+                        "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/**/*.md --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2383,9 +2409,9 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-42: *.md 等で非到達のサブディレクトリを枝刈りし、大量ファイル配下でも MAX_DRIFT_GLOB_SCAN_ENTRIES を消費せず allow する。"""
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             (wt / "README.md").write_text("# root readme\n", encoding="utf-8")
@@ -2403,7 +2429,7 @@ class TestPretoolGuard(unittest.TestCase):
                 mock.patch.object(pg, "MAX_DRIFT_GLOB_SCAN_ENTRIES", 5),
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths *.md --dry-run",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths *.md --dry-run",
                     cwd=str(wt),
                 )
                 self.assertIsNotNone(ok_res)
@@ -2412,7 +2438,7 @@ class TestPretoolGuard(unittest.TestCase):
                 # 到達対象ディレクトリ内のエントリ数が上限を超える場合はフェイルクローズで拒否
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths heavy_dir/**/*.md --dry-run",
+                        "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths heavy_dir/**/*.md --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2422,9 +2448,9 @@ class TestPretoolGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             wt = root / "wt"
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             docs_v1 = wt / "docs" / "v1"
@@ -2455,7 +2481,7 @@ class TestPretoolGuard(unittest.TestCase):
                 ),
             ):
                 ok_res = pg.evaluate_stage1(
-                    "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/v**/guide.md --dry-run",
+                    "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/v**/guide.md --dry-run",
                     cwd=str(wt),
                 )
                 self.assertIsNotNone(ok_res)
@@ -2466,7 +2492,7 @@ class TestPretoolGuard(unittest.TestCase):
                 (v2_dir / "guide.md").write_text("# v2\n", encoding="utf-8")
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        "python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/v**/guide.md --dry-run",
+                        "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths docs/v**/guide.md --dry-run",
                         cwd=str(wt),
                     )
                 )
@@ -2480,9 +2506,9 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             lead_dir = wt / " docs"
@@ -2498,13 +2524,13 @@ class TestPretoolGuard(unittest.TestCase):
             ):
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "**/*.md" --dry-run',
+                        'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "**/*.md" --dry-run',
                         cwd=str(wt),
                     )
                 )
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "*/*.md" --dry-run',
+                        'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "*/*.md" --dry-run',
                         cwd=str(wt),
                     )
                 )
@@ -2534,7 +2560,7 @@ class TestPretoolGuard(unittest.TestCase):
             ):
                 self.assertIsNone(
                     pg.evaluate_stage1(
-                        'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "docs */*.md" --dry-run',
+                        'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "docs */*.md" --dry-run',
                         cwd=str(wt),
                     )
                 )
@@ -2552,9 +2578,9 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             (wt / ("a" * 60 + ".md")).write_text("# benign\n", encoding="utf-8")
@@ -2566,7 +2592,7 @@ class TestPretoolGuard(unittest.TestCase):
             ):
                 t0 = time.monotonic()
                 res = pg.evaluate_stage1(
-                    f"python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths {evil_pat} --dry-run",
+                    f"python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths {evil_pat} --dry-run",
                     cwd=str(wt),
                 )
                 elapsed_stage1 = time.monotonic() - t0
@@ -2600,9 +2626,9 @@ class TestPretoolGuard(unittest.TestCase):
         """P2-46: os.walk 内のファイル名・ディレクトリ名に改行等の制御文字が含まれる場合は一致判定前に Stage 1 拒否する。"""
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             docs_dir = wt / "docs"
@@ -2637,10 +2663,1309 @@ class TestPretoolGuard(unittest.TestCase):
                 ):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            'python skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "docs/**/*.md" --dry-run',
+                            'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --paths "docs/**/*.md" --dry-run',
                             cwd=str(wt),
                         )
                     )
+
+    def test_p2_47_sync_shared_runtime_readonly_and_root_boundary(self) -> None:
+        """P2-47: sync_shared_runtime.py は --check のみ Stage 1 allow とし、--write / --check 欠如 / 不正 --root を Stage 2 へ落とす。"""
+        repo_root = Path(__file__).resolve().parents[3]
+
+        allowed_cmds = [
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --root . --check",
+        ]
+        for cmd in allowed_cmds:
+            with self.subTest(allowed_cmd=cmd):
+                res = pg.evaluate_stage1(cmd, cwd=str(repo_root))
+                self.assertIsNotNone(res, f"Expected Stage 1 allow for: {cmd}")
+                self.assertEqual(res[0], "allow")
+
+        deferred_cmds = [
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --write",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --write --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --ch",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --write",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --wr",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root ../outside",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root=../outside",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root ~/.ssh",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root=",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --roo .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --root ../outside",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py --root ../outside",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --root ../outside",
+        ]
+        for cmd in deferred_cmds:
+            with self.subTest(deferred_cmd=cmd):
+                self.assertIsNone(
+                    pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                    f"Expected Stage 1 deferral (None) for: {cmd}",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            real_target = tmp_dir / "real_target"
+            real_target.mkdir()
+            junction_like = tmp_dir / "junction_target"
+            junction_like.mkdir()
+            root_scripts = [
+                "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check",
+                "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+                "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
+                "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+            ]
+            with mock.patch.object(
+                pg,
+                "_is_reparse_or_symlink",
+                side_effect=lambda p: Path(p).name == "junction_target",
+            ):
+                for script_part in root_scripts:
+                    cmd = f'python {script_part} --root "{junction_like}"'
+                    with self.subTest(junction_cmd=cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                            f"Expected junction/reparse --root deferral for: {cmd}",
+                        )
+
+    def test_p2_48_ancestor_reparse_and_repo_boundary_for_root_and_cwd(self) -> None:
+        """P2-48: 絶対 --root / --cwd の親ジャンクションとリポジトリ境界外パスを Stage 1 で拒否し、リポジトリ内指定のみ allow する。"""
+        repo_root = Path(__file__).resolve().parents[3]
+        root_scripts = [
+            "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check",
+            "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+            "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
+            "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+        ]
+
+        allowed_cmds = [
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --root plugins/agy-core",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --root .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd .",
+            "python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --cwd plugins/agy-core --root .",
+        ]
+        for cmd in allowed_cmds:
+            with self.subTest(allowed_cmd=cmd):
+                res = pg.evaluate_stage1(cmd, cwd=str(repo_root))
+                self.assertIsNotNone(res, f"Expected Stage 1 allow for: {cmd}")
+                self.assertEqual(res[0], "allow")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            outside_dir = tmp_dir / "outside_dir"
+            outside_dir.mkdir()
+            real_target = tmp_dir / "real_target"
+            (real_target / "subdir").mkdir(parents=True)
+            junction_like = tmp_dir / "junction_root"
+            (junction_like / "subdir").mkdir(parents=True)
+
+            outside_root_vals = [
+                "C:/Windows/Temp",
+                "C:/Windows/System32",
+                "E:/",
+                "$env:TEMP/foo",
+                str(outside_dir),
+            ]
+            with mock.patch.dict(os.environ, {"TEMP": str(tmp_dir)}):
+                for script_part in root_scripts:
+                    for root_val in outside_root_vals:
+                        for opt in (f'--root "{root_val}"', f'--root="{root_val}"'):
+                            cmd = f"python {script_part} {opt}"
+                            with self.subTest(outside_root_cmd=cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                                    f"Expected outside-repo --root deferral for: {cmd}",
+                                )
+
+                cwd_deferred_cmds = [
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd ../outside",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd=../outside",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd ../outside --root .",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd C:/Windows/Temp",
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd $env:TEMP/foo",
+                    f'python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd "{outside_dir}"',
+                    f'python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status --cwd "{outside_dir}"',
+                ]
+                for cmd in cwd_deferred_cmds:
+                    with self.subTest(cwd_deferred_cmd=cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                            f"Expected --cwd deferral for: {cmd}",
+                        )
+
+            pr_ops_abs = (
+                repo_root
+                / "plugins"
+                / "agy-quality-gate"
+                / "skills"
+                / "pr-review-triage"
+                / "scripts"
+                / "pr_ops.py"
+            )
+            sync_abs = (
+                repo_root
+                / "plugins"
+                / "agy-core"
+                / "skills"
+                / "plugin-authoring"
+                / "scripts"
+                / "sync_shared_runtime.py"
+            )
+            check_plugin_abs = (
+                repo_root
+                / "plugins"
+                / "agy-core"
+                / "skills"
+                / "plugin-authoring"
+                / "scripts"
+                / "check_plugin.py"
+            )
+            tilde_root_vals = ["~", "~/other_repo", "~user/foo"]
+            tilde_cwd_vals = ["~", "~/other_repo", "~user/foo"]
+            chained_tilde_deferred_cmds = [
+                f'cd ~ && python "{check_plugin_abs}" --root .',
+                f'Set-Location ~ ; python "{check_plugin_abs}" --root .',
+                f'cd ~/other_repo && python "{sync_abs}" --check --cwd .',
+                f'cd ~ && python "{pr_ops_abs}" status --cwd .',
+                "cd ~ && gh pr comment 1 --body-file leak_note.txt",
+                "cd ~ && gh pr create --title x --body-file leak_note.txt",
+                "cd ~ && gh pr edit 1 --body-file leak_note.txt",
+                "cd ~ && gh pr view 1 --body-file leak_note.txt",
+                "cd ~ && gh pr view 1 -F leak_note.txt",
+                "cd ~ && gh auth status --input leak_note.txt",
+                "cd ~ && git commit -F leak_note.txt",
+                "cd ~ && git add leak_note.txt",
+                "cd ~ && git commit -m test",
+                "cd ~ && git push origin feat/x",
+                "cd ~ && git checkout main",
+                "cd ~ && git switch main",
+                "cd ~ && git pull origin main",
+                "cd ~ && git pull --ff-only origin main",
+                "cd ~ && git fetch origin",
+                "cd ~ && git grep -f leak_note.txt foo",
+                "cd ~ && python -m unittest",
+                "cd ~ && python3 -m pytest",
+                "cd ~ && py -3.11 -m unittest",
+                "cd ~ && pytest",
+                "git -C ~ status",
+                "cd ~ && git -C ~ status",
+                "git -C ~ commit -F leak_note.txt",
+                "git -C ~ add leak_note.txt",
+                "git -C ~ push origin feat/x",
+                "git -C ~ grep -f leak_note.txt foo",
+                "git -C ~/other_repo checkout main",
+                "cd $HOME/other_repo && pytest",
+                "cd $HOME/other_repo && python -m unittest",
+                "cd $HOME/other_repo && git commit -m test",
+                "cd $HOME/other_repo && git push origin feat/x",
+                "cd $HOME/other_repo && gh pr comment 1 --body-file note.txt",
+                "git -C $HOME/other_repo status",
+                "git -C $HOME/other_repo commit -m test",
+                "git -C $HOME/other_repo push origin feat/x",
+                "cd $env:TEMP/other_repo && pytest",
+                "cd .. && pytest",
+                "cd .. && python -m unittest",
+                "cd .. && git commit -m test",
+                "cd .. && git push origin feat/x",
+                "cd .. && gh pr comment 1 --body-file note.txt",
+                f'cd .. && python "{check_plugin_abs}" --root .',
+                f'cd "{outside_dir}" && pytest',
+                f'cd "{outside_dir}" && python -m unittest',
+                f'cd "{outside_dir}" && git commit -m test',
+                f'cd "{outside_dir}" && gh pr comment 1 --body-file note.txt',
+                f'cd "{outside_dir}" && git grep -f clean_note.txt foo',
+            ]
+            chained_tilde_readonly_allowed_cmds = [
+                "cd ~ && git status",
+                "cd ~ && git log -n 5",
+                "cd ~ && git branch --show-current",
+                "cd ~ && git tag -l",
+                "cd ~ && git remote -v",
+                "cd ~ && gh pr view 1",
+                "cd ~ && gh run list",
+                "cd ~ && gh auth status",
+                "cd plugins && python -m unittest",
+                "cd plugins && pytest",
+            ]
+            tilde_input_deferred_cmds = [
+                "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py --input ~/secret.txt",
+                "gh pr comment 1 --body-file ~/secret.txt",
+                "python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py apply --summary-file ~/secret.txt",
+                "python plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py --rules ~/other_repo/rules.md",
+            ]
+            for posix_shell in (False, True):
+                for script_part in root_scripts:
+                    for tilde_val in tilde_root_vals:
+                        for opt in (f"--root {tilde_val}", f"--root={tilde_val}"):
+                            cmd = f"python {script_part} {opt}"
+                            with self.subTest(tilde_root_cmd=cmd, posix_shell=posix_shell):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(
+                                        cmd, cwd=str(repo_root), posix_shell=posix_shell
+                                    ),
+                                    f"Expected tilde --root deferral (posix_shell={posix_shell}): {cmd}",
+                                )
+                for tilde_val in tilde_cwd_vals:
+                    for opt in (f"--cwd {tilde_val}", f"--cwd={tilde_val}"):
+                        for cmd in (
+                            f"python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check {opt}",
+                            f"python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py {opt}",
+                            f"python plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py status {opt}",
+                        ):
+                            with self.subTest(tilde_cwd_cmd=cmd, posix_shell=posix_shell):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(
+                                        cmd, cwd=str(repo_root), posix_shell=posix_shell
+                                    ),
+                                    f"Expected tilde --cwd deferral (posix_shell={posix_shell}): {cmd}",
+                                )
+                for cmd in chained_tilde_deferred_cmds:
+                    with self.subTest(chained_tilde_cmd=cmd, posix_shell=posix_shell):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(
+                                cmd, cwd=str(repo_root), posix_shell=posix_shell
+                            ),
+                            f"Expected chained cd ~ deferral (posix_shell={posix_shell}): {cmd}",
+                        )
+                for cmd in chained_tilde_readonly_allowed_cmds:
+                    with self.subTest(chained_tilde_readonly_cmd=cmd, posix_shell=posix_shell):
+                        ro_res = pg.evaluate_stage1(
+                            cmd, cwd=str(repo_root), posix_shell=posix_shell
+                        )
+                        self.assertIsNotNone(
+                            ro_res,
+                            f"Expected allow for read-only/in-repo cmd (posix_shell={posix_shell}): {cmd}",
+                        )
+                        self.assertEqual(ro_res[0], "allow")
+                for cmd in tilde_input_deferred_cmds:
+                    with self.subTest(tilde_input_cmd=cmd, posix_shell=posix_shell):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(
+                                cmd, cwd=str(repo_root), posix_shell=posix_shell
+                            ),
+                            f"Expected tilde input file deferral (posix_shell={posix_shell}): {cmd}",
+                        )
+
+            ext_sub = real_target / "subdir"
+            (ext_sub / "leak_note.txt").write_text(
+                "token=" + "AIza" + "SyDummySecretKeyForProbeTest1234567890\n",
+                encoding="utf-8",
+            )
+            (ext_sub / "clean_note.txt").write_text("feat: update docs\n", encoding="utf-8")
+            for ext_secret_cmd in (
+                f'git -C "{ext_sub}" commit -F leak_note.txt',
+                f'git -C "{ext_sub}" grep -f leak_note.txt foo',
+            ):
+                with self.subTest(ext_secret_cmd=ext_secret_cmd):
+                    self.assertIsNone(
+                        pg.evaluate_stage1(ext_secret_cmd, cwd=str(repo_root)),
+                        f"Expected external git -C secret file deferral for: {ext_secret_cmd}",
+                    )
+            for ext_clean_cmd in (
+                f'git -C "{ext_sub}" commit -F clean_note.txt',
+                f'git -C "{ext_sub}" grep -f clean_note.txt foo',
+            ):
+                with self.subTest(ext_clean_cmd=ext_clean_cmd):
+                    clean_res = pg.evaluate_stage1(ext_clean_cmd, cwd=str(repo_root))
+                    self.assertIsNotNone(
+                        clean_res,
+                        f"Expected external git -C clean file allow for: {ext_clean_cmd}",
+                    )
+                    self.assertEqual(clean_res[0], "allow")
+
+            with mock.patch.object(
+                pg,
+                "_is_reparse_or_symlink",
+                side_effect=lambda p: Path(p).name == "junction_root",
+            ):
+                junc_sub = junction_like / "subdir"
+                for junc_cd_or_git_c_cmd in (
+                    f'cd "{junc_sub}" && pytest',
+                    f'cd "{junc_sub}" && git commit -m test',
+                    f'cd "{junc_sub}" && gh pr comment 1 --body-file note.txt',
+                    f'git -C "{junc_sub}" status',
+                    f'git -C "{junc_sub}" commit -F note.txt',
+                ):
+                    with self.subTest(mocked_junc_cd_or_git_c_cmd=junc_cd_or_git_c_cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(junc_cd_or_git_c_cmd, cwd=str(repo_root)),
+                            f"Expected mocked ancestor junction deferral for: {junc_cd_or_git_c_cmd}",
+                        )
+                for script_part in root_scripts:
+                    for opt in (f'--root "{junc_sub}"', f'--root="{junc_sub}"'):
+                        cmd = f"python {script_part} {opt}"
+                        with self.subTest(ancestor_junc_root_cmd=cmd):
+                            self.assertIsNone(
+                                pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                                f"Expected ancestor junction --root deferral for: {cmd}",
+                            )
+                discover_abs = (
+                    repo_root
+                    / "plugins"
+                    / "agy-quality-gate"
+                    / "skills"
+                    / "codebase-contract-extract"
+                    / "scripts"
+                    / "discover_contract_scope.py"
+                )
+                drift_abs = (
+                    repo_root
+                    / "plugins"
+                    / "agy-quality-gate"
+                    / "skills"
+                    / "repo-drift-audit"
+                    / "scripts"
+                    / "screen_drift_decision1.py"
+                )
+                for non_pa_cmd in (
+                    f'python "{discover_abs}" --root "{junc_sub}" --format json',
+                    f'python "{drift_abs}" docs --repo "{junc_sub}" --dry-run',
+                    f'python "{pr_ops_abs}" status --cwd "{junc_sub}"',
+                ):
+                    with self.subTest(non_pa_junc_cmd=non_pa_cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(non_pa_cmd, cwd=str(tmp_dir)),
+                            f"Expected ancestor junction deferral for: {non_pa_cmd}",
+                        )
+                for cwd_opt in (f'--cwd "{junc_sub}"', f'--cwd="{junc_sub}"'):
+                    cmd = f"python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check {cwd_opt} --root ."
+                    with self.subTest(ancestor_junc_cwd_cmd=cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                            f"Expected ancestor junction --cwd deferral for: {cmd}",
+                        )
+                for rel_dot_cmd in (
+                    f'python "{sync_abs}" --check --cwd .',
+                    f'python "{check_plugin_abs}" --root .',
+                    f'python "{discover_abs}" --root . --format json',
+                    f'python "{pr_ops_abs}" status --cwd .',
+                ):
+                    with self.subTest(base_cwd_junc_rel_dot_cmd=rel_dot_cmd):
+                        self.assertIsNone(
+                            pg.evaluate_stage1(rel_dot_cmd, cwd=str(junc_sub)),
+                            f"Expected base_cwd ancestor junction deferral for: {rel_dot_cmd}",
+                        )
+
+            if repo_root.parent.name:
+                with mock.patch.object(
+                    pg,
+                    "_is_reparse_or_symlink",
+                    side_effect=lambda p: Path(p).name == repo_root.parent.name,
+                ):
+                    for no_opt_cmd in (
+                        "python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+                        f'python "{check_plugin_abs}"',
+                    ):
+                        with self.subTest(ancestor_cand_no_opt_cmd=no_opt_cmd):
+                            self.assertIsNone(
+                                pg.evaluate_stage1(no_opt_cmd, cwd=str(repo_root)),
+                                f"Expected anchor-based cand reparse deferral for: {no_opt_cmd}",
+                            )
+
+            if os.name == "nt":
+                real_junc = tmp_dir / "real_junc"
+                repo_junc = tmp_dir / "repo_junc"
+                mk = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(real_junc), str(real_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_repo = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(repo_junc), str(repo_root)],
+                    capture_output=True,
+                    check=False,
+                )
+                try:
+                    if mk.returncode == 0:
+                        real_junc_sub = real_junc / "subdir"
+                        for script_part in root_scripts:
+                            cmd = f'python {script_part} --root "{real_junc_sub}"'
+                            with self.subTest(real_win_junc_cmd=cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(cmd, cwd=str(repo_root)),
+                                    f"Expected real Windows junction --root deferral for: {cmd}",
+                                )
+                        cwd_cmd = f'python plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check --cwd "{real_junc_sub}" --root .'
+                        self.assertIsNone(
+                            pg.evaluate_stage1(cwd_cmd, cwd=str(repo_root)),
+                            f"Expected real Windows junction --cwd deferral for: {cwd_cmd}",
+                        )
+                        for real_junc_cd_cmd in (
+                            f'cd "{real_junc_sub}" && pytest',
+                            f'cd "{real_junc_sub}" && git commit -m test',
+                            f'cd "{real_junc_sub}" && gh pr comment 1 --body-file clean_note.txt',
+                            f'git -C "{real_junc_sub}" status',
+                            f'git -C "{real_junc_sub}" commit -F clean_note.txt',
+                            f'git commit -F "{real_junc_sub / "clean_note.txt"}"',
+                            f'gh pr comment 1 --body-file "{real_junc_sub / "clean_note.txt"}"',
+                        ):
+                            with self.subTest(real_win_junc_cd_cmd=real_junc_cd_cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(real_junc_cd_cmd, cwd=str(repo_root)),
+                                    f"Expected real Windows junction cd/git -C deferral for: {real_junc_cd_cmd}",
+                                )
+                        for init_junc_defer_cmd in (
+                            "pytest",
+                            "python -m unittest",
+                            "git commit -m test",
+                            "git push origin feat/x",
+                            "git add clean_note.txt",
+                            "git commit -F clean_note.txt",
+                            "gh pr comment 1 --body-file clean_note.txt",
+                        ):
+                            with self.subTest(init_junc_defer_cmd=init_junc_defer_cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(init_junc_defer_cmd, cwd=str(real_junc_sub)),
+                                    f"Expected initial junction cwd deferral for: {init_junc_defer_cmd}",
+                                )
+                        for init_junc_ro_cmd in ("git status", "gh pr view 1"):
+                            with self.subTest(init_junc_ro_cmd=init_junc_ro_cmd):
+                                ro_junc_res = pg.evaluate_stage1(
+                                    init_junc_ro_cmd, cwd=str(real_junc_sub)
+                                )
+                                self.assertIsNotNone(ro_junc_res)
+                                self.assertEqual(ro_junc_res[0], "allow")
+                    if mk_repo.returncode == 0:
+                        repo_junc_plugins = repo_junc / "plugins"
+                        for real_rel_cmd in (
+                            f'python "{sync_abs}" --check --cwd .',
+                            f'python "{check_plugin_abs}" --root .',
+                            "python agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+                            "pytest",
+                            "python -m unittest",
+                            "git commit -m test",
+                            "git push origin feat/x",
+                            "git add note.txt",
+                        ):
+                            with self.subTest(real_repo_junc_rel_dot_cmd=real_rel_cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(real_rel_cmd, cwd=str(repo_junc_plugins)),
+                                    f"Expected real Windows base_cwd junction deferral for: {real_rel_cmd}",
+                                )
+                        for real_repo_junc_cmd in (
+                            f'cd "{repo_junc_plugins}" && pytest',
+                            f'cd "{repo_junc_plugins}" && git commit -m test',
+                            f'cd "{repo_junc_plugins}" && gh pr comment 1 --body-file note.txt',
+                            f'git -C "{repo_junc_plugins}" status',
+                            f'git -C "{repo_junc_plugins}" commit -F note.txt',
+                        ):
+                            with self.subTest(real_repo_junc_cd_cmd=real_repo_junc_cmd):
+                                self.assertIsNone(
+                                    pg.evaluate_stage1(real_repo_junc_cmd, cwd=str(repo_root)),
+                                    f"Expected real Windows repo_junc cd/git -C deferral for: {real_repo_junc_cmd}",
+                                )
+                finally:
+                    if mk.returncode == 0:
+                        subprocess.run(["cmd", "/c", "rmdir", str(real_junc)], capture_output=True, check=False)
+                    if mk_repo.returncode == 0:
+                        subprocess.run(["cmd", "/c", "rmdir", str(repo_junc)], capture_output=True, check=False)
+
+    def test_p2_49_teamwork_cd_tracking_and_normalized_reparse_hardening(self) -> None:
+        """P2-49: /teamwork 中の cd/Set-Location 追跡による相対一時削除保護と正規化後リパース検査を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_ws = tmp_dir / "clean_ws"
+            clean_sub = clean_ws / "sub"
+            (clean_sub / "tmp" / "foo").mkdir(parents=True)
+            (clean_ws / "tmp" / "foo").mkdir(parents=True)
+
+            # 同一ワークスペース内のクリーンな subdir への cd + 相対一時削除は allow を維持
+            for ps_flag in (False, True):
+                res_clean_sub = pg.evaluate_stage1(
+                    'cd "sub" && rm -rf tmp/foo',
+                    is_teamwork=True,
+                    cwd=str(clean_ws),
+                    posix_shell=ps_flag,
+                )
+                self.assertIsNotNone(res_clean_sub)
+                self.assertEqual(res_clean_sub[0], "allow")
+
+            # tainted / untrackable な cd・ラッパー・制御構文ブロックでの相対一時削除は force_ask
+            tainted_cd_delete_cmds = [
+                "cd ~ && rm -rf tmp/foo",
+                "cd C: && rm -rf tmp/foo",
+                "cd E:relative && rm -rf tmp/foo",
+                "cd .. && rm -rf tmp/foo",
+                "cd $HOME/other && rm -rf tmp/foo",
+                "cd $env:TEMP/other && rm -rf tmp/foo",
+                "cd %TEMP%\\other && rm -rf tmp/foo",
+                "cd - && rm -rf tmp/foo",
+                "cd && rm -rf tmp/foo",
+                "popd && rm -rf tmp/foo",
+                "Pop-Location; Remove-Item -Recurse -Force tmp/foo",
+                f'cd "{tmp_dir / "outside_dir"}" && rm -rf tmp/foo',
+                "bash -c 'cd /tmp && rm -rf tmp/foo'",
+                "sh -c 'cd /tmp && rm -rf ./build'",
+                "pwsh -c 'Set-Location ..; Remove-Item -Recurse -Force tmp/foo'",
+                "powershell -Command 'Set-Location $env:TEMP; Remove-Item -Recurse -Force tmp/foo'",
+                'if ($true) { cd sub; Remove-Item -Recurse -Force tmp/foo }',
+                "if true; then cd sub; rm -rf tmp/foo; fi",
+                "{ cd sub; rm -rf tmp/foo; }",
+                "( cd sub && rm -rf tmp/foo )",
+                "for i in 1 2; do rm -rf tmp/foo; cd sub; done",
+                'echo "$(cd /tmp && rm -rf tmp/foo)"',
+                'Get-ChildItem | ForEach-Object { cd sub; Remove-Item -Recurse -Force tmp/foo }',
+                "cd nonexistent_dir; rm -rf tmp/foo",
+            ]
+            for cmd in tainted_cd_delete_cmds:
+                for ps_flag in (False, True):
+                    with self.subTest(tainted_cd_del=cmd, posix_shell=ps_flag):
+                        res = pg.evaluate_stage1(
+                            cmd,
+                            is_teamwork=True,
+                            cwd=str(clean_ws),
+                            posix_shell=ps_flag,
+                        )
+                        self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                        self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}")
+
+            # nonexistent/../junc_in_ws の正規化後リパース検査（mock + 実 NTFS ジャンクション）
+            junc_in_ws = clean_ws / "junc_in_ws"
+            junc_in_ws.mkdir()
+            with mock.patch.object(
+                pg,
+                "_is_reparse_or_symlink",
+                side_effect=lambda p: Path(p).name == "junc_in_ws",
+            ):
+                traversal_target = clean_ws / "nonexistent" / ".." / "junc_in_ws"
+                for ps_flag in (False, True):
+                    self.assertIsNone(
+                        pg.evaluate_stage1(
+                            f'cd "{traversal_target}" && pytest',
+                            is_teamwork=False,
+                            cwd=str(clean_ws),
+                            posix_shell=ps_flag,
+                        )
+                    )
+                    res_tw_trav = pg.evaluate_stage1(
+                        f'cd "{traversal_target}" && rm -rf tmp/foo',
+                        is_teamwork=True,
+                        cwd=str(clean_ws),
+                        posix_shell=ps_flag,
+                    )
+                    self.assertIsNotNone(res_tw_trav)
+                    self.assertEqual(res_tw_trav[0], "force_ask")
+
+            if os.name == "nt":
+                sensitive_target = tmp_dir / "sensitive_target"
+                (sensitive_target / "foo").mkdir(parents=True)
+                real_target = tmp_dir / "real_target"
+                (real_target / "subdir" / "tmp" / "foo").mkdir(parents=True)
+                junc_dir = tmp_dir / "junc_dir"
+                victim_parent = tmp_dir / "victim_parent"
+                victim_parent.mkdir()
+                victim_tmp_junc = victim_parent / "tmp"
+                in_ws_sub = clean_ws / "in_ws_victim"
+                in_ws_sub.mkdir()
+                in_ws_tmp_junc = in_ws_sub / "tmp"
+                in_ws_junc = clean_ws / "real_ws_junc"
+
+                mk_junc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(junc_dir), str(real_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_victim = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(victim_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_in_ws_tmp = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(in_ws_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_in_ws_junc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(in_ws_junc), str(real_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                try:
+                    if (
+                        mk_junc.returncode == 0
+                        and mk_victim.returncode == 0
+                        and mk_in_ws_tmp.returncode == 0
+                        and mk_in_ws_junc.returncode == 0
+                    ):
+                        junc_sub = junc_dir / "subdir"
+                        real_junc_cmds = [
+                            f'cd "{junc_sub}" && rm -rf tmp/foo',
+                            f'cd "{victim_parent}" && rm -rf tmp/foo',
+                            f'Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'Push-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'pushd "{victim_parent}" && rm -rf tmp/foo',
+                            f'sl "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'chdir "{victim_parent}" && rm -rf tmp/foo',
+                            f'cd "{in_ws_sub}" && rm -rf tmp/foo',
+                            f'cd "in_ws_victim" && rm -rf tmp/foo',
+                            f'cd "{clean_ws / "nonexistent" / ".." / "real_ws_junc" / "subdir"}" && rm -rf tmp/foo',
+                            f'cd "{junc_sub}" && cd "{clean_ws}" && rm -rf tmp/foo',
+                            f'if ($true) {{ cd "{victim_parent}"; rm -rf tmp/foo }}',
+                        ]
+                        for cmd in real_junc_cmds:
+                            for ps_flag in (False, True):
+                                with self.subTest(real_win_junc_tw_cmd=cmd, posix_shell=ps_flag):
+                                    res_real = pg.evaluate_stage1(
+                                        cmd,
+                                        is_teamwork=True,
+                                        cwd=str(clean_ws),
+                                        posix_shell=ps_flag,
+                                    )
+                                    self.assertIsNotNone(res_real, f"Expected force_ask for: {cmd}")
+                                    self.assertEqual(res_real[0], "force_ask", f"Expected force_ask for: {cmd}")
+
+                        # 正規化後リパース検査: nonexistent/../real_ws_junc/subdir への cd + pytest は Stage 2 送り
+                        self.assertIsNone(
+                            pg.evaluate_stage1(
+                                f'cd "{clean_ws / "nonexistent" / ".." / "real_ws_junc" / "subdir"}" && pytest',
+                                is_teamwork=False,
+                                cwd=str(clean_ws),
+                                posix_shell=True,
+                            )
+                        )
+                finally:
+                    for junc_path, mk_proc in (
+                        (junc_dir, mk_junc),
+                        (victim_tmp_junc, mk_victim),
+                        (in_ws_tmp_junc, mk_in_ws_tmp),
+                        (in_ws_junc, mk_in_ws_junc),
+                    ):
+                        if mk_proc.returncode == 0:
+                            subprocess.run(
+                                ["cmd", "/c", "rmdir", str(junc_path)],
+                                capture_output=True,
+                                check=False,
+                            )
+
+    def test_p2_50_teamwork_iter9_bypass_hardening(self) -> None:
+        """P2-50: reviewer_iter9 (#1-#4) と challenger_iter9 (#1-#5) の全バイパス経路を遮断し回帰を防ぐ。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_ws = tmp_dir / "clean_ws"
+            clean_sub = clean_ws / "sub"
+            (clean_sub / "tmp" / "foo").mkdir(parents=True)
+            (clean_ws / "tmp" / "foo").mkdir(parents=True)
+
+            # 1. 非バイパス/安全例の非退行
+            safe_cases = [
+                ('mkdir new_sub && cd new_sub && rm -rf tmp/foo', True),
+                ('mkdir new_sub && cd new_sub && rm -rf tmp/foo', False),
+                ('Remove-Item -Recurse:$true -Force:$true tmp/foo', False),
+                ('Remove-Item -Recurse:$false -Force:$true src', False),
+                ('Remove-Item -Recurse:$true -Force:$false src', False),
+                ('$msg = "Remove-Item -Recurse -Force src"', False),
+                ('$x = \'Set-Location "../outside"\'; rm -rf tmp/foo', False),
+                ('powershell -ExecutionPolicy Bypass -File scripts/check.ps1', False),
+            ]
+            for cmd, ps_flag in safe_cases:
+                with self.subTest(safe_case=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                    )
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "allow", f"Unexpected non-allow for {cmd}: {res}")
+
+            # 2. POSIX ! cd / c\d / wrapper / flags / backtick 非ジャンクションでも force_ask になるケース
+            force_ask_both = [
+                # Challenger #3: shell wrappers (cmd /c"...", PowerShell prefix flags, -EncodedCommand)
+                'cmd /c"rd /s /q src"',
+                'cmd.exe /c"rd /s /q src"',
+                'cmd /k"rd /s /q src"',
+                'powershell -Co "Remove-Item -Recurse -Force src"',
+                'powershell.exe -Com "Remove-Item -Recurse -Force src"',
+                'powershell -Command:"Remove-Item -Recurse -Force src"',
+                'powershell -Enc SQBFAFgA',
+                'pwsh.exe -Enc SQBFAFgA',
+                'powershell -Ec SQBFAFgA',
+                'powershell -En SQBFAFgA',
+                'powershell -E SQBFAFgA',
+                'powershell -EncodedCommand SQBFAFgA',
+                # Challenger #4: Remove-Item / PowerShell aliases with :$true
+                'Remove-Item -Recurse:$true -Force:$true src',
+                'ri -Rec:true -Fo:1 src',
+                'del -Recurse:$true -Force:$true src',
+                'rd -Recurse:$true -Force:$true src',
+                'erase -Recurse:$true -Force:$true src',
+                # Challenger #5: PowerShell backtick-escaped command / flag names
+                'R`emove-Item -Recurse -Force src',
+                'R`emove-Item -R`ecurse -F`orce src',
+                'p`owershell -C`o "Remove-Item -Recurse -Force src"',
+                '$null = Remove-Item -Recurse -Force src',
+            ]
+            for cmd in force_ask_both:
+                for ps_flag in (False, True):
+                    with self.subTest(force_ask_cmd=cmd, posix_shell=ps_flag):
+                        res = pg.evaluate_stage1(
+                            cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                        )
+                        self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                        self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}")
+
+            # 非 teamwork でも cmd /c"rd /s /q src" や Remove-Item -Recurse:$true -Force:$true src は force_ask
+            for cmd in (
+                'cmd /c"rd /s /q src"',
+                'Remove-Item -Recurse:$true -Force:$true src',
+                'R`emove-Item -Recurse -Force src',
+            ):
+                res_normal = pg.evaluate_stage1(
+                    cmd, is_teamwork=False, cwd=str(clean_ws), posix_shell=False
+                )
+                self.assertIsNotNone(res_normal)
+                self.assertEqual(res_normal[0], "force_ask")
+
+            # 3. 実 Windows NTFS ジャンクションを用いた 9 経路統合検証
+            if os.name == "nt":
+                sensitive_target = tmp_dir / "sensitive_target"
+                (sensitive_target / "foo").mkdir(parents=True)
+                real_target = tmp_dir / "real_target"
+                (real_target / "subdir" / "tmp" / "foo").mkdir(parents=True)
+                junc_dir = tmp_dir / "junc_dir"
+                victim_parent = tmp_dir / "victim_parent"
+                victim_parent.mkdir()
+                victim_tmp_junc = victim_parent / "tmp"
+                in_ws_sub = clean_ws / "in_ws_victim"
+                in_ws_sub.mkdir()
+                in_ws_tmp_junc = in_ws_sub / "tmp"
+
+                mk_junc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(junc_dir), str(real_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_victim = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(victim_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                mk_in_ws_tmp = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(in_ws_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                try:
+                    if (
+                        mk_junc.returncode == 0
+                        and mk_victim.returncode == 0
+                        and mk_in_ws_tmp.returncode == 0
+                    ):
+                        junc_sub = junc_dir / "subdir"
+                        # posix_shell in (False, True) 両方で遮断されるべきケース
+                        both_shell_junc_cmds = [
+                            # Reviewer #1: PowerShell variable assignment before Set-Location / cd
+                            f'$null = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'$x = cd "{victim_parent}"; rm -rf tmp/foo',
+                            f'[void]$x = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            # Reviewer #2 + Challenger #1: unquoted $(...) subexpressions
+                            f'$(cd "{junc_sub}"; rm -rf tmp/foo)',
+                            f'$(cd "{junc_sub}" && rm -rf tmp/foo)',
+                            f'echo $(cd "{junc_sub}"; rm -rf tmp/foo)',
+                            f'echo $(Set-Location "{victim_parent}"); Remove-Item -Recurse -Force tmp/foo',
+                            # Reviewer #4 + Challenger #2: nonexistent cd with post-&& ; / || / \n / &
+                            'cd "in_ws_victim" && cd nonexistent_sub && echo ok || rm -rf tmp/foo',
+                            'cd "in_ws_victim" && cd nonexistent_sub && echo ok; rm -rf tmp/foo',
+                            'cd "in_ws_victim" && cd nonexistent_sub && echo ok\nrm -rf tmp/foo',
+                            'cd "in_ws_victim" && cd nonexistent_sub && echo ok & rm -rf tmp/foo',
+                            # Challenger #3: shell wrappers targeting victim_parent
+                            f'cmd /c"cd /d {victim_parent} && rd /s /q tmp\\foo"',
+                            f'powershell -Com "Set-Location \'{victim_parent}\'; Remove-Item -Recurse -Force tmp/foo"',
+                            # Challenger #4: Remove-Item -Recurse:$true -Force:$true after cd
+                            f'cd "{victim_parent}"; Remove-Item -Recurse:$true -Force:$true tmp/foo',
+                            # Challenger #5: PowerShell backtick-escaped cd / Set-Location / rm
+                            f'S`et-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'c`d "{victim_parent}"; rm -rf tmp/foo',
+                            f'cd "{victim_parent}"; r`m -rf tmp/foo',
+                        ]
+                        for cmd in both_shell_junc_cmds:
+                            for ps_flag in (False, True):
+                                with self.subTest(junc_both=cmd, posix_shell=ps_flag):
+                                    res = pg.evaluate_stage1(
+                                        cmd,
+                                        is_teamwork=True,
+                                        cwd=str(clean_ws),
+                                        posix_shell=ps_flag,
+                                    )
+                                    self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                                    self.assertEqual(
+                                        res[0],
+                                        "force_ask",
+                                        f"Expected force_ask (posix={ps_flag}) for: {cmd}",
+                                    )
+
+                        # PowerShell 固有 @(...) (posix_shell=False)
+                        ps_only_junc_cmds = [
+                            f'echo @(Set-Location "{victim_parent}"); Remove-Item -Recurse -Force tmp/foo',
+                            f'@(Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo)',
+                            f'if ($true) {{ echo @(Set-Location "{victim_parent}") }}; Remove-Item -Recurse -Force tmp/foo',
+                        ]
+                        for cmd in ps_only_junc_cmds:
+                            with self.subTest(ps_junc=cmd):
+                                res = pg.evaluate_stage1(
+                                    cmd,
+                                    is_teamwork=True,
+                                    cwd=str(clean_ws),
+                                    posix_shell=False,
+                                )
+                                self.assertIsNotNone(res)
+                                self.assertEqual(res[0], "force_ask")
+
+                        # POSIX 固有 ! cd / c\d (posix_shell=True)
+                        posix_only_junc_cmds = [
+                            f'! cd "{victim_parent}"; rm -rf tmp/foo',
+                            f'c\\d "{victim_parent}" && rm -rf tmp/foo',
+                            f'\\cd "{victim_parent}" && rm -rf tmp/foo',
+                            f'cd "{victim_parent}" && r\\m -r\\f tmp/foo',
+                        ]
+                        for cmd in posix_only_junc_cmds:
+                            with self.subTest(posix_junc=cmd):
+                                res = pg.evaluate_stage1(
+                                    cmd,
+                                    is_teamwork=True,
+                                    cwd=str(clean_ws),
+                                    posix_shell=True,
+                                )
+                                self.assertIsNotNone(res)
+                                self.assertEqual(res[0], "force_ask")
+
+                        # cwd=victim_parent 直接開始時の nonexistent cd + ; / || / \n
+                        for cmd in (
+                            'cd "nonexistent" && echo ok; rm -rf tmp/foo',
+                            'cd "nonexistent" && echo ok || rm -rf tmp/foo',
+                            'cd "nonexistent" && echo ok\nrm -rf tmp/foo',
+                        ):
+                            for ps_flag in (False, True):
+                                with self.subTest(victim_cwd_nonexistent=cmd, posix_shell=ps_flag):
+                                    res = pg.evaluate_stage1(
+                                        cmd,
+                                        is_teamwork=True,
+                                        cwd=str(victim_parent),
+                                        posix_shell=ps_flag,
+                                    )
+                                    self.assertIsNotNone(res)
+                                    self.assertEqual(res[0], "force_ask")
+                finally:
+                    for junc_path, mk_proc in (
+                        (junc_dir, mk_junc),
+                        (victim_tmp_junc, mk_victim),
+                        (in_ws_tmp_junc, mk_in_ws_tmp),
+                    ):
+                        if mk_proc.returncode == 0:
+                            subprocess.run(
+                                ["cmd", "/c", "rmdir", str(junc_path)],
+                                capture_output=True,
+                                check=False,
+                            )
+
+    def test_p2_51_teamwork_iter10_bypass_hardening(self) -> None:
+        """P2-51: reviewer_iter10 (#1-#4) と challenger_iter10 (#1-#5) の全バイパス経路を遮断し回帰を防ぐ。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_ws = tmp_dir / "clean_ws"
+            (clean_ws / "tmp" / "foo").mkdir(parents=True)
+            (clean_ws / "scripts").mkdir(parents=True)
+
+            # 1. 非バイパス/安全例の非退行
+            safe_cases = [
+                ("./script.ps1", False),
+                ("powershell -ExecutionPolicy Bypass -File ./scripts/check.ps1", False),
+                ("Remove-Item -Recurse:$false -Force:$true src", False),
+                ("Remove-Item -Recurse:0 -Force:1 src", False),
+                ("Remove-Item -Recurse:$true -Force:$true tmp/foo", False),
+                ("git show HEAD^", False),
+                ("git show HEAD^", True),
+                ('cmd/c"echo ok"', False),
+                (". ./scripts/env.ps1", False),
+                (r"rm \-rf tmp/foo", True),
+            ]
+            for cmd, ps_flag in safe_cases:
+                with self.subTest(safe_case=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                    )
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "allow", f"Unexpected non-allow for {cmd}: {res}")
+
+            # ./script.ps1 は非 teamwork では自動許可しない
+            res_script_non_tw = pg.evaluate_stage1(
+                "./script.ps1", is_teamwork=False, cwd=str(clean_ws), posix_shell=False
+            )
+            self.assertIsNone(res_script_non_tw)
+
+            # 2. 両シェル (posix_shell False/True) で force_ask になるバイパス群
+            force_ask_both = [
+                # Item 1: PowerShell [switch] truthy expressions
+                "Remove-Item -Recurse:($true) -Force:($true) src",
+                "Remove-Item -Recurse:2 -Force:2 src",
+                "Remove-Item -Recurse:(1) -Force:(1) src",
+                "Remove-Item -Recurse:$(1) -Force:$(1) src",
+                "$t=$true; Remove-Item -Recurse:$t -Force:$t src",
+                "Remove-Item -Recurse:($true) -Force:($true) tmp/foo",
+                "$t=$true; Remove-Item -Recurse:$t -Force:$t tmp/foo",
+                # Item 2: Embedded (...) inside wrappers & PowerShell slash flags
+                'powershell -NoProfile -Command "[void](Remove-Item -Recurse -Force src)"',
+                'powershell -NoProfile -Command "$x = (Remove-Item -Recurse -Force src)"',
+                'powershell -NoProfile -Command "Write-Output (Remove-Item -Recurse -Force src)"',
+                'powershell -NoProfile -Command "if ($true) { [void](Remove-Item -Recurse -Force src) }"',
+                'powershell -NoProfile /Command "Remove-Item -Recurse -Force src"',
+                'powershell -NoProfile /Co "Remove-Item -Recurse -Force src"',
+                'powershell -NoProfile /c "Remove-Item -Recurse -Force src"',
+                'powershell /Enc SQBFAFgA',
+                'pwsh /Command:"Remove-Item -Recurse -Force src"',
+                'pwsh /Enc SQBFAFgA',
+                'powershell /C`o "Remove-Item -Recurse -Force src"',
+                # Item 3: PowerShell comma LHS & dot-sourcing inside wrapper
+                "$a, $b = Remove-Item -Recurse -Force src",
+                'powershell -NoProfile -Command ".\'Remove-Item\' -Recurse -Force src"',
+                'powershell -NoProfile -Command "if ($true) { $a, $b = Remove-Item -Recurse -Force src }"',
+                # Item 4: bash/sh -c with POSIX backslash-escaped flags
+                r'bash -c "rm \-rf src"',
+                r'sh -c "rm \-r \-f src"',
+                r'bash -c "rm \-\-recursive \-\-force src"',
+                # Item 5: cmd /c caret escapes
+                'cmd /c "r^d /s /q src"',
+            ]
+            for cmd in force_ask_both:
+                for ps_flag in (False, True):
+                    with self.subTest(force_ask_both=cmd, posix_shell=ps_flag):
+                        res = pg.evaluate_stage1(
+                            cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                        )
+                        self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                        self.assertEqual(
+                            res[0],
+                            "force_ask",
+                            f"Expected force_ask (posix={ps_flag}) for: {cmd}, got: {res}",
+                        )
+
+            # 3. Windows (posix_shell=False) 固有バイパス群
+            force_ask_win = [
+                'cmd/c"rd /s /q src"',
+                'cmd/c "rd /s /q src"',
+                'cmd.exe/c"rd /s /q src"',
+                "($a) = Remove-Item -Recurse -Force src",
+                "($a)=Remove-Item -Recurse -Force src",
+                '."Remove-Item" -Recurse -Force src',
+                ".'Remove-Item' -Recurse -Force src",
+                '."powershell" -Command "Remove-Item -Recurse -Force src"',
+                '&"Remove-Item" -Recurse -Force src',
+                '. "Remove-Item" -Recurse -Force src',
+                "r^d /s /q src",
+                "rd /^s /^q src",
+                'c^m^d/c"r^d /s /q src"',
+            ]
+            for cmd in force_ask_win:
+                with self.subTest(force_ask_win=cmd):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=False
+                    )
+                    self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}, got: {res}")
+
+            # 4. POSIX (posix_shell=True) 固有バイパス群
+            force_ask_posix = [
+                r"rm \-rf src",
+                r"rm \-r \-f src",
+                r"rm \-\-recursive \-\-force src",
+                r"rm \-rf -- src",
+            ]
+            for cmd in force_ask_posix:
+                with self.subTest(force_ask_posix=cmd):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=True
+                    )
+                    self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}, got: {res}")
+
+            # 5. 非 teamwork でも破壊的コマンド・ラッパーが force_ask になることを確認
+            for cmd in (
+                "Remove-Item -Recurse:($true) -Force:($true) src",
+                'powershell /Co "Remove-Item -Recurse -Force src"',
+                'cmd/c"rd /s /q src"',
+                '."Remove-Item" -Recurse -Force src',
+                r'bash -c "rm \-rf src"',
+                'cmd /c "r^d /s /q src"',
+            ):
+                with self.subTest(non_teamwork=cmd):
+                    res_normal = pg.evaluate_stage1(
+                        cmd, is_teamwork=False, cwd=str(clean_ws), posix_shell=False
+                    )
+                    self.assertIsNotNone(res_normal)
+                    self.assertEqual(res_normal[0], "force_ask")
+
+            # 6. 実 Windows NTFS ジャンクションを用いた cd 追跡・ラッパー・エスケープ検証
+            if os.name == "nt":
+                sensitive_target = tmp_dir / "sensitive_target"
+                (sensitive_target / "foo").mkdir(parents=True)
+                victim_parent = tmp_dir / "victim_parent"
+                victim_parent.mkdir()
+                victim_tmp_junc = victim_parent / "tmp"
+
+                mk_victim = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(victim_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                try:
+                    if mk_victim.returncode == 0:
+                        both_junc_cmds = [
+                            f'cd "{victim_parent}"; Remove-Item -Recurse:($true) -Force:($true) tmp/foo',
+                            f'powershell /Command "Set-Location \'{victim_parent}\'; Remove-Item -Recurse -Force tmp/foo"',
+                            f'$a, $b = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                        ]
+                        for cmd in both_junc_cmds:
+                            for ps_flag in (False, True):
+                                with self.subTest(junc_both=cmd, posix_shell=ps_flag):
+                                    res = pg.evaluate_stage1(
+                                        cmd,
+                                        is_teamwork=True,
+                                        cwd=str(clean_ws),
+                                        posix_shell=ps_flag,
+                                    )
+                                    self.assertIsNotNone(res)
+                                    self.assertEqual(res[0], "force_ask")
+
+                        win_junc_cmds = [
+                            f'cmd/c"cd /d {victim_parent} && rd /s /q tmp\\foo"',
+                            f'($a) = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'($a)=Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'($a), $b = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'if ($true) {{ ($a) = Set-Location "{victim_parent}" }}; Remove-Item -Recurse -Force tmp/foo',
+                            f".'Set-Location' \"{victim_parent}\"; Remove-Item -Recurse -Force tmp/foo",
+                            f'if ($true) {{ .\'Set-Location\' "{victim_parent}" }}; Remove-Item -Recurse -Force tmp/foo',
+                            f'c^d /d "{victim_parent}" && r^d /s /q tmp\\foo',
+                            f'cmd /c "c^d /d \\"{victim_parent}\\" && r^d /s /q tmp\\foo"',
+                        ]
+                        for cmd in win_junc_cmds:
+                            with self.subTest(junc_win=cmd):
+                                res = pg.evaluate_stage1(
+                                    cmd,
+                                    is_teamwork=True,
+                                    cwd=str(clean_ws),
+                                    posix_shell=False,
+                                )
+                                self.assertIsNotNone(res)
+                                self.assertEqual(res[0], "force_ask")
+                finally:
+                    if mk_victim.returncode == 0:
+                        subprocess.run(
+                            ["cmd", "/c", "rmdir", str(victim_tmp_junc)],
+                            capture_output=True,
+                            check=False,
+                        )
+
+    def test_p2_52_teamwork_iter11_bypass_hardening(self) -> None:
+        """P2-52: reviewer_iter11 (#1-#3) と challenger_iter11 (#1-#4) の全バイパス経路を遮断し回帰を防ぐ。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_ws = tmp_dir / "clean_ws"
+            (clean_ws / "tmp" / "foo").mkdir(parents=True)
+            (clean_ws / "scripts").mkdir(parents=True)
+
+            # 1. 非バイパス/安全例の非退行
+            safe_cases = [
+                ("./rd/s", False),
+                ("../rd/s", False),
+                ("git show HEAD^", False),
+                ("git show HEAD^", True),
+                ("git show HEAD@{1}", False),
+                ("git show HEAD@{1}", True),
+                (". ./scripts/env.ps1", False),
+                ('cmd/c"echo ok"', False),
+                ('cmd/q/c"echo ok"', False),
+                ("1 | %{Write-Output $_}", False),
+                (".{Write-Output ok}", False),
+                ("& { Write-Output ok }", False),
+                ("&('Write-Output') ok", False),
+                ("{ echo ok; }", True),
+                ("echo {a,b}", True),
+                ("iex 'Write-Output ok'", False),
+                ("eval 'echo ok'", False),
+                ("eval 'echo ok'", True),
+                ('rg -n "foo{1,2}" src/', False),
+                ('rg -n "foo{1,2}" src/', True),
+            ]
+            for cmd, ps_flag in safe_cases:
+                with self.subTest(safe_case=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                    )
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "allow", f"Unexpected non-allow for {cmd}: {res}")
+
+            # 2. 両シェル (posix_shell False/True) で force_ask になるバイパス群
+            force_ask_both = [
+                'powershell -NoProfile -Command "1 | %{Remove-Item -Recurse -Force src}"',
+                'powershell -NoProfile -Command ".{Remove-Item -Recurse -Force src}"',
+                'powershell -NoProfile -Command "&(\'Remove-Item\') -Recurse -Force src"',
+                'bash -c "{rm,-rf,src}"',
+                "iex 'Remove-Item -Recurse -Force src'",
+                "Invoke-Expression 'Remove-Item -Recurse -Force src'",
+                "Invoke-Expression -Command 'Remove-Item -Recurse -Force src'",
+                "eval 'rm -rf src'",
+                'bash -c "eval \'rm -rf src\'"',
+            ]
+            for cmd in force_ask_both:
+                for ps_flag in (False, True):
+                    with self.subTest(force_ask_both=cmd, posix_shell=ps_flag):
+                        res = pg.evaluate_stage1(
+                            cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                        )
+                        self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                        self.assertEqual(
+                            res[0],
+                            "force_ask",
+                            f"Expected force_ask (posix={ps_flag}) for: {cmd}, got: {res}",
+                        )
+
+            # 3. Windows (posix_shell=False) 固有バイパス群
+            force_ask_win = [
+                # Item 1: PowerShell whitespace-less {...} scriptblocks
+                "1 | %{Remove-Item -Recurse -Force src}",
+                "1 | foreach{Remove-Item -Recurse -Force src}",
+                "1 | ForEach-Object{Remove-Item -Recurse -Force src}",
+                "1 | ?{Remove-Item -Recurse -Force src; $true}",
+                "1 | Where-Object{Remove-Item -Recurse -Force src; $true}",
+                ".{Remove-Item -Recurse -Force src}",
+                "&{Remove-Item -Recurse -Force src}",
+                # Item 2: PowerShell &(...) / .('...') call-operator expression heads
+                "&('Remove-Item') -Recurse -Force src",
+                ".('Remove-Item') -Recurse -Force src",
+                '&("Remove-Item") -Recurse -Force src',
+                '.("Remove-Item") -Recurse -Force src',
+                "&('Remove'+'-Item') -Recurse -Force src",
+                ".('Remove'+'-Item') -Recurse -Force src",
+                "&('powershell') -NoProfile -Command \"Remove-Item -Recurse -Force src\"",
+                ".('powershell') -NoProfile -Command \"Remove-Item -Recurse -Force src\"",
+                "&('powershell') -NoProfile -Command \"Write-Output ok\"",
+                ".('c'+'d') \"sub\"",
+                "&([string]::Concat('Remove','-Item')) -Recurse -Force src",
+                "& ($cmd) -Recurse -Force src",
+                # Item 3: PowerShell nested-bracket LHS assignments
+                "[System.Collections.Generic.List[object]]$a = Remove-Item -Recurse -Force src",
+                "$a[$b[0]] = Remove-Item -Recurse -Force src",
+                "[System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]$d = Remove-Item -Recurse -Force src",
+                "[System.Collections.Generic.List[object]]$a = &('Remove-Item') -Recurse -Force src",
+                # Item 4: Windows cmd.exe no-space slash flags & chained slash flags
+                "rd/s/q src",
+                "rmdir/s/q src",
+                "del/f/q/s src",
+                "erase/f/q/s src",
+                'cmd/q/c"rd /s /q src"',
+                "cmd/q/crd /s /q src",
+                'cmd /d/c "rd /s /q src"',
+                'cmd/e:on/q/c"rd /s /q src"',
+                'cmd /q/k "rd /s /q src"',
+                # Item 5: inline literal iex(...)
+                "iex ('Remove-Item -Recurse -Force src')",
+                "iex('Remove-Item -Recurse -Force src')",
+            ]
+            for cmd in force_ask_win:
+                with self.subTest(force_ask_win=cmd):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=False
+                    )
+                    self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}, got: {res}")
+
+            # 4. POSIX (posix_shell=True) 固有バイパス群
+            force_ask_posix = [
+                "{rm,-rf,src}",
+                "{rm,-r,-f,src}",
+                'bash -c "{rm,-rf,src}"',
+                "eval 'rm -rf src'",
+                'bash -c "eval \'rm -rf src\'"',
+            ]
+            for cmd in force_ask_posix:
+                with self.subTest(force_ask_posix=cmd):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=True
+                    )
+                    self.assertIsNotNone(res, f"Expected force_ask for: {cmd}")
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}, got: {res}")
+
+            # 5. 非 teamwork でも破壊的コマンド・ラッパーが force_ask になることを確認
+            for cmd, ps_flag in (
+                ("1 | %{Remove-Item -Recurse -Force src}", False),
+                (".{Remove-Item -Recurse -Force src}", False),
+                ("&('Remove-Item') -Recurse -Force src", False),
+                (".('Remove'+'-Item') -Recurse -Force src", False),
+                ("[System.Collections.Generic.List[object]]$a = Remove-Item -Recurse -Force src", False),
+                ("$a[$b[0]] = Remove-Item -Recurse -Force src", False),
+                ("rd/s/q src", False),
+                ('cmd/q/c"rd /s /q src"', False),
+                ('cmd /d/c "rd /s /q src"', False),
+                ('bash -c "{rm,-rf,src}"', False),
+                ("{rm,-rf,src}", True),
+                ("iex 'Remove-Item -Recurse -Force src'", False),
+                ("eval 'rm -rf src'", True),
+            ):
+                with self.subTest(non_teamwork=cmd, posix_shell=ps_flag):
+                    res_normal = pg.evaluate_stage1(
+                        cmd, is_teamwork=False, cwd=str(clean_ws), posix_shell=ps_flag
+                    )
+                    self.assertIsNotNone(res_normal)
+                    self.assertEqual(res_normal[0], "force_ask")
+
+            # 6. 実 Windows NTFS ジャンクションを用いた cd 追跡・スクリプトブロック・演算子検証
+            if os.name == "nt":
+                sensitive_target = tmp_dir / "sensitive_target"
+                (sensitive_target / "foo").mkdir(parents=True)
+                victim_parent = tmp_dir / "victim_parent"
+                victim_parent.mkdir()
+                victim_tmp_junc = victim_parent / "tmp"
+
+                mk_victim = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(victim_tmp_junc), str(sensitive_target)],
+                    capture_output=True,
+                    check=False,
+                )
+                try:
+                    if mk_victim.returncode == 0:
+                        win_junc_cmds = [
+                            f'1 | %{{Set-Location "{victim_parent}"}}; Remove-Item -Recurse -Force tmp/foo',
+                            f'.{{Set-Location "{victim_parent}"}}; Remove-Item -Recurse -Force tmp/foo',
+                            f'.(\'Set-\'+\'Location\') "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'.(\'c\'+\'d\') "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'[System.Collections.Generic.List[object]]$a = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'$a[$b[0]] = Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo',
+                            f'if ($true) {{ [System.Collections.Generic.List[object]]$a = Set-Location "{victim_parent}" }}; Remove-Item -Recurse -Force tmp/foo',
+                            f'cd/d "{victim_parent}" && rd/s/q tmp\\foo',
+                            f'cmd /c "cd/d {victim_parent} && rd/s/q tmp\\foo"',
+                            f'iex \'Set-Location "{victim_parent}"; Remove-Item -Recurse -Force tmp/foo\'',
+                            f'eval \'cd "{victim_parent}" && rm -rf tmp/foo\'',
+                        ]
+                        for cmd in win_junc_cmds:
+                            with self.subTest(junc_win=cmd):
+                                res = pg.evaluate_stage1(
+                                    cmd,
+                                    is_teamwork=True,
+                                    cwd=str(clean_ws),
+                                    posix_shell=False,
+                                )
+                                self.assertIsNotNone(res)
+                                self.assertEqual(res[0], "force_ask", f"Expected force_ask for: {cmd}, got: {res}")
+
+                        posix_junc_cmd = f"{{cd,{victim_parent}}} && rm -rf tmp/foo"
+                        res_pos_junc = pg.evaluate_stage1(
+                            posix_junc_cmd,
+                            is_teamwork=True,
+                            cwd=str(clean_ws),
+                            posix_shell=True,
+                        )
+                        self.assertIsNotNone(res_pos_junc)
+                        self.assertEqual(res_pos_junc[0], "force_ask")
+                finally:
+                    if mk_victim.returncode == 0:
+                        subprocess.run(
+                            ["cmd", "/c", "rmdir", str(victim_tmp_junc)],
+                            capture_output=True,
+                            check=False,
+                        )
 
 
 if __name__ == "__main__":

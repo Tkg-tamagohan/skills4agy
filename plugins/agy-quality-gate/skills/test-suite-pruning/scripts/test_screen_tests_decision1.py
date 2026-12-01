@@ -25,7 +25,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-_DECISIONS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+_DECISIONS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(_DECISIONS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_DIR))
 

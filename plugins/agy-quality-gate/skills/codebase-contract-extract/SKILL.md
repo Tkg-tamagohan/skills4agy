@@ -11,9 +11,9 @@ description: 既存コードベースの公開仕様、不変条件、副作用�
 ## 責任範囲の境界
 
 - **既存文書との乖離監査と大規模整理**：ドキュメントとの整合確認やリファクタ計画への展開は `repo-drift-audit` に委ねる。
-- **Devin CLI への外部委任**：無料枠モデル `swe-2-max` での呼び出し手順と並列制限は `devin-cli-delegate` とルール `external-agent-devin` に委ねる。
-- **サブエージェントの終了管理**：`invoke_subagent` 完了後の解放手順はルール `subagent-cleanup` に委ねる。
-- **Windows シェルと UTF-8**：PowerShell 5.1 の構文制限と `PYTHONUTF8` 設定は `windows-cli-pitfalls` に委ねる。
+- **Devin CLI への外部委任**：無料枠モデル `swe-2-max` での呼び出し手順と並列制限は、対象スキル・ルールが利用可能な場合は `devin-cli-delegate` とルール `external-agent-devin` に委ねる。
+- **サブエージェントの終了管理**：`invoke_subagent` 完了後の解放手順は、対象ルールが利用可能な場合は `subagent-cleanup` に委ねる。
+- **Windows シェルと UTF-8**：PowerShell 5.1 の構文制限と `PYTHONUTF8` 設定は、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 
 ## 出力先と量産禁止の制約
 
@@ -32,7 +32,7 @@ description: 既存コードベースの公開仕様、不変条件、副作用�
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/codebase-contract-extract/scripts/discover_contract_scope.py" --root . --format json
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py" --root . --format json
 ```
 
 ディレクトリ内のファイルはスキーマやビルド定義、エントリーポイント（`main.*`、`index.*`、`lib.*`、`mod.*`、`__init__.py`）、一般ソースコード昇順の順に並び替え、`--chunk-lines`（既定 `1500` 行）以内のチャンクへ梱包する。
@@ -45,8 +45,8 @@ Step 1 の JSON 出力に含まれる `requires_approval` と `recommended_mode`
 1. `requires_approval` が `true`（`dir_count > 15`）の場合は、解析を進める前にユーザーへ対象ディレクトリ数とチャンク数を提示して確認を求める。
 2. `recommended_mode` が `"direct"`（`dir_count <= 5`）の場合は、親セッションがチャンク順に対象ファイルを直接読み込み、`references/extract-prompt.md` のスキーマに沿って 3 項目を抽出する。
 3. `recommended_mode` が `"delegated"`（`dir_count >= 6`）の場合は、チャンク単位の解析を外部または読み取り専用サブエージェントへ委任する。
-   - **Devin CLI を使う場合**：`devin-cli-delegate` に従い、`ACP_BACKEND` を除去したうえで `--model swe-2-max` かつ `--permission-mode auto` の読み取り専用で同時実行数を 2 以下に制限して実行する。
-   - **サブエージェントを使う場合**：`invoke_subagent`（`TypeName: "research"`）で読み取り専用解析を依頼し、結果受領後は `subagent-cleanup` に従い `manage_subagents` で確実に終了させる。
+   - **Devin CLI を使う場合**：対象スキルが利用可能な場合は `devin-cli-delegate` に従い、`ACP_BACKEND` を除去したうえで `--model swe-2-max` かつ `--permission-mode auto` の読み取り専用で同時実行数を 2 以下に制限して実行する。
+   - **サブエージェントを使う場合**：`invoke_subagent`（`TypeName: "research"`）で読み取り専用解析を依頼し、結果受領後は対象ルールが利用可能な場合は `subagent-cleanup` に従い `manage_subagents` で確実に終了させる。
 
 委任プロンプトには `references/extract-prompt.md` の抽出スキーマと推測禁止規則を必ず含め、プロンプトファイル経由で渡して標準出力から JSON を回収する。
 

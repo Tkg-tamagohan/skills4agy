@@ -18,8 +18,9 @@ import sys
 from typing import Any, Callable
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+DECISION1_DIR = SCRIPTS_DIR / "decision1"
+if str(DECISION1_DIR) not in sys.path:
+    sys.path.insert(0, str(DECISION1_DIR))
 
 import decision_hygiene as dh  # noqa: E402
 import run_decisions as rd  # noqa: E402
@@ -65,51 +66,86 @@ SAFE_CD_COMMANDS = frozenset({"set-location", "cd", "sl", "chdir", "push-locatio
 SENSITIVE_CD_DIR_NAMES = frozenset(
     {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"}
 )
-WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?:[\\/]|$)")
+WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+LEXICAL_HOME_TEMP_CD_RE = re.compile(
+    r"^\$(?:HOME|env:(?:TEMP|TMP))(?:[\\/]|$)", re.IGNORECASE
+)
 SAFE_PYTHON_SHORT_FLAGS = frozenset({"B", "u", "s", "E", "I"})
 MAX_WHITELIST_SEGMENTS = 20
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+MONOREPO_ROOT = Path(__file__).resolve().parents[3]
 TRUSTED_PLUGIN_SCRIPTS = frozenset(
     {
-        "skills/plugin-authoring/scripts/audit_skills_weekly.py",
-        "skills/plugin-authoring/scripts/check_plugin.py",
-        "skills/plugin-authoring/scripts/check_hygiene.py",
-        "skills/plugin-authoring/scripts/run_all_tests.py",
-        "skills/invariant-gate/scripts/check_invariants_decision1.py",
-        "skills/pr-review-triage/scripts/check_devin_review.py",
-        "skills/pr-review-triage/scripts/pr_guardrails.py",
-        "skills/pr-review-triage/scripts/triage_decision1.py",
-        "skills/pr-review-triage/scripts/pr_ops.py",
-        "skills/japanese-tech-writing/scripts/slop_lint.py",
-        "skills/japanese-tech-writing/scripts/slop_diff.py",
-        "skills/repo-drift-audit/scripts/screen_drift_decision1.py",
-        "skills/repo-drift-audit/scripts/preflight_drift.py",
-        "skills/test-suite-pruning/scripts/screen_tests_decision1.py",
-        "skills/codebase-contract-extract/scripts/discover_contract_scope.py",
-        "skills/session-handoff/scripts/triage_transcript_decision1.py",
-        "skills/session-log-search/scripts/search_session_logs.py",
-        "skills/session-context-audit/scripts/audit_context_metrics.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py",
+        "plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py",
+        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py",
+        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py",
+        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py",
+        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py",
+        "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_lint.py",
+        "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_diff.py",
+        "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py",
+        "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py",
+        "plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py",
+        "plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py",
+        "plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py",
+        "plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py",
+        "plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py",
     }
 )
 TRUSTED_SCRIPT_DIR_OPTS: dict[str, frozenset[str]] = {
-    "skills/plugin-authoring/scripts/audit_skills_weekly.py": frozenset(
+    "plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py": frozenset(
         {"--repo", "--prod-root", "--app-data-dir"}
     ),
-    "skills/repo-drift-audit/scripts/screen_drift_decision1.py": frozenset({"--repo"}),
-    "skills/repo-drift-audit/scripts/preflight_drift.py": frozenset({"--repo"}),
-    "skills/codebase-contract-extract/scripts/discover_contract_scope.py": frozenset({"--root"}),
-    "skills/session-handoff/scripts/triage_transcript_decision1.py": frozenset({"--app-data-dir"}),
-    "skills/session-log-search/scripts/search_session_logs.py": frozenset(
+    "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py": frozenset(
+        {"--root"}
+    ),
+    "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py": frozenset(
+        {"--root"}
+    ),
+    "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py": frozenset(
+        {"--root"}
+    ),
+    "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py": frozenset(
+        {"--root"}
+    ),
+    "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py": frozenset(
+        {"--repo"}
+    ),
+    "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py": frozenset(
+        {"--repo"}
+    ),
+    "plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py": frozenset(
+        {"--root"}
+    ),
+    "plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py": frozenset(
+        {"--app-data-dir"}
+    ),
+    "plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py": frozenset(
         {"--app-data-dir", "--repo"}
     ),
-    "skills/session-context-audit/scripts/audit_context_metrics.py": frozenset({"--app-data-dir"}),
+    "plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py": frozenset(
+        {"--app-data-dir"}
+    ),
 }
+PLUGIN_AUTHORING_ROOT_SCRIPTS = frozenset(
+    {
+        "plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+        "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py",
+    }
+)
 NON_PROTECTED_EXACT_PREFIX_OPTS: dict[str, frozenset[str]] = {
-    "skills/pr-review-triage/scripts/pr_ops.py": frozenset({"--pr"}),
+    "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py": frozenset({"--pr"}),
 }
 TRUSTED_PLUGIN_TEST_SCRIPT_RE = re.compile(
-    r"^skills/[a-z0-9-]+/scripts/test_[a-z0-9_]+\.py$"
+    r"^plugins/[a-z0-9-]+/(?:skills/[a-z0-9-]+/)?scripts/test_[a-z0-9_]+\.py$"
 )
 MAX_SAFE_INSPECT_FILE_BYTES = 2 * 1024 * 1024
 MAX_DRIFT_GLOB_SCAN_ENTRIES = 5000
@@ -521,7 +557,7 @@ def _split_top_level_segments_raw(
     text: str, *, posix_shell: bool = False, allow_cmd_subst: bool = True
 ) -> list[str]:
     """連結記号・パイプ・改行および $() / バッククォート内をセグメント分割する（従来分割）。"""
-    raw_parts = re.split(r"&&|\|\||[;|&`]|[\r\n]+", text)
+    raw_parts = re.split(r"&&|\|\||[;|&]|[\r\n]+", text)
     segments: list[str] = []
     for part in raw_parts:
         stripped = part.strip()
@@ -530,6 +566,18 @@ def _split_top_level_segments_raw(
         segments.append(stripped)
         if allow_cmd_subst:
             for m in re.finditer(r"\$\(([^)]+)\)", stripped):
+                if posix_shell:
+                    backslashes = 0
+                    k = m.start() - 1
+                    while k >= 0 and stripped[k] == "\\":
+                        backslashes += 1
+                        k -= 1
+                    if backslashes % 2 == 1:
+                        continue
+                sub_stripped = m.group(1).strip()
+                if sub_stripped:
+                    segments.append(sub_stripped)
+            for m in re.finditer(r"`([^`\r\n]+)`", stripped):
                 if posix_shell:
                     backslashes = 0
                     k = m.start() - 1
@@ -717,7 +765,7 @@ def _is_group_brace_open(text: str, idx: int, *, posix_shell: bool) -> bool:
             break
         next_ok = k >= len(text) or text[k].isspace() or text[k] in "\r\n"
         return next_ok and _is_posix_command_start_pos(text, idx)
-    return idx == 0 or prev_ch.isspace() or prev_ch in ";|&(){"
+    return True
 
 
 def _is_group_paren_open(text: str, idx: int, *, posix_shell: bool) -> bool:
@@ -730,14 +778,29 @@ def _is_group_paren_open(text: str, idx: int, *, posix_shell: bool) -> bool:
     return True
 
 
-def _split_unquoted_top_level(command: str, *, posix_shell: bool = False) -> list[str] | None:
-    """クォート・グループ括弧外の連結記号・パイプ・改行で分割する。未閉鎖時は None を返す。"""
-    parts: list[str] = []
+def _split_unquoted_top_level_with_ops(
+    command: str, *, posix_shell: bool = False
+) -> list[tuple[str, str, str]] | None:
+    """クォート・グループ括弧外の連結記号・パイプ・改行で分割し (prev_op, seg, next_op) 列を返す。未閉鎖時は None。"""
+    items: list[list[str]] = []
     buf: list[str] = []
     quote: str | None = None
     group_stack: list[str] = []
+    last_op = ""
     i = 0
     n = len(command)
+
+    def _emit(op: str) -> None:
+        nonlocal buf, last_op
+        seg = "".join(buf).strip()
+        buf = []
+        if seg:
+            items.append([last_op, seg, op])
+            last_op = op
+        elif op in {"|", "||", "&"}:
+            last_op = op
+            if items:
+                items[-1][2] = op
 
     while i < n:
         ch = command[i]
@@ -765,8 +828,7 @@ def _split_unquoted_top_level(command: str, *, posix_shell: bool = False) -> lis
             continue
 
         if ch == "(":
-            if group_stack or not (i > 0 and command[i - 1] in ("$", "@")):
-                group_stack.append(")")
+            group_stack.append(")")
             buf.append(ch)
             i += 1
             continue
@@ -785,19 +847,23 @@ def _split_unquoted_top_level(command: str, *, posix_shell: bool = False) -> lis
             continue
 
         if not group_stack and command[i : i + 2] in ("&&", "||"):
-            seg = "".join(buf).strip()
-            if seg:
-                parts.append(seg)
-            buf = []
+            _emit(command[i : i + 2])
             i += 2
             continue
 
         if not group_stack and ch in ";|&\r\n":
-            seg = "".join(buf).strip()
-            if seg:
-                parts.append(seg)
-            buf = []
-            i += 1
+            if ch == "&" and not posix_shell:
+                cur_buf = "".join(buf).strip()
+                if not cur_buf or cur_buf.endswith("="):
+                    buf.append(ch)
+                    i += 1
+                    continue
+            op = "\n" if ch in ("\r", "\n") else ch
+            _emit(op)
+            if ch == "\r" and i + 1 < n and command[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
             continue
 
         buf.append(ch)
@@ -807,8 +873,18 @@ def _split_unquoted_top_level(command: str, *, posix_shell: bool = False) -> lis
         return None
     tail = "".join(buf).strip()
     if tail:
-        parts.append(tail)
-    return parts
+        items.append([last_op, tail, ""])
+    elif items:
+        items[-1][2] = ""
+    return [(p, s, nxt) for p, s, nxt in items]
+
+
+def _split_unquoted_top_level(command: str, *, posix_shell: bool = False) -> list[str] | None:
+    """クォート・グループ括弧外の連結記号・パイプ・改行で分割する。未閉鎖時は None を返す。"""
+    parts_with_ops = _split_unquoted_top_level_with_ops(command, posix_shell=posix_shell)
+    if parts_with_ops is None:
+        return None
+    return [seg for _, seg, _ in parts_with_ops]
 
 
 def _extract_rg_pre_info(args: list[str]) -> tuple[bool, list[str]]:
@@ -860,6 +936,344 @@ def _extract_rg_pre_info(args: list[str]) -> tuple[bool, list[str]]:
 
 
 LEADING_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_PS_VAR_BASE_RE = re.compile(r"(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_:]*)")
+_PS_MEMBER_SUFFIX_RE = re.compile(r"\.[A-Za-z_][A-Za-z0-9_]*")
+_WINDOWS_DRIVE_OR_UNC_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def _scan_ps_balanced_brackets(text: str, start: int) -> int | None:
+    """start 位置の '[' から対応する閉じ ']' の直後インデックスを返す。未閉鎖時は None。"""
+    n = len(text)
+    if start >= n or text[start] != "[":
+        return None
+    depth = 0
+    quote: str | None = None
+    i = start
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "`" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _scan_ps_lhs_item(text: str, pos: int) -> int | None:
+    """PowerShell 代入左辺の 1 項目（入れ子 [...] 型キャスト・変数・[...] インデクサ）を走査する。"""
+    n = len(text)
+    while pos < n and text[pos] == "[":
+        end = _scan_ps_balanced_brackets(text, pos)
+        if end is None or not text[pos + 1 : end - 1].strip():
+            return None
+        pos = end
+        while pos < n and text[pos].isspace():
+            pos += 1
+    var_m = _PS_VAR_BASE_RE.match(text, pos)
+    if not var_m:
+        return None
+    pos = var_m.end()
+    while pos < n:
+        if text[pos] == ".":
+            mem_m = _PS_MEMBER_SUFFIX_RE.match(text, pos)
+            if mem_m:
+                pos = mem_m.end()
+                continue
+            break
+        if text[pos] == "[":
+            end = _scan_ps_balanced_brackets(text, pos)
+            if end is None:
+                return None
+            pos = end
+            continue
+        break
+    return pos
+
+
+def _match_ps_leading_assignment_prefix(text: str) -> int | None:
+    """先頭の PowerShell 代入接頭辞（カンマ区切り・ネスト [...] 含む）に一致すれば RHS 開始位置を返す。"""
+    n = len(text)
+    pos = _scan_ps_lhs_item(text, 0)
+    if pos is None:
+        return None
+    while True:
+        k = pos
+        while k < n and text[k].isspace():
+            k += 1
+        if k < n and text[k] == ",":
+            k += 1
+            while k < n and text[k].isspace():
+                k += 1
+            next_pos = _scan_ps_lhs_item(text, k)
+            if next_pos is None:
+                return None
+            pos = next_pos
+            continue
+        pos = k
+        break
+    if pos + 1 < n and text[pos : pos + 2] == "+=":
+        pos += 2
+    elif pos < n and text[pos] == "=" and (pos + 1 >= n or text[pos + 1] != "="):
+        pos += 1
+    else:
+        return None
+    while pos < n and text[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _strip_ps_leading_assignments(segment: str) -> tuple[str, bool]:
+    """PowerShell の変数代入接頭辞（$var = ... / $a, $b = ... / [type]$var = ...）を、右辺が非引用コマンドのとき除去する。"""
+    cur = segment.lstrip()
+    stripped_any = False
+    while cur:
+        end_idx = _match_ps_leading_assignment_prefix(cur)
+        if end_idx is None:
+            break
+        rhs = cur[end_idx:].lstrip()
+        if not rhs or rhs[0] in ("'", '"') or rhs.startswith(("@'", '@"')):
+            break
+        cur = rhs
+        stripped_any = True
+    return (cur if stripped_any else segment.strip()), stripped_any
+
+
+def _eval_ps_string_concat(expr: str) -> tuple[str, bool] | None:
+    """PowerShell の静的文字列リテラルまたは '+' 連結のみからなる式を評価し (text, had_concat) を返す。"""
+    s = expr.strip()
+    if not s:
+        return None
+    parts: list[str] = []
+    i = 0
+    n = len(s)
+    while True:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            return None
+        if s[i] == "'":
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                if s[i] == "'":
+                    if i + 1 < n and s[i + 1] == "'":
+                        buf.append("'")
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                buf.append(s[i])
+                i += 1
+            if not closed:
+                return None
+            parts.append("".join(buf))
+        elif s[i] == '"':
+            i += 1
+            buf = []
+            closed = False
+            while i < n:
+                if s[i] in ("$", "`"):
+                    return None
+                if s[i] == '"':
+                    i += 1
+                    closed = True
+                    break
+                buf.append(s[i])
+                i += 1
+            if not closed:
+                return None
+            parts.append("".join(buf))
+        else:
+            return None
+        while i < n and s[i].isspace():
+            i += 1
+        if i == n:
+            break
+        if s[i] == "+":
+            i += 1
+            continue
+        return None
+    return "".join(parts), len(parts) > 1
+
+
+def _quote_ps_literal_for_unwrap(lit: str) -> str | None:
+    """文字列リテラルを単一トークン用クォート文字列へ整形する。"""
+    if "'" not in lit:
+        return f"'{lit}'"
+    if '"' not in lit and "$" not in lit and "`" not in lit:
+        return f'"{lit}"'
+    return None
+
+
+def _strip_ps_call_operator_text(
+    segment: str, *, posix_shell: bool = False
+) -> tuple[str, bool]:
+    """PowerShell で空白なしにクォート付きコマンドへ前置された . / & 呼び出し演算子を除去する。"""
+    if posix_shell:
+        return segment, False
+    cur = segment.lstrip()
+    if cur.startswith((".'", '."', "&'", '&"')):
+        return cur[1:], True
+    return segment, False
+
+
+def _unescape_shell_token(
+    token: str, *, posix_shell: bool = False, strip_backtick: bool = True
+) -> tuple[str, bool]:
+    """コマンド名やフラグ中のバッククォート（PowerShell）・キャレット（cmd.exe）・バックスラッシュ（POSIX）エスケープを解除する。"""
+    cur = token
+    had_escape = False
+    if strip_backtick and "`" in cur:
+        out: list[str] = []
+        i = 0
+        n = len(cur)
+        while i < n:
+            if cur[i] == "`" and i + 1 < n:
+                out.append(cur[i + 1])
+                i += 2
+                had_escape = True
+                continue
+            out.append(cur[i])
+            i += 1
+        cur = "".join(out)
+    if not posix_shell and "^" in cur:
+        out = []
+        i = 0
+        n = len(cur)
+        while i < n:
+            if cur[i] == "^" and i + 1 < n:
+                out.append(cur[i + 1])
+                i += 2
+                had_escape = True
+                continue
+            out.append(cur[i])
+            i += 1
+        cur = "".join(out)
+    if posix_shell and "\\" in cur and not _WINDOWS_DRIVE_OR_UNC_RE.match(cur):
+        out = []
+        i = 0
+        n = len(cur)
+        while i < n:
+            if cur[i] == "\\" and i + 1 < n:
+                out.append(cur[i + 1])
+                i += 2
+                had_escape = True
+                continue
+            out.append(cur[i])
+            i += 1
+        cur = "".join(out)
+    return cur, had_escape
+
+
+def _has_escaped_command_head(token: str, *, posix_shell: bool = False) -> bool:
+    """コマンド頭トークンに非許容のシェルエスケープが含まれるか判定する。"""
+    cleaned = token.strip().strip("\"'")
+    _, had_escape = _unescape_shell_token(
+        cleaned, posix_shell=posix_shell, strip_backtick=True
+    )
+    return had_escape
+
+
+def _scan_cmd_chained_slash_switches(suffix: str) -> tuple[bool, str, str]:
+    """cmd.exe の連結スラッシュオプション（/q, /d, /a, /u, /s, /e:on, /v:off, /t:.. 等）の後ろの /c / /k を検出する。"""
+    n = len(suffix)
+    pos = 0
+    while pos < n and suffix[pos] == "/":
+        j = pos + 1
+        if j >= n:
+            return False, "", ""
+        if suffix[j] in ("^", "`") and j + 1 < n:
+            ch = suffix[j + 1].lower()
+            after_ch = j + 2
+        else:
+            ch = suffix[j].lower()
+            after_ch = j + 1
+        if ch in ("c", "k"):
+            return True, ch, suffix[after_ch:]
+        if ch in ("q", "d", "a", "u", "s"):
+            if after_ch == n or suffix[after_ch] == "/":
+                pos = after_ch
+                continue
+            return False, "", ""
+        if ch in ("e", "f", "v"):
+            rest_low = suffix[after_ch:].lower()
+            if rest_low.startswith(":on") and (
+                after_ch + 3 == n or suffix[after_ch + 3] == "/"
+            ):
+                pos = after_ch + 3
+                continue
+            if rest_low.startswith(":off") and (
+                after_ch + 4 == n or suffix[after_ch + 4] == "/"
+            ):
+                pos = after_ch + 4
+                continue
+            return False, "", ""
+        if ch == "t":
+            m = re.match(r"^:[0-9a-fA-F]{1,2}(?=$|/)", suffix[after_ch:])
+            if m:
+                pos = after_ch + m.end()
+                continue
+            return False, "", ""
+        return False, "", ""
+    return False, "", ""
+
+
+def _match_shell_wrapper_flag(
+    head: str, tok: str, *, posix_shell: bool = False
+) -> tuple[bool, bool, str]:
+    """シェルラッパーのインライン実行フラグか判定し (is_cmd_flag, is_encoded, inline_payload) を返す。"""
+    norm_tok, _ = _unescape_shell_token(
+        tok, posix_shell=posix_shell, strip_backtick=True
+    )
+    low = norm_tok.lower()
+    if head in {"sh", "bash", "zsh", "dash"}:
+        is_cmd = low == "-c" or (
+            low.startswith("-") and not low.startswith("--") and "c" in low[1:]
+        )
+        return is_cmd, False, ""
+    if head == "cmd":
+        if low in {"/c", "/k"}:
+            return True, False, ""
+        if low.startswith(("/c", "/k")) and len(norm_tok) > 2:
+            return True, False, norm_tok[2:]
+        if norm_tok.startswith("/"):
+            found, _, payload = _scan_cmd_chained_slash_switches(norm_tok)
+            if found:
+                return True, False, payload
+        return False, False, ""
+    if head in {"powershell", "pwsh"}:
+        if low.startswith("/"):
+            low = "-" + low[1:]
+            norm_tok = "-" + norm_tok[1:]
+        flag, has_colon, _ = low.partition(":")
+        payload = norm_tok.split(":", 1)[1] if has_colon else ""
+        if flag == "-ec" or ("-encodedcommand".startswith(flag) and len(flag) >= 2):
+            return True, True, payload
+        if "-command".startswith(flag) and len(flag) >= 2:
+            return True, False, payload
+    return False, False, ""
 
 
 def _strip_leading_assignments_text(
@@ -975,9 +1389,64 @@ def _is_safe_rg_segment(segment: str, *, posix_shell: bool = False) -> bool:
     return not has_pre
 
 
+WIN_CMD_SLASH_COMMANDS = frozenset(
+    {"cd", "chdir", "pushd", "rd", "rmdir", "del", "erase"}
+)
+
+
+def _split_win_cmd_slash_token(
+    tok: str, *, posix_shell: bool = False
+) -> list[str] | None:
+    """Windows の cd/d / rd/s/q / rmdir/s/q / del/f/q/s（空白なし）を ["cd", "/d"] 等へ正規化する。"""
+    if posix_shell or "/" not in tok:
+        return None
+    slash_idx = tok.find("/")
+    prefix = tok[:slash_idx]
+    if not prefix or prefix.startswith(".") or "\\" in prefix:
+        return None
+    unesc_prefix, _ = _unescape_shell_token(
+        prefix, posix_shell=False, strip_backtick=True
+    )
+    if unesc_prefix.lower() not in WIN_CMD_SLASH_COMMANDS:
+        return None
+    parts = [p for p in tok[slash_idx + 1 :].split("/") if p]
+    if not parts:
+        return None
+    return [prefix] + [f"/{p}" for p in parts]
+
+
+def _split_cmd_slash_token(
+    tok: str, *, posix_shell: bool = False
+) -> list[str] | None:
+    """Windows の cmd/c"..." / cmd/q/c"..." / cmd.exe/c"..."（空白なし・連結オプション含む）を ["cmd", "/c..."] へ正規化する。"""
+    if posix_shell or "/" not in tok:
+        return None
+    for i, ch in enumerate(tok):
+        if ch != "/":
+            continue
+        prefix = tok[:i]
+        if prefix.startswith(".") or (
+            "/" in prefix and not WINDOWS_DRIVE_PREFIX_RE.match(prefix)
+        ):
+            continue
+        head_part = prefix.replace("\\", "/").rsplit("/", 1)[-1]
+        unesc_head, _ = _unescape_shell_token(
+            head_part, posix_shell=False, strip_backtick=True
+        )
+        if unesc_head.lower() not in {"cmd", "cmd.exe"}:
+            continue
+        suffix = tok[i:]
+        found, switch_ch, payload = _scan_cmd_chained_slash_switches(suffix)
+        if found:
+            return ["cmd", "/" + switch_ch + payload]
+    return None
+
+
 def _is_shell_wrapper_segment(segment: str, *, posix_shell: bool = False) -> bool:
     """インライン実行フラグ（-c / -Command 等）付きのシェル起動セグメントか判定する。"""
     cleaned = _strip_leading_assignments_text(segment, posix_shell=posix_shell)
+    cleaned, _ = _strip_ps_leading_assignments(cleaned)
+    cleaned, _ = _strip_ps_call_operator_text(cleaned, posix_shell=posix_shell)
     if not cleaned:
         return False
     try:
@@ -988,10 +1457,21 @@ def _is_shell_wrapper_segment(segment: str, *, posix_shell: bool = False) -> boo
         return False
     idx = 0
     while idx < len(tokens):
-        base = _command_basename(tokens[idx])
-        if base in COMMAND_WRAPPERS:
+        if posix_shell and tokens[idx] == "!":
             idx += 1
-            while idx < len(tokens) and tokens[idx].startswith("-"):
+            continue
+        if not posix_shell and tokens[idx] in {"&", "."} and idx + 1 < len(tokens):
+            idx += 1
+            continue
+        base = _command_basename(tokens[idx], posix_shell=posix_shell)
+        if base in COMMAND_WRAPPERS or (posix_shell and base == "builtin"):
+            idx += 1
+            while (
+                idx < len(tokens)
+                and _unescape_shell_token(
+                    tokens[idx], posix_shell=posix_shell, strip_backtick=True
+                )[0].startswith("-")
+            ):
                 idx += 1
             continue
         if "=" in tokens[idx] and not tokens[idx].startswith("-") and idx + 1 < len(tokens):
@@ -1000,16 +1480,17 @@ def _is_shell_wrapper_segment(segment: str, *, posix_shell: bool = False) -> boo
         break
     if idx >= len(tokens):
         return False
-    head = _command_basename(tokens[idx])
+    split_cmd = _split_cmd_slash_token(tokens[idx], posix_shell=posix_shell)
+    if split_cmd is not None:
+        tokens = tokens[:idx] + split_cmd + tokens[idx + 1 :]
+    head = _command_basename(tokens[idx], posix_shell=posix_shell)
     if head not in SHELL_WRAPPERS:
         return False
-    is_unix_shell = head in {"sh", "bash", "zsh", "dash"}
     for i, tok in enumerate(tokens[idx + 1 :], start=idx + 1):
-        low = tok.lower()
-        is_cmd_flag = low in {"-c", "/c", "/k", "-command", "-encodedcommand"} or (
-            is_unix_shell and low.startswith("-") and not low.startswith("--") and "c" in low[1:]
+        is_cmd_flag, _, inline_payload = _match_shell_wrapper_flag(
+            head, tok, posix_shell=posix_shell
         )
-        if is_cmd_flag and i + 1 < len(tokens):
+        if is_cmd_flag and (bool(inline_payload) or i + 1 < len(tokens)):
             return True
     return False
 
@@ -1169,6 +1650,17 @@ def _extract_command_substitutions(text: str, *, posix_shell: bool = False) -> l
                 if body.strip():
                     bodies.append(body)
                     bodies.extend(_extract_command_substitutions(body, posix_shell=posix_shell))
+                i = end + 1
+                continue
+            i += 2
+            continue
+        if not posix_shell and text[i : i + 2] == "@(":
+            end = _find_matching_paren_subst(text, i + 2, posix_shell=False)
+            if end is not None:
+                body = text[i + 2 : end]
+                if body.strip():
+                    bodies.append(body)
+                    bodies.extend(_extract_command_substitutions(body, posix_shell=False))
                 i = end + 1
                 continue
             i += 2
@@ -1338,18 +1830,19 @@ def _split_flat_control_chunk(chunk: str, *, posix_shell: bool = False) -> list[
     return [stripped] if stripped else []
 
 
-def _scan_group_and_flat_chunks(
+def _scan_group_and_flat_chunks_with_openers(
     segment: str, *, posix_shell: bool = False
-) -> tuple[list[str], list[str]]:
-    """(...) / {...} グループ本体列と、グループ外の平坦なテキスト断片列を抽出する。"""
+) -> tuple[list[str], list[str], list[str]]:
+    """(...) / {...} グループ本体列・開始括弧種別列・グループ外の平坦断片列を抽出する。"""
     s = segment.strip()
     if not s:
-        return [], []
+        return [], [], []
 
     group_bodies: list[str] = []
+    group_openers: list[str] = []
     flat_chunks: list[str] = []
     quote: str | None = None
-    stack: list[tuple[str, int]] = []
+    stack: list[tuple[str, str, int]] = []
     in_double_bracket = False
     flat_start = 0
     i = 0
@@ -1406,31 +1899,125 @@ def _scan_group_and_flat_chunks(
                 )
                 if is_group_open:
                     flat_chunks.append(s[flat_start:i])
-                    stack.append((closing, i + 1))
+                    stack.append((ch, closing, i + 1))
             else:
-                stack.append((closing, i + 1))
+                stack.append((ch, closing, i + 1))
             i += 1
             continue
-        if stack and ch == stack[-1][0]:
-            _, opened_at = stack.pop()
+        if stack and ch == stack[-1][1]:
+            opener_ch, _, opened_at = stack.pop()
             if not stack:
                 inner = s[opened_at:i].strip()
                 if inner:
                     group_bodies.append(inner)
+                    group_openers.append(opener_ch)
                 flat_start = i + 1
             i += 1
             continue
         i += 1
 
     if stack:
-        _, outermost_open = stack[0]
+        opener_ch, _, outermost_open = stack[0]
         unclosed_inner = s[outermost_open:].strip()
         if unclosed_inner:
             group_bodies.append(unclosed_inner)
+            group_openers.append(opener_ch)
     else:
         flat_chunks.append(s[flat_start:])
 
+    return group_bodies, group_openers, flat_chunks
+
+
+def _scan_group_and_flat_chunks(
+    segment: str, *, posix_shell: bool = False
+) -> tuple[list[str], list[str]]:
+    """(...) / {...} グループ本体列と、グループ外の平坦なテキスト断片列を抽出する。"""
+    group_bodies, _, flat_chunks = _scan_group_and_flat_chunks_with_openers(
+        segment, posix_shell=posix_shell
+    )
     return group_bodies, flat_chunks
+
+
+def _normalize_ps_call_group_flat(
+    group_bodies: list[str],
+    group_openers: list[str],
+    flat_chunks: list[str],
+    *,
+    posix_shell: bool = False,
+) -> tuple[str, bool]:
+    """PowerShell の .('...') / &('...') / iex('...') 呼び出し頭を復元し (flat_part, is_obfuscated_call_head) を返す。"""
+    flat_part = "$__GROUP__".join(flat_chunks).strip()
+    if posix_shell or not flat_part or len(flat_chunks) < 2:
+        return flat_part, False
+
+    cmd_head, had_assign = _strip_ps_leading_assignments(flat_part)
+    prefix_offset = len(flat_part) - len(cmd_head) if had_assign else 0
+    m_call = re.match(r"^([.&])\s*\$__GROUP__(?=$|\s)", cmd_head)
+    m_iex = (
+        None
+        if m_call
+        else re.match(r"^(iex|invoke-expression)\s*\$__GROUP__(?=$|\s)", cmd_head, re.IGNORECASE)
+    )
+    if not m_call and not m_iex:
+        return flat_part, False
+
+    k = flat_part[:prefix_offset].count("$__GROUP__")
+    if (
+        len(flat_chunks) != len(group_bodies) + 1
+        or len(group_openers) != len(group_bodies)
+        or k >= len(group_bodies)
+    ):
+        return flat_part, bool(m_call)
+
+    if group_openers[k] != "(":
+        return flat_part, False
+
+    res = _eval_ps_string_concat(group_bodies[k])
+    if m_call:
+        if res is None:
+            merged_flat = flat_part[:prefix_offset] + re.sub(
+                r"^([.&])\s+(\$__GROUP__\b)", r"\1\2", cmd_head
+            )
+            return merged_flat, True
+        lit, was_concat = res
+        quoted_lit = _quote_ps_literal_for_unwrap(lit)
+        if quoted_lit is None:
+            merged_flat = flat_part[:prefix_offset] + re.sub(
+                r"^([.&])\s+(\$__GROUP__\b)", r"\1\2", cmd_head
+            )
+            return merged_flat, True
+        placeholders = ["$__GROUP__"] * (len(flat_chunks) - 1)
+        placeholders[k] = quoted_lit
+        rebuilt_parts = [flat_chunks[0]]
+        for idx_p, ph in enumerate(placeholders):
+            rebuilt_parts.append(ph)
+            rebuilt_parts.append(flat_chunks[idx_p + 1])
+        rebuilt = "".join(rebuilt_parts).strip()
+        base = _command_basename(lit, posix_shell=False)
+        is_obf = was_concat or (
+            base
+            in (
+                SHELL_WRAPPERS
+                | SAFE_CD_COMMANDS
+                | CURRENT_SHELL_CWD_TAINT_COMMANDS
+                | CODE_EXEC_SINKS
+            )
+        )
+        return rebuilt, is_obf
+
+    if res is not None:
+        lit, _ = res
+        quoted_lit = _quote_ps_literal_for_unwrap(lit)
+        if quoted_lit is not None:
+            placeholders = ["$__GROUP__"] * (len(flat_chunks) - 1)
+            need_space = bool(flat_chunks[k] and flat_chunks[k][-1].isalnum())
+            placeholders[k] = (" " + quoted_lit) if need_space else quoted_lit
+            rebuilt_parts = [flat_chunks[0]]
+            for idx_p, ph in enumerate(placeholders):
+                rebuilt_parts.append(ph)
+                rebuilt_parts.append(flat_chunks[idx_p + 1])
+            return "".join(rebuilt_parts).strip(), False
+    return flat_part, False
 
 
 def _extract_embedded_group_bodies(
@@ -1453,6 +2040,13 @@ def _extract_control_clauses_from_text(
         return [rest] if rest else []
 
     clauses, flat_chunks = _scan_group_and_flat_chunks(s, posix_shell=posix_shell)
+    if not posix_shell and len(flat_chunks) > 1:
+        flat_joined = "$__GROUP__".join(flat_chunks).strip()
+        stripped_rhs, had_ps_assign = _strip_ps_leading_assignments(flat_joined)
+        if had_ps_assign:
+            if stripped_rhs:
+                clauses.append(stripped_rhs)
+            return clauses
     for fc in flat_chunks:
         if fc.strip():
             clauses.extend(_split_flat_control_chunk(fc, posix_shell=posix_shell))
@@ -1538,11 +2132,49 @@ def _split_top_level_segments(
                     )
                 )
         else:
-            segments.extend(
-                _split_top_level_segments_raw(
-                    part, posix_shell=posix_shell, allow_cmd_subst=allow_cmd_subst
-                )
+            group_bodies, group_openers, flat_chunks = (
+                _scan_group_and_flat_chunks_with_openers(part, posix_shell=posix_shell)
             )
+            bodies = [b for b in group_bodies if b.strip() != part.strip()]
+            if bodies:
+                for body in bodies:
+                    segments.extend(
+                        _split_top_level_segments(
+                            body,
+                            posix_shell=posix_shell,
+                            allow_cmd_subst=allow_cmd_subst,
+                        )
+                    )
+                flat_part, is_obf_call = _normalize_ps_call_group_flat(
+                    group_bodies,
+                    group_openers,
+                    flat_chunks,
+                    posix_shell=posix_shell,
+                )
+                if flat_part:
+                    if _is_shell_wrapper_segment(flat_part, posix_shell=posix_shell):
+                        segments.append(flat_part)
+                    else:
+                        flat_unquoted = _split_unquoted_top_level(
+                            flat_part, posix_shell=posix_shell
+                        )
+                        if flat_unquoted is not None:
+                            segments.extend(flat_unquoted)
+                        else:
+                            segments.extend(
+                                _split_top_level_segments_raw(
+                                    flat_part,
+                                    posix_shell=posix_shell,
+                                    allow_cmd_subst=False,
+                                )
+                            )
+            else:
+                segments.extend(
+                    _split_top_level_segments_raw(
+                        part, posix_shell=posix_shell, allow_cmd_subst=allow_cmd_subst
+                    )
+                )
+            extract_outer_subs = True
     if extract_outer_subs and allow_cmd_subst:
         segments.extend(
             _extract_rg_substitutions(
@@ -1552,29 +2184,171 @@ def _split_top_level_segments(
     return segments
 
 
-def _command_basename(token: str) -> str:
+_PS_DOT_CALL_KNOWN_COMMANDS = frozenset(
+    {
+        "set-location",
+        "cd",
+        "sl",
+        "chdir",
+        "push-location",
+        "pushd",
+        "popd",
+        "pop-location",
+        "source",
+        "eval",
+        "exec",
+        "iex",
+        "invoke-expression",
+        "invoke-command",
+        "icm",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "rm",
+        "remove-item",
+        "ri",
+        "del",
+        "erase",
+        "rmdir",
+        "rd",
+        "dd",
+        "mkfs",
+        "fdisk",
+        "parted",
+        "diskpart",
+        "format",
+    }
+)
+
+
+def _command_basename(token: str, *, posix_shell: bool = False) -> str:
     """パスや .exe 拡張子を除いた小文字のコマンド名を返す。"""
     cleaned = token.strip().strip("\"'")
+    cleaned, _ = _unescape_shell_token(
+        cleaned, posix_shell=posix_shell, strip_backtick=True
+    )
     name = cleaned.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if name.endswith(".exe"):
         name = name[:-4]
+    if (
+        not posix_shell
+        and len(cleaned) > 1
+        and cleaned[0] in (".", "&")
+        and not cleaned.startswith(("./", ".\\", ".."))
+    ):
+        cand = cleaned[1:].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if cand.endswith(".exe"):
+            cand = cand[:-4]
+        if cand in _PS_DOT_CALL_KNOWN_COMMANDS or cand.startswith("mkfs"):
+            return cand
     return name
 
 
+def _has_posix_brace_comma_expansion(token: str) -> bool:
+    """POSIX シェル単語内に展開対象の {a,b} ブレース展開が含まれるか判定する。"""
+    n = len(token)
+    i = 0
+    while i < n:
+        ch = token[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "{" and (i == 0 or token[i - 1] != "$"):
+            depth = 1
+            has_comma = False
+            j = i + 1
+            while j < n and depth > 0:
+                c = token[j]
+                if c == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        if has_comma:
+                            return True
+                        break
+                elif c == "," and depth == 1:
+                    has_comma = True
+                j += 1
+        i += 1
+    return False
+
+
+def _expand_posix_brace_token(token: str) -> list[str] | None:
+    """POSIX シェルの {a,b,c} ブレース展開トークンを単一展開して単語列を返す。"""
+    n = len(token)
+    i = 0
+    while i < n:
+        ch = token[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "{" and (i == 0 or token[i - 1] != "$"):
+            depth = 1
+            comma_positions: list[int] = []
+            j = i + 1
+            while j < n and depth > 0:
+                c = token[j]
+                if c == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        if comma_positions:
+                            prefix = token[:i]
+                            suffix = token[j + 1 :]
+                            alts: list[str] = []
+                            prev = i + 1
+                            for cpos in comma_positions:
+                                alts.append(token[prev:cpos])
+                                prev = cpos + 1
+                            alts.append(token[prev:j])
+                            if len(alts) > 32:
+                                return None
+                            return [prefix + alt + suffix for alt in alts]
+                        break
+                elif c == "," and depth == 1:
+                    comma_positions.append(j)
+                j += 1
+        i += 1
+    return None
+
+
 def _unwrap_segment_tokens(
-    tokens: list[str], *, posix_shell: bool = False
+    tokens: list[str], *, posix_shell: bool = False, _depth: int = 0
 ) -> list[list[str]]:
-    """sudo 等のラッパーや bash -c / cmd /c / rg --pre 内のコマンド列を展開して返す。"""
-    if not tokens:
+    """sudo 等のラッパーや bash -c / cmd /c / rg --pre / iex / eval 内のコマンド列を展開して返す。"""
+    if not tokens or _depth > 6:
         return []
 
     results: list[list[str]] = []
     idx = 0
     while idx < len(tokens):
-        base = _command_basename(tokens[idx])
-        if base in COMMAND_WRAPPERS:
+        if posix_shell and tokens[idx] == "!":
             idx += 1
-            while idx < len(tokens) and tokens[idx].startswith("-"):
+            continue
+        if not posix_shell and tokens[idx] in {"&", "."} and idx + 1 < len(tokens):
+            idx += 1
+            continue
+        base = _command_basename(tokens[idx], posix_shell=posix_shell)
+        if base in COMMAND_WRAPPERS or (posix_shell and base == "builtin"):
+            idx += 1
+            while (
+                idx < len(tokens)
+                and _unescape_shell_token(
+                    tokens[idx], posix_shell=posix_shell, strip_backtick=True
+                )[0].startswith("-")
+            ):
                 idx += 1
             continue
         if "=" in tokens[idx] and not tokens[idx].startswith("-") and idx + 1 < len(tokens):
@@ -1585,26 +2359,112 @@ def _unwrap_segment_tokens(
     if idx >= len(tokens):
         return []
 
-    sub_tokens = tokens[idx:]
+    split_cmd = _split_cmd_slash_token(tokens[idx], posix_shell=posix_shell)
+    if split_cmd is not None:
+        tokens = tokens[:idx] + split_cmd + tokens[idx + 1 :]
+    else:
+        split_win = _split_win_cmd_slash_token(tokens[idx], posix_shell=posix_shell)
+        if split_win is not None:
+            tokens = tokens[:idx] + split_win + tokens[idx + 1 :]
+
+    raw_sub_tokens = tokens[idx:]
+    unesc_head, _ = _unescape_shell_token(
+        raw_sub_tokens[0], posix_shell=posix_shell, strip_backtick=True
+    )
+    head = _command_basename(unesc_head, posix_shell=posix_shell)
+    sub_tokens = [unesc_head]
+    for t in raw_sub_tokens[1:]:
+        norm_t, _ = _unescape_shell_token(
+            t, posix_shell=posix_shell, strip_backtick=True
+        )
+        if head in SHELL_WRAPPERS or head in {"rg", "iex", "invoke-expression", "eval"}:
+            if norm_t.startswith("-") or (
+                head in {"powershell", "pwsh", "cmd"} and norm_t.startswith("/")
+            ):
+                sub_tokens.append(norm_t)
+            else:
+                sub_tokens.append(t)
+        else:
+            sub_tokens.append(norm_t)
     results.append(sub_tokens)
-    head = _command_basename(sub_tokens[0])
+    if posix_shell and _has_posix_brace_comma_expansion(unesc_head):
+        expanded_head = _expand_posix_brace_token(unesc_head)
+        if expanded_head:
+            results.extend(
+                _unwrap_segment_tokens(
+                    expanded_head + raw_sub_tokens[1:],
+                    posix_shell=True,
+                    _depth=_depth + 1,
+                )
+            )
     if head in SHELL_WRAPPERS:
         is_unix_shell = head in {"sh", "bash", "zsh", "dash"}
+        child_posix = (posix_shell or is_unix_shell) if is_unix_shell else False
         for i, tok in enumerate(sub_tokens[1:], start=1):
-            low = tok.lower()
-            is_cmd_flag = low in {"-c", "/c", "/k", "-command", "-encodedcommand"} or (
-                is_unix_shell and low.startswith("-") and not low.startswith("--") and "c" in low[1:]
+            is_cmd_flag, _, inline_payload = _match_shell_wrapper_flag(
+                head, tok, posix_shell=posix_shell
             )
-            if is_cmd_flag and i + 1 < len(sub_tokens):
-                nested = " ".join(sub_tokens[i + 1 :])
+            if is_cmd_flag and (bool(inline_payload) or i + 1 < len(raw_sub_tokens)):
+                nested_parts = (
+                    [inline_payload] if inline_payload else []
+                ) + raw_sub_tokens[i + 1 :]
+                nested = " ".join(nested_parts)
                 child_allow_cmd_subst = head != "cmd"
                 for seg in _split_top_level_segments(
                     nested,
-                    posix_shell=is_unix_shell,
+                    posix_shell=child_posix,
                     allow_cmd_subst=child_allow_cmd_subst,
                 ):
-                    results.extend(_tokenize_and_unwrap(seg, posix_shell=is_unix_shell))
+                    results.extend(_tokenize_and_unwrap(seg, posix_shell=child_posix))
                 break
+    elif head in {"iex", "invoke-expression", "eval"}:
+        nested = ""
+        if head == "eval":
+            eval_args = raw_sub_tokens[1:]
+            if eval_args and eval_args[0] == "--":
+                eval_args = eval_args[1:]
+            nested = " ".join(eval_args).strip()
+            child_posix = True
+        else:
+            ps_args = raw_sub_tokens[1:]
+            nested_parts = []
+            j = 0
+            while j < len(ps_args):
+                arg = ps_args[j]
+                norm_arg, _ = _unescape_shell_token(
+                    arg, posix_shell=posix_shell, strip_backtick=True
+                )
+                low_arg = norm_arg.lower()
+                if low_arg == "--":
+                    nested_parts.extend(ps_args[j + 1 :])
+                    break
+                if low_arg.startswith("-"):
+                    flag, has_colon, inline_val = low_arg.partition(":")
+                    if "-command".startswith(flag) and len(flag) >= 2 and flag != "-confirm":
+                        if has_colon:
+                            if inline_val:
+                                nested_parts.append(norm_arg.split(":", 1)[1])
+                        elif j + 1 < len(ps_args):
+                            nested_parts.append(ps_args[j + 1])
+                            j += 2
+                            continue
+                        j += 1
+                        continue
+                    if flag in {"-verbose", "-debug", "-whatif", "-confirm"}:
+                        j += 1
+                        continue
+                    if flag in {"-erroraction", "-ea", "-warningaction", "-wa"}:
+                        j += 1 if has_colon else (2 if j + 1 < len(ps_args) else 1)
+                        continue
+                nested_parts.append(arg)
+                j += 1
+            nested = " ".join(nested_parts).strip()
+            child_posix = False
+        if nested:
+            for seg in _split_top_level_segments(
+                nested, posix_shell=child_posix, allow_cmd_subst=True
+            ):
+                results.extend(_tokenize_and_unwrap(seg, posix_shell=child_posix))
     elif head == "rg":
         _, pre_cmds = _extract_rg_pre_info(sub_tokens[1:])
         for nested in pre_cmds:
@@ -1619,6 +2479,8 @@ def _tokenize_and_unwrap(
 ) -> list[list[str]]:
     """先頭代入を除外した上でセグメント文字列をトークン化・展開して返す。"""
     cleaned = _strip_leading_assignments_text(segment, posix_shell=posix_shell)
+    cleaned, _ = _strip_ps_leading_assignments(cleaned)
+    cleaned, _ = _strip_ps_call_operator_text(cleaned, posix_shell=posix_shell)
     if not cleaned:
         return []
     return _unwrap_segment_tokens(_tokenize_lossy(cleaned), posix_shell=posix_shell)
@@ -1736,20 +2598,22 @@ def _is_safe_filesystem_cd_target(target: str) -> bool:
     return True
 
 
-def _extract_git_subcommand(
+def _extract_git_subcommand_with_cd_targets(
     tokens: list[str], *, strict_safe_globals: bool
-) -> tuple[str | None, list[str]]:
-    """git 引数列からグローバルオプションをスキップし (subcommand, sub_args) を返す。"""
+) -> tuple[str | None, list[str], list[str]]:
+    """git 引数列からグローバルオプションをスキップし (subcommand, sub_args, c_targets) を返す。"""
     if not tokens or _command_basename(tokens[0]) != "git":
-        return None, []
+        return None, [], []
+    c_targets: list[str] = []
     i = 1
     while i < len(tokens):
         tok = tokens[i]
         low = tok.lower()
         if not tok.startswith("-"):
-            return low, tokens[i + 1 :]
+            return low, tokens[i + 1 :], c_targets
         if strict_safe_globals:
             if tok == "-C" and i + 1 < len(tokens) and _is_safe_filesystem_cd_target(tokens[i + 1]):
+                c_targets.append(tokens[i + 1])
                 i += 2
                 continue
             if tok == "-c" and i + 1 < len(tokens) and tokens[i + 1] == "core.quotePath=false":
@@ -1758,7 +2622,11 @@ def _extract_git_subcommand(
             if tok in GIT_SAFE_GLOBAL_FLAGS:
                 i += 1
                 continue
-            return None, []
+            return None, [], []
+        if tok == "-C" and i + 1 < len(tokens):
+            c_targets.append(tokens[i + 1])
+            i += 2
+            continue
         if low in GIT_VALUE_GLOBAL_OPTS:
             i += 2
             continue
@@ -1766,7 +2634,17 @@ def _extract_git_subcommand(
             i += 1
             continue
         i += 1
-    return None, []
+    return None, [], []
+
+
+def _extract_git_subcommand(
+    tokens: list[str], *, strict_safe_globals: bool
+) -> tuple[str | None, list[str]]:
+    """git 引数列からグローバルオプションをスキップし (subcommand, sub_args) を返す。"""
+    subcmd, args, _ = _extract_git_subcommand_with_cd_targets(
+        tokens, strict_safe_globals=strict_safe_globals
+    )
+    return subcmd, args
 
 
 def _is_main_or_master_ref(arg: str) -> bool:
@@ -1874,7 +2752,9 @@ def _has_unsafe_temp_reparse_or_escape(anchor_path: Path, check_parts: list[str]
     return False
 
 
-def _is_safe_teamwork_temp_delete_target(target: str, *, cwd: str = "") -> bool:
+def _is_safe_teamwork_temp_delete_target(
+    target: str, *, cwd: str = "", allow_relative: bool = True
+) -> bool:
     """/teamwork 中の削除対象が安全な一時・キャッシュ・scratch 配下（リンクなし）か検証する。"""
     raw = target.strip()
     if not raw or any(ord(ch) < 32 for ch in raw):
@@ -1906,7 +2786,10 @@ def _is_safe_teamwork_temp_delete_target(target: str, *, cwd: str = "") -> bool:
         if not tail_parts:
             return False
         env_root_val = os.environ.get(env_name, "").strip()
-        if env_root_val and _has_unsafe_temp_reparse_or_escape(Path(env_root_val), tail_parts):
+        if env_root_val and (
+            _has_reparse_in_path_from_anchor(Path(env_root_val))
+            or _has_unsafe_temp_reparse_or_escape(Path(env_root_val), tail_parts)
+        ):
             return False
         return True
 
@@ -1968,6 +2851,8 @@ def _is_safe_teamwork_temp_delete_target(target: str, *, cwd: str = "") -> bool:
         return False
 
     if not is_abs:
+        if not allow_relative:
+            return False
         anchor_path = Path(cwd) if cwd else Path.cwd()
         check_parts = rel_parts
     elif is_unix_abs:
@@ -1979,43 +2864,67 @@ def _is_safe_teamwork_temp_delete_target(target: str, *, cwd: str = "") -> bool:
 
     if not check_parts:
         return False
+    if _has_reparse_in_path_from_anchor(anchor_path):
+        return False
     if _has_unsafe_temp_reparse_or_escape(anchor_path, check_parts):
         return False
     return True
 
 
-def _extract_safe_temp_delete_targets(head: str, args: list[str]) -> list[str] | None:
+def _is_ps_switch_enabled(low_arg: str, full_flag: str, min_len: int) -> bool:
+    """PowerShell スイッチ引数（省略形および :$false / :false / :0 以外の全真値表現）が有効か判定する。"""
+    flag, has_colon, val = low_arg.partition(":")
+    if not (full_flag.startswith(flag) and len(flag) >= min_len):
+        return False
+    return (not has_colon) or (val not in {"$false", "false", "0"})
+
+
+def _extract_safe_temp_delete_targets(
+    head: str, args: list[str], *, posix_shell: bool = False
+) -> list[str] | None:
     """rm / Remove-Item / del 系から許容フラグ以外を除いた削除対象パス一覧を返す。"""
     targets: list[str] = []
     if head == "rm":
         seen_dd = False
         for arg in args:
-            if not seen_dd and arg == "--":
+            norm_arg, _ = _unescape_shell_token(
+                arg, posix_shell=posix_shell, strip_backtick=True
+            )
+            if not seen_dd and norm_arg == "--":
                 seen_dd = True
                 continue
-            if not seen_dd and arg.startswith("-"):
-                low = arg.lower()
+            if not seen_dd and norm_arg.startswith("-"):
+                low = norm_arg.lower()
                 if low in {"--recursive", "--force", "--verbose", "--dir"}:
                     continue
-                if not low.startswith("--") and len(arg) > 1 and all(ch in "rRfvd" for ch in arg[1:]):
+                if not low.startswith("--") and len(norm_arg) > 1 and all(ch in "rRfvd" for ch in norm_arg[1:]):
                     continue
                 return None
-            targets.append(arg)
+            targets.append(norm_arg)
         return targets or None
 
-    if head in {"remove-item", "ri"}:
+    if head in {"remove-item", "ri"} or (
+        head in {"del", "erase", "rmdir", "rd"}
+        and any(
+            _unescape_shell_token(a, posix_shell=posix_shell, strip_backtick=True)[0].startswith("-")
+            for a in args
+        )
+    ):
         i = 0
         n = len(args)
         while i < n:
             arg = args[i]
-            low = arg.lower()
-            if arg.startswith("-"):
+            norm_arg, _ = _unescape_shell_token(
+                arg, posix_shell=posix_shell, strip_backtick=True
+            )
+            if norm_arg.startswith("-"):
+                low = norm_arg.lower()
                 flag, has_colon, inline_val = low.partition(":")
                 if (
-                    ("-recurse".startswith(flag) and len(flag) >= 4)
+                    ("-recurse".startswith(flag) and len(flag) >= 2)
                     or ("-force".startswith(flag) and len(flag) >= 3)
                     or ("-verbose".startswith(flag) and len(flag) >= 2)
-                ) and not has_colon:
+                ) and (not has_colon or inline_val in {"$true", "true", "1", "$false", "false", "0"}):
                     i += 1
                     continue
                 if flag == "-confirm" and inline_val in {"$false", "false"}:
@@ -2028,7 +2937,7 @@ def _extract_safe_temp_delete_targets(head: str, args: list[str]) -> list[str] |
                     if has_colon:
                         if not inline_val:
                             return None
-                        targets.append(arg.split(":", 1)[1])
+                        targets.append(norm_arg.split(":", 1)[1])
                         i += 1
                     elif i + 1 < n:
                         targets.append(args[i + 1])
@@ -2037,34 +2946,83 @@ def _extract_safe_temp_delete_targets(head: str, args: list[str]) -> list[str] |
                         return None
                     continue
                 return None
-            targets.append(arg)
+            targets.append(norm_arg)
             i += 1
         return targets or None
 
     if head in {"del", "erase", "rmdir", "rd"}:
         for arg in args:
-            low = arg.lower()
-            if arg.startswith("/"):
+            norm_arg, _ = _unescape_shell_token(
+                arg, posix_shell=posix_shell, strip_backtick=True
+            )
+            low = norm_arg.lower()
+            if norm_arg.startswith("/"):
                 if low in {"/s", "/q", "/f"}:
                     continue
                 return None
-            targets.append(arg)
+            targets.append(norm_arg)
         return targets or None
 
     return None
 
 
 def _check_destructive_command(
-    tokens: list[str], *, is_teamwork: bool = False, cwd: str = ""
+    tokens: list[str],
+    *,
+    is_teamwork: bool = False,
+    cwd: str = "",
+    allow_relative_temp_delete: bool = True,
+    posix_shell: bool = False,
 ) -> str | None:
     if not tokens:
         return None
-    head = _command_basename(tokens[0])
-    args = tokens[1:]
+    head = _command_basename(tokens[0], posix_shell=posix_shell)
+    raw_args = tokens[1:]
+    args = [
+        _unescape_shell_token(a, posix_shell=posix_shell, strip_backtick=True)[0]
+        for a in raw_args
+    ]
     low_args = [a.lower() for a in args]
+
+    if not posix_shell and is_teamwork:
+        low_tok0 = tokens[0].strip().lower()
+        if low_tok0 in {".$__group__", "&$__group__", "$__group__"} and (
+            any(_is_ps_switch_enabled(a, "-recurse", 2) for a in low_args)
+            or any(_is_ps_switch_enabled(a, "-force", 3) for a in low_args)
+            or ("/s" in low_args and "/q" in low_args)
+            or any(
+                _match_shell_wrapper_flag(w, a, posix_shell=False)[0]
+                for w in ("powershell", "cmd")
+                for a in args
+            )
+        ):
+            return "obfuscated PowerShell call-operator expression"
+
+    if posix_shell and _has_posix_brace_comma_expansion(tokens[0]):
+        if is_teamwork:
+            return "posix brace-expanded command head"
+        expanded_head = _expand_posix_brace_token(tokens[0])
+        if expanded_head:
+            rec_reason = _check_destructive_command(
+                expanded_head + raw_args,
+                is_teamwork=is_teamwork,
+                cwd=cwd,
+                allow_relative_temp_delete=allow_relative_temp_delete,
+                posix_shell=True,
+            )
+            if rec_reason is not None:
+                return rec_reason
 
     if head == "git":
         return _check_destructive_git(tokens)
+
+    if is_teamwork and head in {"powershell", "pwsh"}:
+        for arg in args:
+            _, is_encoded, _ = _match_shell_wrapper_flag(
+                head, arg, posix_shell=posix_shell
+            )
+            if is_encoded:
+                return "powershell -EncodedCommand"
 
     if head == "rm":
         short_flags: set[str] = set()
@@ -2078,40 +3036,55 @@ def _check_destructive_command(
                 short_flags.update(arg[1:])
         if _has_recursive_flag(args, short_chars="rR") and (has_force or "f" in short_flags):
             if is_teamwork:
-                targets = _extract_safe_temp_delete_targets(head, args)
+                targets = _extract_safe_temp_delete_targets(
+                    head, args, posix_shell=posix_shell
+                )
                 if targets and all(
-                    _is_safe_teamwork_temp_delete_target(t, cwd=cwd) for t in targets
+                    _is_safe_teamwork_temp_delete_target(
+                        t, cwd=cwd, allow_relative=allow_relative_temp_delete
+                    )
+                    for t in targets
                 ):
                     return None
             return "rm recursive force"
         return None
 
     if head in {"remove-item", "ri"}:
-        has_recurse = any(
-            "-recurse".startswith(a) and len(a) >= 4 for a in low_args
-        )
-        has_force = any(
-            "-force".startswith(a) and len(a) >= 3 for a in low_args
-        )
+        has_recurse = any(_is_ps_switch_enabled(a, "-recurse", 2) for a in low_args)
+        has_force = any(_is_ps_switch_enabled(a, "-force", 3) for a in low_args)
         if has_recurse and has_force:
             if is_teamwork:
-                targets = _extract_safe_temp_delete_targets(head, args)
+                targets = _extract_safe_temp_delete_targets(
+                    head, args, posix_shell=posix_shell
+                )
                 if targets and all(
-                    _is_safe_teamwork_temp_delete_target(t, cwd=cwd) for t in targets
+                    _is_safe_teamwork_temp_delete_target(
+                        t, cwd=cwd, allow_relative=allow_relative_temp_delete
+                    )
+                    for t in targets
                 ):
                     return None
             return "Remove-Item -Recurse -Force"
         return None
 
     if head in {"del", "erase", "rmdir", "rd"}:
-        if "/s" in low_args and "/q" in low_args:
+        has_cmd_sq = "/s" in low_args and "/q" in low_args
+        has_ps_rf = any(
+            _is_ps_switch_enabled(a, "-recurse", 2) for a in low_args
+        ) and any(_is_ps_switch_enabled(a, "-force", 3) for a in low_args)
+        if has_cmd_sq or has_ps_rf:
             if is_teamwork:
-                targets = _extract_safe_temp_delete_targets(head, args)
+                targets = _extract_safe_temp_delete_targets(
+                    head, args, posix_shell=posix_shell
+                )
                 if targets and all(
-                    _is_safe_teamwork_temp_delete_target(t, cwd=cwd) for t in targets
+                    _is_safe_teamwork_temp_delete_target(
+                        t, cwd=cwd, allow_relative=allow_relative_temp_delete
+                    )
+                    for t in targets
                 ):
                     return None
-            return f"{head} /s /q"
+            return f"{head} /s /q" if has_cmd_sq else f"{head} -Recurse -Force"
         return None
 
     if head in DESTRUCTIVE_DISK_COMMANDS or head.startswith("mkfs"):
@@ -2257,6 +3230,53 @@ def _has_reparse_in_tree(root: Path, target: Path) -> bool:
     return False
 
 
+def _has_reparse_in_path_from_anchor(path: Path) -> bool:
+    """パス自身およびドライブ/ルートアンカーからの全祖先にリンク/リパースポイントがないか検査する。"""
+    if (path.drive and not path.is_absolute()) or not path.anchor:
+        return True
+    if os.path.lexists(path) and _is_reparse_or_symlink(path):
+        return True
+    if _has_reparse_in_tree(Path(path.anchor), path):
+        return True
+    norm_path = Path(os.path.abspath(str(path)))
+    if norm_path != path:
+        if os.path.lexists(norm_path) and _is_reparse_or_symlink(norm_path):
+            return True
+        if _has_reparse_in_tree(Path(norm_path.anchor), norm_path):
+            return True
+    return False
+
+
+def _apply_cd_target(
+    target: str, *, effective_cwd: str, cwd_tainted: bool
+) -> tuple[str, bool]:
+    """cd / git -C の移動先を検証し、(更新後 effective_cwd, 更新後 cwd_tainted) を返す。"""
+    stripped = target.strip()
+    expanded = _expand_safe_path_vars(target)
+    if (
+        stripped.startswith("~")
+        or LEXICAL_HOME_TEMP_CD_RE.match(stripped)
+        or expanded is None
+        or expanded.strip().startswith("~")
+        or re.search(r"%[^%\s]+%", stripped)
+    ):
+        return effective_cwd, True
+    if (Path(expanded).drive and not Path(expanded).is_absolute()) or (
+        ":" in expanded and not WINDOWS_DRIVE_PREFIX_RE.match(expanded)
+    ):
+        return effective_cwd, True
+    base_dir = Path(effective_cwd) if effective_cwd else Path.cwd()
+    new_dir = (
+        Path(expanded) if Path(expanded).is_absolute() else (base_dir / expanded)
+    )
+    if _has_reparse_in_path_from_anchor(new_dir):
+        return effective_cwd, True
+    norm_new_dir = Path(os.path.abspath(str(new_dir)))
+    if _has_reparse_in_path_from_anchor(norm_new_dir):
+        return effective_cwd, True
+    return str(new_dir), cwd_tainted
+
+
 def _is_safe_resolved_non_secret_file(
     cand: Path, *, base_cwd: Path | None = None, is_relative: bool = False
 ) -> bool:
@@ -2265,7 +3285,15 @@ def _is_safe_resolved_non_secret_file(
         return True
     if _is_reparse_or_symlink(cand) or not cand.is_file():
         return False
-    if is_relative and base_cwd is not None and _has_reparse_in_tree(base_cwd, cand):
+    if cand.anchor:
+        if _has_reparse_in_path_from_anchor(cand):
+            return False
+    elif is_relative and base_cwd is not None:
+        if _has_reparse_in_path_from_anchor(base_cwd) or _has_reparse_in_tree(
+            base_cwd, cand
+        ):
+            return False
+    else:
         return False
     try:
         if cand.stat().st_size > MAX_SAFE_INSPECT_FILE_BYTES:
@@ -2286,12 +3314,18 @@ def _is_safe_non_secret_existing_file(path_str: str, *, cwd: str = "") -> bool:
     raw = (path_str or "").strip()
     if not raw or raw == "-" or any(ord(ch) < 32 for ch in raw):
         return False
+    if raw.startswith("~"):
+        return False
     if any(ch in raw for ch in "*?[]"):
         return False
     if _is_secret_file_path(raw):
         return False
     expanded = _expand_safe_path_vars(raw)
-    if expanded is None:
+    if expanded is None or expanded.strip().startswith("~"):
+        return False
+    if (Path(expanded).drive and not Path(expanded).is_absolute()) or (
+        ":" in expanded and not WINDOWS_DRIVE_PREFIX_RE.match(expanded)
+    ):
         return False
     base_cwd = Path(cwd) if cwd else Path.cwd()
     is_relative = not Path(expanded).is_absolute()
@@ -2324,6 +3358,8 @@ def _is_safe_temp_output_path(target: str, *, cwd: str = "") -> bool:
             if any(ch in raw for ch in "*?[],`") or "$(" in raw or "$" in raw:
                 return False
             base_cwd = Path(cwd) if cwd else Path.cwd()
+            if _has_reparse_in_path_from_anchor(base_cwd):
+                return False
             return not _has_unsafe_temp_reparse_or_escape(base_cwd, rel_parts)
     return _is_safe_teamwork_temp_delete_target(raw, cwd=cwd)
 
@@ -2440,6 +3476,31 @@ def _find_repo_root_with_origin(file_path: Path) -> Path | None:
     return None
 
 
+def _is_dir_in_monorepo_or_same_origin_repo(dir_path: Path) -> bool:
+    """ディレクトリが稼働モノレポまたは同一 origin 作業クローン配下か判定する。"""
+    if _has_reparse_in_path_from_anchor(dir_path):
+        return False
+    try:
+        real_monorepo_root = Path(os.path.realpath(MONOREPO_ROOT))
+        real_dir = Path(os.path.realpath(dir_path))
+    except OSError:
+        return False
+    if real_dir.is_relative_to(real_monorepo_root):
+        return True
+    repo_root = _find_repo_root_with_origin(dir_path / "_cwd_probe")
+    if repo_root is None:
+        return False
+    monorepo_origin = _normalize_git_remote_url(_read_git_origin_url(MONOREPO_ROOT) or "")
+    repo_origin = _normalize_git_remote_url(_read_git_origin_url(repo_root) or "")
+    if not monorepo_origin or not repo_origin or monorepo_origin != repo_origin:
+        return False
+    try:
+        real_root = Path(os.path.realpath(repo_root))
+    except OSError:
+        return False
+    return real_dir.is_relative_to(real_root)
+
+
 def _is_whitelisted_git_checkout_or_switch(
     subcmd: str, args: list[str], *, cwd: str = ""
 ) -> bool:
@@ -2532,6 +3593,8 @@ def _is_whitelisted_git_add(args: list[str], *, cwd: str = "") -> bool:
     if not paths:
         return False
     base_cwd = Path(cwd) if cwd else Path.cwd()
+    if _has_reparse_in_path_from_anchor(base_cwd):
+        return False
     for p in paths:
         if not p or p.startswith("-") or any(ord(ch) < 32 for ch in p):
             return False
@@ -2596,23 +3659,93 @@ def _is_whitelisted_git_commit(args: list[str], *, cwd: str = "") -> bool:
     return has_msg_or_file
 
 
-def _classify_whitelisted_git(tokens: list[str], *, cwd: str = "") -> tuple[bool, bool]:
+def _classify_whitelisted_git(
+    tokens: list[str],
+    *,
+    cwd: str = "",
+    cwd_tainted: bool = False,
+    cwd_outside_workspace: bool = False,
+    cwd_strict_ancestor: bool = False,
+) -> tuple[bool, bool]:
     """git コマンドを (ホワイトリスト許可可否, 安全な git push を含むか) で返す。"""
-    subcmd, args = _extract_git_subcommand(tokens, strict_safe_globals=True)
+    subcmd, args, c_targets = _extract_git_subcommand_with_cd_targets(
+        tokens, strict_safe_globals=True
+    )
     if subcmd is None:
         return False, False
 
+    git_effective_cwd = cwd
+    git_cwd_tainted = cwd_tainted
+    for c_target in c_targets:
+        expanded_c = _expand_safe_path_vars(c_target)
+        if git_cwd_tainted and (
+            expanded_c is None or not Path(expanded_c).is_absolute()
+        ):
+            return False, False
+        git_effective_cwd, target_tainted = _apply_cd_target(
+            c_target, effective_cwd=git_effective_cwd, cwd_tainted=False
+        )
+        if target_tainted:
+            return False, False
+
     if subcmd in GIT_READONLY_SUBCOMMANDS:
-        for arg in args:
+        seen_dd = False
+        i = 0
+        n = len(args)
+        while i < n:
+            arg = args[i]
             low = arg.lower()
             if low == "--ext-diff" or low == "--output" or low.startswith("--output="):
                 return False, False
-            if subcmd == "grep" and (
-                low == "--open-files-in-pager"
-                or low.startswith("--open-files-in-pager=")
-                or (arg.startswith("-") and not arg.startswith("--") and "O" in arg[1:])
-            ):
-                return False, False
+            if subcmd == "grep" and not seen_dd:
+                if arg == "--":
+                    seen_dd = True
+                    i += 1
+                    continue
+                if (
+                    low == "--open-files-in-pager"
+                    or low.startswith("--open-files-in-pager=")
+                    or (arg.startswith("-") and not arg.startswith("--") and "O" in arg[1:])
+                ):
+                    return False, False
+                if arg == "--file":
+                    if git_cwd_tainted or cwd_outside_workspace or i + 1 >= n:
+                        return False, False
+                    if not _is_safe_non_secret_existing_file(
+                        args[i + 1], cwd=git_effective_cwd
+                    ):
+                        return False, False
+                    i += 2
+                    continue
+                if arg.startswith("--file="):
+                    if git_cwd_tainted or cwd_outside_workspace:
+                        return False, False
+                    val = arg.split("=", 1)[1]
+                    if not _is_safe_non_secret_existing_file(val, cwd=git_effective_cwd):
+                        return False, False
+                    i += 1
+                    continue
+                if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
+                    if git_cwd_tainted or cwd_outside_workspace:
+                        return False, False
+                    f_idx = arg.find("f", 1)
+                    if f_idx < len(arg) - 1:
+                        file_val = arg[f_idx + 1 :]
+                        if not _is_safe_non_secret_existing_file(
+                            file_val, cwd=git_effective_cwd
+                        ):
+                            return False, False
+                        i += 1
+                        continue
+                    if i + 1 >= n:
+                        return False, False
+                    if not _is_safe_non_secret_existing_file(
+                        args[i + 1], cwd=git_effective_cwd
+                    ):
+                        return False, False
+                    i += 2
+                    continue
+            i += 1
         return True, False
 
     if subcmd == "branch":
@@ -2643,23 +3776,33 @@ def _classify_whitelisted_git(tokens: list[str], *, cwd: str = "") -> tuple[bool
             or (len(args) >= 1 and args[0] == "show")
         ), False
 
+    if git_cwd_tainted:
+        return False, False
+
+    if subcmd == "push":
+        if cwd_strict_ancestor:
+            return False, False
+        return (_is_whitelisted_git_push(args), True)
+
+    if cwd_outside_workspace:
+        return False, False
+
     if subcmd == "fetch":
         return _is_whitelisted_git_fetch(args), False
 
     if subcmd in {"checkout", "switch"}:
-        return _is_whitelisted_git_checkout_or_switch(subcmd, args, cwd=cwd), False
+        return _is_whitelisted_git_checkout_or_switch(
+            subcmd, args, cwd=git_effective_cwd
+        ), False
 
     if subcmd == "pull":
         return _is_whitelisted_git_pull(args), False
 
     if subcmd == "add":
-        return _is_whitelisted_git_add(args, cwd=cwd), False
+        return _is_whitelisted_git_add(args, cwd=git_effective_cwd), False
 
     if subcmd == "commit":
-        return _is_whitelisted_git_commit(args, cwd=cwd), False
-
-    if subcmd == "push":
-        return (_is_whitelisted_git_push(args), True)
+        return _is_whitelisted_git_commit(args, cwd=git_effective_cwd), False
 
     return False, False
 
@@ -2682,8 +3825,23 @@ def _has_gh_forbidden_interactive_flag(args: list[str], *, forbid_t: bool = Fals
     return False
 
 
+def _has_gh_file_reading_flag(args: list[str]) -> bool:
+    for arg in args:
+        low = arg.lower()
+        if low in {"--body-file", "--input"} or low.startswith(("--body-file=", "--input=")):
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "F" in arg[1:]:
+            return True
+    return False
+
+
 def _classify_whitelisted_gh(
-    tokens: list[str], *, raw_segment: str, cwd: str = ""
+    tokens: list[str],
+    *,
+    raw_segment: str,
+    cwd: str = "",
+    cwd_tainted: bool = False,
+    cwd_outside_workspace: bool = False,
 ) -> tuple[bool, bool]:
     """安全な gh 読み取り専用および --body-file 限定 PR 書き込みコマンドのみ許可する。"""
     if len(tokens) < 3 or _command_basename(tokens[0]) != "gh":
@@ -2691,15 +3849,25 @@ def _classify_whitelisted_gh(
     group = tokens[1].lower()
     subcmd = tokens[2].lower()
     args = tokens[3:]
+    gh_restricted = cwd_tainted or cwd_outside_workspace
 
     if group == "pr" and subcmd in GH_READONLY_PR_SUBCOMMANDS:
+        if gh_restricted and _has_gh_file_reading_flag(args):
+            return False, False
         return (not _has_gh_forbidden_interactive_flag(args, forbid_t=False)), False
 
     if group == "run" and subcmd in GH_READONLY_RUN_SUBCOMMANDS:
+        if gh_restricted and _has_gh_file_reading_flag(args):
+            return False, False
         return (not _has_gh_forbidden_interactive_flag(args, forbid_t=False)), False
 
     if group == "auth" and subcmd == "status":
+        if gh_restricted and _has_gh_file_reading_flag(args):
+            return False, False
         return (not _has_gh_forbidden_interactive_flag(args, forbid_t=True)), False
+
+    if gh_restricted:
+        return False, False
 
     if group == "pr" and subcmd in GH_WRITE_PR_SUBCOMMANDS:
         if _has_inline_secret_literal(raw_segment, strict_shell_quotes=True):
@@ -2762,8 +3930,14 @@ def _is_safe_trusted_dir_opt_value(dir_val: str, *, base_cwd: Path) -> Path | No
     """信頼済みスクリプトのディレクトリ系引数値を検証し、安全なら解決候補 Path を返す。"""
     if not dir_val or not dir_val.strip():
         return None
+    if dir_val.strip().startswith("~"):
+        return None
     expanded_dir = _expand_safe_path_vars(dir_val)
-    if expanded_dir is None or not _is_safe_filesystem_cd_target(expanded_dir):
+    if (
+        expanded_dir is None
+        or expanded_dir.strip().startswith("~")
+        or not _is_safe_filesystem_cd_target(expanded_dir)
+    ):
         return None
     norm_dir = expanded_dir.replace("\\", "/")
     if ".." in [seg for seg in norm_dir.split("/") if seg]:
@@ -2771,12 +3945,16 @@ def _is_safe_trusted_dir_opt_value(dir_val: str, *, base_cwd: Path) -> Path | No
     try:
         dir_path = Path(expanded_dir)
         is_abs = dir_path.is_absolute()
+        if WINDOWS_DRIVE_PREFIX_RE.match(expanded_dir) and (os.name != "nt" or not is_abs):
+            return None
+        if dir_path.drive and not is_abs:
+            return None
         dir_cand = dir_path if is_abs else (base_cwd / expanded_dir)
         if os.path.lexists(dir_cand) and (
             _is_reparse_or_symlink(dir_cand) or not dir_cand.is_dir()
         ):
             return None
-        if not is_abs and _has_reparse_in_tree(base_cwd, dir_cand):
+        if _has_reparse_in_tree(Path(dir_cand.anchor), dir_cand):
             return None
     except OSError:
         return None
@@ -2930,7 +4108,11 @@ def _is_safe_drift_paths_arg(path_val: str, *, base_cwd: str) -> bool:
     if any(ch in raw for ch in "*?[]"):
         try:
             anchor = Path(base_cwd) if base_cwd else Path.cwd()
-            if not os.path.lexists(anchor) or _is_reparse_or_symlink(anchor) or not anchor.is_dir():
+            if (
+                not os.path.lexists(anchor)
+                or _has_reparse_in_path_from_anchor(anchor)
+                or not anchor.is_dir()
+            ):
                 return False
             real_anchor = Path(os.path.realpath(anchor))
             prefix_parts: list[str] = []
@@ -3031,24 +4213,24 @@ def _is_trusted_plugin_script(
 
     if not os.path.lexists(cand) or _is_reparse_or_symlink(cand) or not cand.is_file():
         return False
-    if is_rel_tok and _has_reparse_in_tree(base_cwd, cand):
+    if _has_reparse_in_tree(Path(cand.anchor) if cand.anchor else base_cwd, cand):
         return False
 
     try:
-        real_plugin_root = Path(os.path.realpath(PLUGIN_ROOT))
+        real_monorepo_root = Path(os.path.realpath(MONOREPO_ROOT))
         real_cand = Path(os.path.realpath(cand))
     except OSError:
         return False
 
-    if real_cand.is_relative_to(real_plugin_root):
-        root_dir = PLUGIN_ROOT
+    if real_cand.is_relative_to(real_monorepo_root):
+        root_dir = MONOREPO_ROOT
     else:
         repo_root = _find_repo_root_with_origin(cand)
         if repo_root is None:
             return False
-        plugin_origin = _normalize_git_remote_url(_read_git_origin_url(PLUGIN_ROOT) or "")
+        monorepo_origin = _normalize_git_remote_url(_read_git_origin_url(MONOREPO_ROOT) or "")
         repo_origin = _normalize_git_remote_url(_read_git_origin_url(repo_root) or "")
-        if not plugin_origin or not repo_origin or plugin_origin != repo_origin:
+        if not monorepo_origin or not repo_origin or monorepo_origin != repo_origin:
             return False
         root_dir = repo_root
 
@@ -3071,8 +4253,18 @@ def _is_trusted_plugin_script(
     if _has_inline_secret_literal(raw_segment, strict_shell_quotes=True):
         return False
 
+    if rel_posix == "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py":
+        has_check = False
+        for arg in script_args:
+            if arg == "--check":
+                has_check = True
+            elif arg.startswith("--") and "--write".startswith(arg.split("=", 1)[0]):
+                return False
+        if not has_check:
+            return False
+
     output_opts = {"--output"}
-    if rel_posix == "skills/pr-review-triage/scripts/pr_ops.py":
+    if rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py":
         output_opts = {"--output", "--save-pr-json"}
     input_opts = {
         "--input",
@@ -3090,13 +4282,19 @@ def _is_trusted_plugin_script(
         "--plans-json",
     }
     dir_opts = TRUSTED_SCRIPT_DIR_OPTS.get(rel_posix, frozenset())
-    is_drift_screen = rel_posix == "skills/repo-drift-audit/scripts/screen_drift_decision1.py"
+    is_drift_screen = (
+        rel_posix == "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py"
+    )
     protected_long_opts = (
         {"--endpoint", "--cwd", "--base"}
         | output_opts
         | input_opts
         | dir_opts
-        | ({"--files"} if rel_posix == "skills/pr-review-triage/scripts/pr_ops.py" else set())
+        | (
+            {"--files"}
+            if rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py"
+            else set()
+        )
         | ({"--paths"} if is_drift_screen else set())
     )
     allowed_exact_prefix_opts = NON_PROTECTED_EXACT_PREFIX_OPTS.get(rel_posix, frozenset())
@@ -3132,22 +4330,46 @@ def _is_trusted_plugin_script(
             cwd_scan_idx += 1
             continue
 
-        if seen_script_cwd or not cwd_val:
+        if seen_script_cwd or not cwd_val or not cwd_val.strip():
+            return False
+        if cwd_val.strip().startswith("~"):
             return False
         seen_script_cwd = True
         expanded_cwd = _expand_safe_path_vars(cwd_val)
-        if expanded_cwd is None or not _is_safe_filesystem_cd_target(expanded_cwd):
+        if (
+            expanded_cwd is None
+            or expanded_cwd.strip().startswith("~")
+            or not _is_safe_filesystem_cd_target(expanded_cwd)
+        ):
             return False
-        resolved_cwd = (
-            Path(expanded_cwd)
-            if Path(expanded_cwd).is_absolute()
-            else (base_cwd / expanded_cwd)
-        )
-        if os.path.lexists(resolved_cwd):
-            if _is_reparse_or_symlink(resolved_cwd) or not resolved_cwd.is_dir():
+        norm_cwd = expanded_cwd.replace("\\", "/")
+        if ".." in [seg for seg in norm_cwd.split("/") if seg]:
+            return False
+        try:
+            cwd_path = Path(expanded_cwd)
+            is_abs_cwd = cwd_path.is_absolute()
+            if WINDOWS_DRIVE_PREFIX_RE.match(expanded_cwd) and (
+                os.name != "nt" or not is_abs_cwd
+            ):
                 return False
-            if not Path(expanded_cwd).is_absolute() and _has_reparse_in_tree(base_cwd, resolved_cwd):
+            if cwd_path.drive and not is_abs_cwd:
                 return False
+            resolved_cwd = cwd_path if is_abs_cwd else (base_cwd / expanded_cwd)
+            if os.path.lexists(resolved_cwd) and (
+                _is_reparse_or_symlink(resolved_cwd) or not resolved_cwd.is_dir()
+            ):
+                return False
+            if _has_reparse_in_tree(Path(resolved_cwd.anchor), resolved_cwd):
+                return False
+            real_base_cwd = Path(os.path.realpath(base_cwd))
+            real_script_cwd = Path(os.path.realpath(resolved_cwd))
+        except OSError:
+            return False
+        if not (
+            real_script_cwd.is_relative_to(real_root)
+            or real_script_cwd.is_relative_to(real_base_cwd)
+        ):
+            return False
         effective_script_cwd = str(resolved_cwd)
 
     # 出力先および入力ファイル系オプションの境界検査
@@ -3163,7 +4385,7 @@ def _is_trusted_plugin_script(
         opt_val: str | None = None
         if "=" in arg and arg.startswith("--"):
             opt_name, opt_val = arg.split("=", 1)
-        elif arg == "--files" and rel_posix == "skills/pr-review-triage/scripts/pr_ops.py":
+        elif arg == "--files" and rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py":
             j = i + 1
             while j < n and not script_args[j].startswith("-"):
                 if not _is_safe_non_secret_existing_file(script_args[j], cwd=effective_script_cwd):
@@ -3216,6 +4438,13 @@ def _is_trusted_plugin_script(
             )
             if dir_cand is None:
                 return False
+            if rel_posix in PLUGIN_AUTHORING_ROOT_SCRIPTS:
+                try:
+                    real_dir_cand = Path(os.path.realpath(dir_cand))
+                except OSError:
+                    return False
+                if not real_dir_cand.is_relative_to(real_root):
+                    return False
             if is_drift_screen and opt_name == "--repo":
                 drift_repo_dir = str(dir_cand)
         i += 1
@@ -3457,7 +4686,12 @@ def _is_whitelisted_cd_segment(segment: str) -> bool:
 
 
 def _classify_whitelisted_single_command(
-    segment: str, *, cwd: str = "", cwd_tainted: bool = False
+    segment: str,
+    *,
+    cwd: str = "",
+    cwd_tainted: bool = False,
+    cwd_outside_workspace: bool = False,
+    cwd_strict_ancestor: bool = False,
 ) -> tuple[bool, bool]:
     """単一コマンドを (ローカルホワイトリスト許可可否, 安全な git push を含むか) で判定する。"""
     try:
@@ -3471,10 +4705,22 @@ def _classify_whitelisted_single_command(
     args = tokens[1:]
 
     if head == "git":
-        return _classify_whitelisted_git(tokens, cwd=cwd)
+        return _classify_whitelisted_git(
+            tokens,
+            cwd=cwd,
+            cwd_tainted=cwd_tainted,
+            cwd_outside_workspace=cwd_outside_workspace,
+            cwd_strict_ancestor=cwd_strict_ancestor,
+        )
 
     if head == "gh":
-        return _classify_whitelisted_gh(tokens, raw_segment=segment, cwd=cwd)
+        return _classify_whitelisted_gh(
+            tokens,
+            raw_segment=segment,
+            cwd=cwd,
+            cwd_tainted=cwd_tainted,
+            cwd_outside_workspace=cwd_outside_workspace,
+        )
 
     if head in {"ls", "dir", "get-childitem", "pwd", "get-location"}:
         return True, False
@@ -3484,9 +4730,13 @@ def _classify_whitelisted_single_command(
         return (not has_pre), False
 
     if head == "pytest":
+        if cwd_tainted or cwd_outside_workspace:
+            return False, False
         return True, False
 
     if head in {"python", "python3", "py"}:
+        if cwd_tainted:
+            return False, False
         idx = 1
         if head == "py" and idx < len(tokens) and re.fullmatch(r"-\d+(?:\.\d+)?", tokens[idx]):
             idx += 1
@@ -3502,10 +4752,14 @@ def _classify_whitelisted_single_command(
                 continue
             break
         if idx + 1 < len(tokens) and tokens[idx] == "-m" and tokens[idx + 1] in {"unittest", "pytest"}:
+            if cwd_outside_workspace:
+                return False, False
             return True, False
         if idx < len(tokens):
-            if cwd_tainted:
-                return False, False
+            if cwd_outside_workspace:
+                eff_dir = Path(cwd) if cwd else Path.cwd()
+                if not _is_dir_in_monorepo_or_same_origin_repo(eff_dir):
+                    return False, False
             return (
                 _is_trusted_plugin_script(
                     tokens[idx], tokens[idx + 1 :], raw_segment=segment, cwd=cwd
@@ -3536,7 +4790,11 @@ def _classify_whitelisted_command(
     includes_push = False
     last_kind: str | None = None
     effective_cwd = cwd
-    cwd_tainted = False
+    init_cwd_path = Path(cwd) if cwd else Path.cwd()
+    cwd_tainted = _has_reparse_in_path_from_anchor(init_cwd_path)
+    norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
+    cwd_outside_workspace = False
+    cwd_strict_ancestor = False
     for seg in segments:
         if PS_FAILFAST_GUARD_RE.fullmatch(seg):
             if last_kind not in {"cmd", "cd"}:
@@ -3561,15 +4819,17 @@ def _classify_whitelisted_command(
 
         cd_target = _extract_cd_target(seg)
         if cd_target is not None:
-            expanded_cd = _expand_safe_path_vars(cd_target)
-            if expanded_cd is None:
-                cwd_tainted = True
-            else:
-                base_dir = Path(effective_cwd) if effective_cwd else Path.cwd()
-                new_dir = Path(expanded_cd) if Path(expanded_cd).is_absolute() else (base_dir / expanded_cd)
-                if os.path.lexists(new_dir) and _is_reparse_or_symlink(new_dir):
-                    cwd_tainted = True
-                effective_cwd = str(new_dir)
+            next_cwd, next_tainted = _apply_cd_target(
+                cd_target, effective_cwd=effective_cwd, cwd_tainted=cwd_tainted
+            )
+            cwd_tainted = next_tainted
+            if not next_tainted:
+                effective_cwd = os.path.abspath(next_cwd)
+                norm_eff = Path(os.path.normcase(effective_cwd))
+                cwd_outside_workspace = not norm_eff.is_relative_to(norm_init)
+                cwd_strict_ancestor = (
+                    cwd_outside_workspace and norm_init.is_relative_to(norm_eff)
+                )
             last_kind = "cd"
             continue
 
@@ -3577,7 +4837,11 @@ def _classify_whitelisted_command(
         if cmd_part is None:
             return False, False
         allowed, seg_has_push = _classify_whitelisted_single_command(
-            cmd_part, cwd=effective_cwd, cwd_tainted=cwd_tainted
+            cmd_part,
+            cwd=effective_cwd,
+            cwd_tainted=cwd_tainted,
+            cwd_outside_workspace=cwd_outside_workspace,
+            cwd_strict_ancestor=cwd_strict_ancestor,
         )
         if not allowed:
             return False, False
@@ -4175,6 +5439,390 @@ def _has_inline_secret_literal(
     return False
 
 
+LOOP_SEGMENT_HEAD_RE = re.compile(
+    r"^(?:for|foreach|while|until)(?=$|[\s({])",
+    re.IGNORECASE,
+)
+CURRENT_SHELL_CWD_TAINT_COMMANDS = frozenset(
+    {
+        "popd",
+        "pop-location",
+        "source",
+        ".",
+        "eval",
+        "exec",
+        "iex",
+        "invoke-expression",
+        "invoke-command",
+        "icm",
+    }
+)
+
+
+def _extract_cd_command_tokens(
+    segment: str, *, posix_shell: bool = False
+) -> tuple[bool, list[str], str]:
+    """セグメントから先頭代入を除去し (is_wrapped, tokens, cleaned_text) を返す。"""
+    cleaned = _strip_leading_assignments_text(segment, posix_shell=posix_shell)
+    cleaned, had_ps_assign = _strip_ps_leading_assignments(cleaned)
+    cleaned, had_ps_call_op = _strip_ps_call_operator_text(
+        cleaned, posix_shell=posix_shell
+    )
+    if not cleaned:
+        return False, [], ""
+    tokens = _tokenize_lossy(cleaned)
+    if not tokens:
+        return False, [], cleaned
+    idx = 0
+    is_wrapped = had_ps_assign or had_ps_call_op
+    while idx < len(tokens):
+        split_win = _split_win_cmd_slash_token(tokens[idx], posix_shell=posix_shell)
+        if split_win is not None:
+            tokens = tokens[:idx] + split_win + tokens[idx + 1 :]
+        raw_tok = tokens[idx]
+        if posix_shell and raw_tok == "!":
+            is_wrapped = True
+            idx += 1
+            continue
+        if not posix_shell and raw_tok == "&":
+            is_wrapped = True
+            idx += 1
+            continue
+        base = _command_basename(raw_tok, posix_shell=posix_shell)
+        if base in COMMAND_WRAPPERS or base in {"builtin", "&"}:
+            is_wrapped = True
+            idx += 1
+            while (
+                idx < len(tokens)
+                and _unescape_shell_token(
+                    tokens[idx], posix_shell=posix_shell, strip_backtick=True
+                )[0].startswith("-")
+            ):
+                idx += 1
+            continue
+        if "=" in raw_tok and not raw_tok.startswith("-") and idx + 1 < len(tokens):
+            idx += 1
+            continue
+        if _has_escaped_command_head(raw_tok, posix_shell=posix_shell):
+            is_wrapped = True
+        break
+    return is_wrapped, tokens[idx:], cleaned
+
+
+def _text_contains_untrackable_cd_or_wrapper(
+    text: str, *, posix_shell: bool = False
+) -> bool:
+    """制御構文やグループ内に cd 系コマンド・カレントシェル変更・シェルラッパーが含まれるか検査する。"""
+    parts = _split_unquoted_top_level(text, posix_shell=posix_shell)
+    if parts is None:
+        return True
+    for part in parts:
+        for sub in _extract_rg_substitutions(part, posix_shell=posix_shell):
+            if _text_contains_untrackable_cd_or_wrapper(sub, posix_shell=posix_shell):
+                return True
+        if _is_shell_wrapper_segment(part, posix_shell=posix_shell):
+            return True
+        if _looks_like_control_or_group_segment(part):
+            clauses = _extract_control_clauses_from_text(part, posix_shell=posix_shell)
+            if not clauses or (len(clauses) == 1 and clauses[0].strip() == part.strip()):
+                return True
+            if any(
+                _text_contains_untrackable_cd_or_wrapper(clause, posix_shell=posix_shell)
+                for clause in clauses
+            ):
+                return True
+            continue
+        for body in _extract_embedded_group_bodies(part, posix_shell=posix_shell):
+            if body.strip() != part.strip() and _text_contains_untrackable_cd_or_wrapper(
+                body, posix_shell=posix_shell
+            ):
+                return True
+        _, eff_tokens, _ = _extract_cd_command_tokens(part, posix_shell=posix_shell)
+        if eff_tokens:
+            eff_base = _command_basename(eff_tokens[0], posix_shell=posix_shell)
+            if eff_base in (SAFE_CD_COMMANDS | CURRENT_SHELL_CWD_TAINT_COMMANDS):
+                return True
+            if posix_shell and _has_posix_brace_comma_expansion(eff_tokens[0]):
+                return True
+            if not posix_shell and eff_tokens[0].strip().lower() in {
+                ".$__group__",
+                "&$__group__",
+            }:
+                return True
+    return False
+
+
+def _check_destructive_in_text(
+    text: str,
+    *,
+    is_teamwork: bool,
+    destruct_cwd: str,
+    destruct_cwd_tainted: bool,
+    cwd_outside_workspace: bool,
+    init_cwd_exists: bool,
+    norm_init: Path,
+    posix_shell: bool = False,
+    allow_cmd_subst: bool = True,
+    in_control_or_group: bool = False,
+    quote_aware: bool = False,
+) -> tuple[str | None, str, bool, bool]:
+    """ディレクトリ移動を追跡しつつ破壊的コマンドを検査し (reason, cwd, tainted, outside) を返す。"""
+    parts_with_ops = _split_unquoted_top_level_with_ops(text, posix_shell=posix_shell)
+    if parts_with_ops is None:
+        destruct_cwd_tainted = True
+        for raw_seg in _split_top_level_segments_raw(
+            text, posix_shell=posix_shell, allow_cmd_subst=allow_cmd_subst
+        ):
+            for toks in _tokenize_and_unwrap(raw_seg, posix_shell=posix_shell):
+                reason = _check_destructive_command(
+                    toks,
+                    is_teamwork=is_teamwork,
+                    cwd=destruct_cwd,
+                    allow_relative_temp_delete=False,
+                    posix_shell=posix_shell,
+                )
+                if reason is not None:
+                    return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+        return None, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+
+    if any(
+        LOOP_SEGMENT_HEAD_RE.match(p.lstrip()) for _, p, _ in parts_with_ops
+    ) and any(
+        _text_contains_untrackable_cd_or_wrapper(p, posix_shell=posix_shell)
+        for _, p, _ in parts_with_ops
+    ):
+        destruct_cwd_tainted = True
+
+    unverified_nonexistent_cd = False
+    for prev_op, part, next_op in parts_with_ops:
+        if unverified_nonexistent_cd and prev_op != "&&":
+            destruct_cwd_tainted = True
+
+        if allow_cmd_subst:
+            for sub in _extract_rg_substitutions(
+                part, posix_shell=posix_shell, allow_cmd_subst=True
+            ):
+                if _text_contains_untrackable_cd_or_wrapper(sub, posix_shell=posix_shell):
+                    destruct_cwd_tainted = True
+                reason, _, _, _ = _check_destructive_in_text(
+                    sub,
+                    is_teamwork=is_teamwork,
+                    destruct_cwd=destruct_cwd,
+                    destruct_cwd_tainted=True,
+                    cwd_outside_workspace=cwd_outside_workspace,
+                    init_cwd_exists=init_cwd_exists,
+                    norm_init=norm_init,
+                    posix_shell=posix_shell,
+                    allow_cmd_subst=False,
+                    in_control_or_group=True,
+                    quote_aware=True,
+                )
+                if reason is not None:
+                    return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+
+        if _is_safe_rg_segment(part, posix_shell=posix_shell) or _is_shell_wrapper_segment(
+            part, posix_shell=posix_shell
+        ):
+            is_wrapper = _is_shell_wrapper_segment(part, posix_shell=posix_shell)
+            allow_rel = (
+                False
+                if is_wrapper
+                else ((not destruct_cwd_tainted) and (not cwd_outside_workspace))
+            )
+            for toks in _tokenize_and_unwrap(part, posix_shell=posix_shell):
+                reason = _check_destructive_command(
+                    toks,
+                    is_teamwork=is_teamwork,
+                    cwd=destruct_cwd,
+                    allow_relative_temp_delete=allow_rel,
+                    posix_shell=posix_shell,
+                )
+                if reason is not None:
+                    return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+            continue
+
+        if _looks_like_control_or_group_segment(part):
+            clauses = _extract_control_clauses_from_text(part, posix_shell=posix_shell)
+            if clauses and not (len(clauses) == 1 and clauses[0].strip() == part.strip()):
+                if any(
+                    _text_contains_untrackable_cd_or_wrapper(c, posix_shell=posix_shell)
+                    for c in clauses
+                ):
+                    destruct_cwd_tainted = True
+                for clause in clauses:
+                    (
+                        reason,
+                        destruct_cwd,
+                        destruct_cwd_tainted,
+                        cwd_outside_workspace,
+                    ) = _check_destructive_in_text(
+                        clause,
+                        is_teamwork=is_teamwork,
+                        destruct_cwd=destruct_cwd,
+                        destruct_cwd_tainted=destruct_cwd_tainted,
+                        cwd_outside_workspace=cwd_outside_workspace,
+                        init_cwd_exists=init_cwd_exists,
+                        norm_init=norm_init,
+                        posix_shell=posix_shell,
+                        allow_cmd_subst=allow_cmd_subst,
+                        in_control_or_group=True,
+                        quote_aware=quote_aware,
+                    )
+                    if reason is not None:
+                        return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+            else:
+                destruct_cwd_tainted = True
+                for raw_seg in _split_top_level_segments_raw(
+                    part, posix_shell=posix_shell, allow_cmd_subst=allow_cmd_subst
+                ):
+                    for toks in _tokenize_and_unwrap(raw_seg, posix_shell=posix_shell):
+                        reason = _check_destructive_command(
+                            toks,
+                            is_teamwork=is_teamwork,
+                            cwd=destruct_cwd,
+                            allow_relative_temp_delete=False,
+                            posix_shell=posix_shell,
+                        )
+                        if reason is not None:
+                            return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+            continue
+
+        group_bodies, group_openers, flat_chunks = (
+            _scan_group_and_flat_chunks_with_openers(part, posix_shell=posix_shell)
+        )
+        bodies = [b for b in group_bodies if b.strip() != part.strip()]
+        is_obf_call = False
+        if bodies:
+            if any(
+                _text_contains_untrackable_cd_or_wrapper(b, posix_shell=posix_shell)
+                for b in bodies
+            ):
+                destruct_cwd_tainted = True
+            for body in bodies:
+                (
+                    reason,
+                    destruct_cwd,
+                    destruct_cwd_tainted,
+                    cwd_outside_workspace,
+                ) = _check_destructive_in_text(
+                    body,
+                    is_teamwork=is_teamwork,
+                    destruct_cwd=destruct_cwd,
+                    destruct_cwd_tainted=destruct_cwd_tainted,
+                    cwd_outside_workspace=cwd_outside_workspace,
+                    init_cwd_exists=init_cwd_exists,
+                    norm_init=norm_init,
+                    posix_shell=posix_shell,
+                    allow_cmd_subst=allow_cmd_subst,
+                    in_control_or_group=True,
+                )
+                if reason is not None:
+                    return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+            flat_part, is_obf_call = _normalize_ps_call_group_flat(
+                group_bodies,
+                group_openers,
+                flat_chunks,
+                posix_shell=posix_shell,
+            )
+            if is_obf_call:
+                destruct_cwd_tainted = True
+            if not flat_part:
+                if is_teamwork and is_obf_call:
+                    return (
+                        "obfuscated PowerShell call-operator expression",
+                        destruct_cwd,
+                        destruct_cwd_tainted,
+                        cwd_outside_workspace,
+                    )
+                continue
+            part = flat_part
+
+        is_wrapped, eff_tokens, cleaned = _extract_cd_command_tokens(
+            part, posix_shell=posix_shell
+        )
+        eff_head = ""
+        if eff_tokens:
+            head = _command_basename(eff_tokens[0], posix_shell=posix_shell)
+            eff_head = head
+            if posix_shell and _has_posix_brace_comma_expansion(eff_tokens[0]):
+                destruct_cwd_tainted = True
+            elif not posix_shell and eff_tokens[0].strip().lower() in {
+                ".$__group__",
+                "&$__group__",
+            }:
+                destruct_cwd_tainted = True
+            if head in CURRENT_SHELL_CWD_TAINT_COMMANDS:
+                destruct_cwd_tainted = True
+            elif head in SAFE_CD_COMMANDS:
+                if (
+                    in_control_or_group
+                    or is_wrapped
+                    or prev_op in {"|", "||", "&"}
+                    or next_op in {"|", "||", "&"}
+                ):
+                    destruct_cwd_tainted = True
+                else:
+                    cd_target = _extract_cd_target(cleaned)
+                    if cd_target is None:
+                        destruct_cwd_tainted = True
+                    else:
+                        next_cwd, next_tainted = _apply_cd_target(
+                            cd_target,
+                            effective_cwd=destruct_cwd,
+                            cwd_tainted=destruct_cwd_tainted,
+                        )
+                        destruct_cwd_tainted = next_tainted
+                        if not next_tainted:
+                            destruct_cwd = os.path.abspath(next_cwd)
+                            norm_eff = Path(os.path.normcase(destruct_cwd))
+                            cwd_outside_workspace = not norm_eff.is_relative_to(norm_init)
+                            if init_cwd_exists and not Path(destruct_cwd).is_dir():
+                                if next_op != "&&":
+                                    destruct_cwd_tainted = True
+                                else:
+                                    unverified_nonexistent_cd = True
+
+        is_flat_wrapper = _is_shell_wrapper_segment(part, posix_shell=posix_shell)
+        allow_rel = (
+            False
+            if is_flat_wrapper
+            else ((not destruct_cwd_tainted) and (not cwd_outside_workspace))
+        )
+        keep_single_seg = (
+            quote_aware
+            or is_flat_wrapper
+            or eff_head in {"iex", "invoke-expression", "eval"}
+            or part.lstrip().startswith((".'", '."', "&'", '&"'))
+        )
+        raw_sub_segs = (
+            [part]
+            if keep_single_seg
+            else _split_top_level_segments_raw(
+                part, posix_shell=posix_shell, allow_cmd_subst=False
+            )
+        )
+        for raw_seg in raw_sub_segs:
+            for toks in _tokenize_and_unwrap(raw_seg, posix_shell=posix_shell):
+                reason = _check_destructive_command(
+                    toks,
+                    is_teamwork=is_teamwork,
+                    cwd=destruct_cwd,
+                    allow_relative_temp_delete=allow_rel,
+                    posix_shell=posix_shell,
+                )
+                if reason is not None:
+                    return reason, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+        if is_teamwork and is_obf_call:
+            return (
+                "obfuscated PowerShell call-operator expression",
+                destruct_cwd,
+                destruct_cwd_tainted,
+                cwd_outside_workspace,
+            )
+
+    return None, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
+
+
 def evaluate_stage1(
     command: str,
     *,
@@ -4228,15 +5876,36 @@ def evaluate_stage1(
             "or environment data passed to an external transfer command.",
         )
 
-    for seg_tokens in segments:
-        destructive_reason = _check_destructive_command(
-            seg_tokens, is_teamwork=is_teamwork, cwd=cwd
+    if is_teamwork:
+        init_cwd_path = Path(cwd) if cwd else Path.cwd()
+        norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
+        scan_text = stripped_for_scan if use_stripped else command
+        destructive_reason, _, _, _ = _check_destructive_in_text(
+            scan_text,
+            is_teamwork=True,
+            destruct_cwd=cwd,
+            destruct_cwd_tainted=_has_reparse_in_path_from_anchor(init_cwd_path),
+            cwd_outside_workspace=False,
+            init_cwd_exists=init_cwd_path.is_dir(),
+            norm_init=norm_init,
+            posix_shell=posix_shell,
+            quote_aware=bool(use_stripped and heredoc_opener_lines),
         )
         if destructive_reason is not None:
             return (
                 "force_ask",
                 f"Requires explicit confirmation: destructive operation detected locally ({destructive_reason}).",
             )
+    else:
+        for seg_tokens in segments:
+            destructive_reason = _check_destructive_command(
+                seg_tokens, is_teamwork=False, cwd=cwd, posix_shell=posix_shell
+            )
+            if destructive_reason is not None:
+                return (
+                    "force_ask",
+                    f"Requires explicit confirmation: destructive operation detected locally ({destructive_reason}).",
+                )
 
     if is_teamwork:
         shell_text = stripped_for_scan if use_stripped else command

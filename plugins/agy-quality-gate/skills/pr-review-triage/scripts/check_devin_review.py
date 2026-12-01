@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 _DECISIONS_SCRIPTS_DIR = (
-    Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+    Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 )
 if str(_DECISIONS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_SCRIPTS_DIR))
@@ -29,7 +29,7 @@ import decision_hygiene  # noqa: E402
 
 DEFAULT_API_BASE_URL = "https://api.devin.ai"
 DEFAULT_TIMEOUT = 20.0
-USER_AGENT = "shared-skills-pr-review-triage/1.0"
+USER_AGENT = "agy-quality-gate-pr-review-triage/1.0"
 
 EXIT_OK = 0
 EXIT_INPUT_OR_CONFIG_ERROR = 2

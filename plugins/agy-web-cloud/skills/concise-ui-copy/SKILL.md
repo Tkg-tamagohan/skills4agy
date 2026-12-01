@@ -1,6 +1,6 @@
 ---
 name: concise-ui-copy
-description: UI の見出し、説明文、フォーム補助、確認画面から冗長なガイド文や不要なセカンダリラベルを削り、配置で関係を示す基準。Web アプリや管理画面等の UI を設計、実装、レビューするときに使用する。HTML 実装は builtin の generative_ui、出力形式は output-format-escalation、文体は japanese-tech-writing に委ねる。
+description: UI の見出し、説明文、フォーム補助、確認画面から冗長なガイド文や不要なセカンダリラベルを削り、配置で関係を示す基準。Web アプリや管理画面等の UI を設計、実装、レビューするときに使用する。HTML 実装は builtin の generative_ui に委ね、対象スキルが利用可能な場合は出力形式を output-format-escalation、文体を japanese-tech-writing に委ねる。
 ---
 
 # UI における冗長なガイド文の排除
@@ -10,9 +10,9 @@ AI が画面やツールを生成すると、見出し直下の解説、自明�
 
 ## 責任範囲の境界
 
-- **HTML ウィジェットの実装と形式選択**：出力形式の判断は `output-format-escalation` に、単一ファイル HTML の実装手順は builtin の `generative_ui` に委ねる。
+- **HTML ウィジェットの実装と形式選択**：対象スキルが利用可能な場合は出力形式の判断を `output-format-escalation` に委ね、単一ファイル HTML の実装手順は builtin の `generative_ui` に委ねる。
   本スキルは UI 上に表示する文言の要否と簡潔さ、および文言の代わりにレイアウトで意味を示す方法を定める。
-- **技術文書の文体**：ドキュメントや解説記事の推敲は `japanese-tech-writing` に委ねる。
+- **技術文書の文体**：対象スキルが利用可能な場合は、ドキュメントや解説記事の推敲は `japanese-tech-writing` に委ねる。
   本スキルは画面上の見出し、ラベル、補助文、通知などの UI 文言を対象とする。
 
 ## 残す文言と削る文言の基準
@@ -148,13 +148,13 @@ OK: 請求一覧 / 公開状態 / バックアップ設定
    サブタイトル、補足キャプション、グループ見出しは、主ラベルや値、配置で同じことが伝わるなら削る。
 4. 残す文およびエラーや状態の通知文から「〜してください」「ここでは〜できます」のような前置きや操作案内を取り除き、状態、制約、結果だけを短く言い切る。
 5. 既存の画面を改修するときも、既存仕様で固定された文言を除き、新しく追加する説明文に同じ基準を適用する。
-6. スクリーンショットを用いた自動一次チェックを行うときは、`gemini-decisions-api` の `run_decisions.py` に同梱プリセット `presets/ui_visual_check.json` を渡して実行する。
+6. スクリーンショットを用いた自動一次チェックを行うときは、自プラグイン同梱の `scripts/decision1/run_decisions.py`（API の詳細仕様は対象スキルが利用可能な場合は `gemini-decisions-api` 参照）に同梱プリセット `presets/ui_visual_check.json` を渡して実行する。
    レイアウト崩れや文字切れ、重複リード文、ウェルカムバナー、不要なセカンダリラベル、冗長な空状態や確認ダイアログの 6 項目と視認性スコア（`visual_clarity`）を 1 回で採点できる。
    表出力で `P(yes)` が高い項目や `ESCALATE` が付いた項目を優先し、実画面の該当箇所を目視で確認して修正する。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/run_decisions.py" --media <screenshot.png> --resolution medium --questions "$HOME/.gemini/config/plugins/shared-skills/skills/concise-ui-copy/presets/ui_visual_check.json" --min-confidence 0.70 --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-web-cloud/scripts/decision1/run_decisions.py" --media <screenshot.png> --resolution medium --questions "$HOME/.gemini/config/skills4agy/plugins/agy-web-cloud/skills/concise-ui-copy/presets/ui_visual_check.json" --min-confidence 0.70 --format table
 ```
 
 `GEMINI_API_KEY` を設定せずにペイロードの事前検証だけを行う場合は、末尾へ `--dry-run` を付けて実行する。

@@ -4,14 +4,14 @@
 
 ## チャンク抽出用プロンプト定型
 
-`devin-cli-delegate`（`--model swe-2-max` かつ `--permission-mode auto` の読み取り専用）または `invoke_subagent`（`TypeName: "research"`）へ渡す指示文の末尾には、次の抽出規則と JSON スキーマをそのまま埋め込む。
+`devin-cli-delegate`（利用可能な場合、`--model swe-2-max` かつ `--permission-mode auto` の読み取り専用）または `invoke_subagent`（`TypeName: "research"`）へ渡す指示文の末尾には、次の抽出規則と JSON スキーマをそのまま埋め込む。
 調査対象ファイルの一覧は `discover_contract_scope.py` が出力したチャンクの `files` をそのまま渡し、対象外のテストや `.env` 系ファイルは読ませない。
 
 ```text
 You are a read-only codebase contract analyzer.
 Do not edit any files. Read only the specified target directory and chunk files, and output a single JSON object to stdout (no preamble or trailing commentary).
 
-Output schema (write summary strings in Japanese, following `japanese-tech-writing`):
+Output schema (write summary strings in Japanese, following `japanese-tech-writing` if available):
 {
   "directory": "<target relative POSIX path>",
   "interface": ["<summary of public functions, RPCs, CLI flags, HTTP endpoints, config keys, etc.> [file:symbol_or_flag]"],

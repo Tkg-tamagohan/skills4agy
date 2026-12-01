@@ -20,7 +20,7 @@ import subprocess
 import sys
 from typing import Any, Callable
 
-_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(_DECISIONS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_SCRIPTS_DIR))
 
@@ -516,9 +516,25 @@ def resolve_extra_rules(
     return combined
 
 
+def _discover_plugin_subdirs(repo_root: Path) -> list[Path]:
+    """plugins/<plugin> 配下のプラグインディレクトリを昇順で返す。"""
+    plugins_dir = repo_root / "plugins"
+    if not plugins_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for sub in sorted(plugins_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not sub.is_dir():
+            continue
+        if any((sub / rel).is_file() for rel in (*PLUGIN_MANIFEST_FILES, "rules/AGENTS.md")):
+            discovered.append(sub)
+    return discovered
+
+
 def is_native_plugin_repo(repo_root: Path) -> bool:
-    """対象リポジトリルートにネイティブプラグインのマニフェストまたは rules/AGENTS.md があるか判定する。"""
-    return any((repo_root / rel).is_file() for rel in (*PLUGIN_MANIFEST_FILES, "rules/AGENTS.md"))
+    """対象リポジトリルート（または plugins/* 配下）にネイティブプラグインのマニフェストまたは rules/AGENTS.md があるか判定する。"""
+    if any((repo_root / rel).is_file() for rel in (*PLUGIN_MANIFEST_FILES, "rules/AGENTS.md")):
+        return True
+    return bool(_discover_plugin_subdirs(repo_root))
 
 
 def discover_rule_files(
@@ -544,12 +560,22 @@ def discover_rule_files(
             for md_file in sorted(dir_path.glob("*.md"), key=lambda p: p.name.lower()):
                 add_if_file(md_file)
 
-    if is_native_plugin_repo(repo_root):
+    if any((repo_root / rel).is_file() for rel in (*PLUGIN_MANIFEST_FILES, "rules/AGENTS.md")):
         for rel in PLUGIN_RULE_FILES:
             add_if_file(repo_root / rel)
 
         for rel_dir in PLUGIN_RULE_DIRS:
             dir_path = repo_root / rel_dir
+            if dir_path.is_dir():
+                for md_file in sorted(dir_path.glob("*.md"), key=lambda p: p.name.lower()):
+                    add_if_file(md_file)
+
+    for plugin_dir in _discover_plugin_subdirs(repo_root):
+        for rel in PLUGIN_RULE_FILES:
+            add_if_file(plugin_dir / rel)
+
+        for rel_dir in PLUGIN_RULE_DIRS:
+            dir_path = plugin_dir / rel_dir
             if dir_path.is_dir():
                 for md_file in sorted(dir_path.glob("*.md"), key=lambda p: p.name.lower()):
                     add_if_file(md_file)

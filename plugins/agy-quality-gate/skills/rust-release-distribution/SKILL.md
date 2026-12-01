@@ -1,6 +1,6 @@
 ---
 name: rust-release-distribution
-description: Rust アプリの安全なリリース配布、Ed25519 署名検証、コンパイル時公開鍵埋め込み、2 段階鍵ローテーション、フェイルクローズ自己更新、Windows 向けパッケージング罠、リリースランブックの設計手順。Rust の配布基盤やアップデータを設計、実装、レビューするときに使用する。一般的な CI 設計は github-actions-ci、リリース以外の手作業手順書化は user-work-runbook に委ねる。
+description: Rust アプリの安全なリリース配布、Ed25519 署名検証、コンパイル時公開鍵埋め込み、2 段階鍵ローテーション、フェイルクローズ自己更新、Windows 向けパッケージング罠、リリースランブックの設計手順。Rust の配布基盤やアップデータを設計、実装、レビューするときに使用する。一般的な CI 設計は github-actions-ci、リリース以外の手作業手順書化は対象スキルが利用可能な場合は user-work-runbook に委ねる。
 ---
 
 # Rust アプリの安全なリリース配布と自己更新設計
@@ -13,11 +13,11 @@ Rust 製の常駐サービスやデスクトップアプリを安全に配布し
 
 - **GitHub Actions の汎用 CI と公開骨格**：ワークフロー骨格、権限最小化、`source_sha` 固定、言語非依存の原子的公開順序、定期脆弱性監査は `github-actions-ci` に委ねる。
   併用時は公開骨格を `github-actions-ci` が担い、署名マニフェスト対応と公開鍵整合を本スキルが担う。
-- **ローカル PowerShell とシェル罠**：`run_command` での文字コード、`PSModulePath` 除去と `Microsoft.PowerShell.Security.psd1` 明示読込、および `MethodInvocationException.InnerException` 連鎖展開の基本手順は `windows-cli-pitfalls` に委ねる。
+- **ローカル PowerShell とシェル罠**：`run_command` での文字コード、`PSModulePath` 除去と `Microsoft.PowerShell.Security.psd1` 明示読込、および `MethodInvocationException.InnerException` 連鎖展開の基本手順は、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 - **外部クレートのライセンス確認**：依存追加およびバージョン更新時の一次確認と義務遵守は `library-license` に委ねる。
-- **シークレット登録のユーザー案内**：署名秘密鍵等の Secrets 登録依頼は `scoped-secret-provisioning` に委ねる。
-- **一般手作業の手順書化**：初回鍵発行や鍵ローテーション等のリリース運用ランブックは本スキルを優先し、リリース以外の一般的な実装計画内手作業手順書化は `user-work-runbook` に委ねる。
-- **日本語の文章規範**：ランブックや運用文書の執筆と `slop_lint.py` による検査は `japanese-tech-writing` に委ねる。
+- **シークレット登録のユーザー案内**：署名秘密鍵等の Secrets 登録依頼は、対象ルールが利用可能な場合は `scoped-secret-provisioning` に委ねる。
+- **一般手作業の手順書化**：初回鍵発行や鍵ローテーション等のリリース運用ランブックは本スキルを優先し、リリース以外の一般的な実装計画内手作業手順書化は、対象スキルが利用可能な場合は `user-work-runbook` に委ねる。
+- **日本語の文章規範**：ランブックや運用文書の執筆と `slop_lint.py` による検査は、対象スキルが利用可能な場合は `japanese-tech-writing` に委ねる。
 
 ## 最小依存と再現ビルドの設計
 

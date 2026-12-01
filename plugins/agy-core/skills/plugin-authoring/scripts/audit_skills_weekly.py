@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-audit_skills_weekly.py - shared-skills 週次 SKILL 監査の決定論的計測 CLI
+audit_skills_weekly.py - skills4agy 週次 SKILL 監査の決定論的計測 CLI
 
 CI（check_plugin.py / check_hygiene.py / run_all_tests.py）では検知しにくい
 実利用実績、コンテキスト収支、機械化・統合・廃止候補、トリガー競合と委譲整合、
@@ -33,10 +33,10 @@ import subprocess  # noqa: E402
 from typing import Any, Optional, Sequence  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_DRIFT_SCRIPTS_DIR = (
-    Path(__file__).resolve().parents[2] / "repo-drift-audit" / "scripts"
+AUDIT_RUNTIME_DIR = (
+    Path(__file__).resolve().parents[3] / "scripts" / "audit_runtime"
 )
-for _import_dir in (SCRIPT_DIR, REPO_DRIFT_SCRIPTS_DIR):
+for _import_dir in (SCRIPT_DIR, AUDIT_RUNTIME_DIR):
     if str(_import_dir) not in sys.path:
         sys.path.insert(0, str(_import_dir))
 
@@ -49,11 +49,13 @@ from check_plugin import (  # noqa: E402
     RULE_LINE_LIMIT,
     SKILL_DESCRIPTION_TOTAL_LIMIT,
     SKILL_LINE_LIMIT,
+    discover_plugins,
     parse_frontmatter,
 )
 
-DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PROD_ROOT = Path.home() / ".gemini" / "config" / "plugins" / "shared-skills"
+DEFAULT_PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[5]
+DEFAULT_PROD_ROOT = Path.home() / ".gemini" / "config" / "skills4agy"
 DEFAULT_APP_DATA_DIR = Path.home() / ".gemini" / "antigravity"
 
 DESCRIPTION_SOFT_LIMIT = 220
@@ -335,17 +337,24 @@ def _classify_path_origin(
     for pr in prod_roots:
         if norm_path.startswith(pr + "/") or norm_path == pr:
             return "usage"
-    if "/.gemini/config/plugins/shared-skills/" in norm_path or norm_path.startswith(
-        "$home/.gemini/config/plugins/shared-skills/"
+    if (
+        "/.gemini/config/skills4agy/plugins/" in norm_path
+        or norm_path.startswith("$home/.gemini/config/skills4agy/plugins/")
+        or "/.gemini/config/plugins/shared-skills/" in norm_path
+        or norm_path.startswith("$home/.gemini/config/plugins/shared-skills/")
     ):
         return "usage"
+    is_rel_plugin_asset = norm_path.startswith(("skills/", "rules/")) or (
+        norm_path.startswith("plugins/")
+        and ("/skills/" in norm_path or "/rules/" in norm_path)
+    )
     if not same_root:
         for rr in repo_roots:
             if norm_path.startswith(rr + "/") or norm_path == rr:
                 return "maintenance"
-        if norm_path.startswith(("skills/", "rules/")):
+        if is_rel_plugin_asset:
             return "maintenance"
-    elif norm_path.startswith(("skills/", "rules/")):
+    elif is_rel_plugin_asset:
         return "usage"
     return "other"
 
@@ -888,121 +897,200 @@ def _extract_imports(py_path: Path) -> set[str]:
     return mods
 
 
+def _collect_single_skill(
+    skill_dir: Path,
+    *,
+    repo_root: Path,
+    git_rel_path: str,
+    now_dt: datetime,
+    use_git: bool,
+) -> Optional[SkillInventory]:
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        return None
+    text = skill_md.read_text(encoding="utf-8", errors="replace")
+    fm = parse_frontmatter(text) or {}
+    desc = str(fm.get("description") or "")
+    body_lines = len(text.splitlines())
+    boundary_text = _extract_section(text, "## 責任範囲の境界")
+    steps, blocks = _count_structure_metrics(text)
+    stamps = sorted(set(VERSION_STAMP_RE.findall(text)))
+
+    scripts_dir = skill_dir / "scripts"
+    non_tests: list[Path] = []
+    tests: list[Path] = []
+    if scripts_dir.is_dir():
+        for py in sorted(scripts_dir.glob("*.py")):
+            if py.name.startswith("test_"):
+                tests.append(py)
+            else:
+                non_tests.append(py)
+
+    test_count = sum(_count_ast_tests(tp) for tp in tests)
+    impl_flags_by_script: dict[str, set[str]] = {}
+    all_impl_flags: set[str] = set()
+    for sp in non_tests:
+        sflags = _extract_argparse_flags(sp)
+        impl_flags_by_script[sp.name] = sflags
+        all_impl_flags.update(sflags)
+    doc_flags_by_script = _extract_doc_flags_by_script(
+        skill_dir, {sp.name for sp in non_tests}
+    )
+    doc_only_list: list[str] = []
+    for sname, dflags in sorted(doc_flags_by_script.items()):
+        # argparse の既定ヘルプフラグは文書記載を許容する
+        allowed = impl_flags_by_script.get(sname, set()) | {"--help"}
+        for fl in sorted(dflags):
+            if fl not in allowed:
+                doc_only_list.append(f"{sname}:{fl}")
+    doc_only = doc_only_list
+    impl_flags = all_impl_flags
+
+    staleness_days: Optional[int] = None
+    last_commit_iso: Optional[str] = None
+    if use_git:
+        staleness_days, last_commit_iso = _git_last_commit_info(
+            repo_root, [git_rel_path], now_dt
+        )
+
+    return SkillInventory(
+        name=skill_dir.name,
+        desc_chars=len(desc),
+        body_lines=body_lines,
+        description=desc,
+        boundary_text=boundary_text,
+        non_test_scripts=non_tests,
+        test_files=tests,
+        test_count=test_count,
+        numbered_steps=steps,
+        code_blocks=blocks,
+        version_stamps=stamps,
+        staleness_days=staleness_days,
+        last_commit_iso=last_commit_iso,
+        doc_only_flags=doc_only,
+        implemented_flags=sorted(impl_flags),
+    )
+
+
+def _collect_single_rule(
+    rule_path: Path,
+    *,
+    repo_root: Path,
+    git_rel_path: str,
+    now_dt: datetime,
+    use_git: bool,
+) -> Optional[RuleInventory]:
+    if rule_path.stem in IGNORED_RULE_STEMS:
+        return None
+    text = rule_path.read_text(encoding="utf-8", errors="replace")
+    fm = parse_frontmatter(text) or {}
+    desc = str(fm.get("description") or "")
+    staleness_days: Optional[int] = None
+    last_commit_iso: Optional[str] = None
+    if use_git:
+        staleness_days, last_commit_iso = _git_last_commit_info(
+            repo_root, [git_rel_path], now_dt
+        )
+    return RuleInventory(
+        name=rule_path.stem,
+        desc_chars=len(desc),
+        body_lines=len(text.splitlines()),
+        description=desc,
+        body_text=text,
+        staleness_days=staleness_days,
+        last_commit_iso=last_commit_iso,
+    )
+
+
+def _iter_plugin_roots_for_inventory(repo_root: Path) -> list[Path]:
+    plugins = discover_plugins(repo_root)
+    if plugins:
+        return plugins
+    plugins_dir = repo_root / "plugins"
+    if plugins_dir.is_dir():
+        return sorted(
+            (p for p in plugins_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+            key=lambda p: p.name,
+        )
+    return []
+
+
 def collect_inventory(
     repo_root: Path, *, now_dt: datetime, use_git: bool
 ) -> tuple[list[SkillInventory], list[RuleInventory], dict[str, Any]]:
     """リポジトリのスキル、条件ルール、AGENTS.md 構造を収集する。"""
     skills: list[SkillInventory] = []
-    skills_dir = repo_root / "skills"
-    if skills_dir.is_dir():
-        for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
-            skill_md = skill_dir / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            text = skill_md.read_text(encoding="utf-8", errors="replace")
-            fm = parse_frontmatter(text) or {}
-            desc = str(fm.get("description") or "")
-            body_lines = len(text.splitlines())
-            boundary_text = _extract_section(text, "## 責任範囲の境界")
-            steps, blocks = _count_structure_metrics(text)
-            stamps = sorted(set(VERSION_STAMP_RE.findall(text)))
-
-            scripts_dir = skill_dir / "scripts"
-            non_tests: list[Path] = []
-            tests: list[Path] = []
-            if scripts_dir.is_dir():
-                for py in sorted(scripts_dir.glob("*.py")):
-                    if py.name.startswith("test_"):
-                        tests.append(py)
-                    else:
-                        non_tests.append(py)
-
-            test_count = sum(_count_ast_tests(tp) for tp in tests)
-            impl_flags_by_script: dict[str, set[str]] = {}
-            all_impl_flags: set[str] = set()
-            for sp in non_tests:
-                sflags = _extract_argparse_flags(sp)
-                impl_flags_by_script[sp.name] = sflags
-                all_impl_flags.update(sflags)
-            doc_flags_by_script = _extract_doc_flags_by_script(
-                skill_dir, {sp.name for sp in non_tests}
-            )
-            doc_only_list: list[str] = []
-            for sname, dflags in sorted(doc_flags_by_script.items()):
-                # argparse の既定ヘルプフラグは文書記載を許容する
-                allowed = impl_flags_by_script.get(sname, set()) | {"--help"}
-                for fl in sorted(dflags):
-                    if fl not in allowed:
-                        doc_only_list.append(f"{sname}:{fl}")
-            doc_only = doc_only_list
-            impl_flags = all_impl_flags
-
-            staleness_days: Optional[int] = None
-            last_commit_iso: Optional[str] = None
-            if use_git:
-                staleness_days, last_commit_iso = _git_last_commit_info(
-                    repo_root, [f"skills/{skill_dir.name}"], now_dt
-                )
-
-            skills.append(
-                SkillInventory(
-                    name=skill_dir.name,
-                    desc_chars=len(desc),
-                    body_lines=body_lines,
-                    description=desc,
-                    boundary_text=boundary_text,
-                    non_test_scripts=non_tests,
-                    test_files=tests,
-                    test_count=test_count,
-                    numbered_steps=steps,
-                    code_blocks=blocks,
-                    version_stamps=stamps,
-                    staleness_days=staleness_days,
-                    last_commit_iso=last_commit_iso,
-                    doc_only_flags=doc_only,
-                    implemented_flags=sorted(impl_flags),
-                )
-            )
-
     rules: list[RuleInventory] = []
-    rules_dir = repo_root / "rules"
-    if rules_dir.is_dir():
-        for rule_path in sorted(rules_dir.glob("*.md")):
-            if rule_path.stem in IGNORED_RULE_STEMS:
-                continue
-            text = rule_path.read_text(encoding="utf-8", errors="replace")
-            fm = parse_frontmatter(text) or {}
-            desc = str(fm.get("description") or "")
-            staleness_days: Optional[int] = None
-            last_commit_iso: Optional[str] = None
-            if use_git:
-                staleness_days, last_commit_iso = _git_last_commit_info(
-                    repo_root, [f"rules/{rule_path.name}"], now_dt
+
+    plugin_roots = _iter_plugin_roots_for_inventory(repo_root)
+    if plugin_roots:
+        for plugin_dir in plugin_roots:
+            skills_dir = plugin_dir / "skills"
+            if skills_dir.is_dir():
+                for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+                    item = _collect_single_skill(
+                        skill_dir,
+                        repo_root=repo_root,
+                        git_rel_path=f"plugins/{plugin_dir.name}/skills/{skill_dir.name}",
+                        now_dt=now_dt,
+                        use_git=use_git,
+                    )
+                    if item is not None:
+                        skills.append(item)
+            rules_dir = plugin_dir / "rules"
+            if rules_dir.is_dir():
+                for rule_path in sorted(rules_dir.glob("*.md")):
+                    r_item = _collect_single_rule(
+                        rule_path,
+                        repo_root=repo_root,
+                        git_rel_path=f"plugins/{plugin_dir.name}/rules/{rule_path.name}",
+                        now_dt=now_dt,
+                        use_git=use_git,
+                    )
+                    if r_item is not None:
+                        rules.append(r_item)
+        skills.sort(key=lambda s: s.name)
+        rules.sort(key=lambda r: r.name)
+    else:
+        skills_dir = repo_root / "skills"
+        if skills_dir.is_dir():
+            for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+                item = _collect_single_skill(
+                    skill_dir,
+                    repo_root=repo_root,
+                    git_rel_path=f"skills/{skill_dir.name}",
+                    now_dt=now_dt,
+                    use_git=use_git,
                 )
-            rules.append(
-                RuleInventory(
-                    name=rule_path.stem,
-                    desc_chars=len(desc),
-                    body_lines=len(text.splitlines()),
-                    description=desc,
-                    body_text=text,
-                    staleness_days=staleness_days,
-                    last_commit_iso=last_commit_iso,
+                if item is not None:
+                    skills.append(item)
+
+        rules_dir = repo_root / "rules"
+        if rules_dir.is_dir():
+            for rule_path in sorted(rules_dir.glob("*.md")):
+                r_item = _collect_single_rule(
+                    rule_path,
+                    repo_root=repo_root,
+                    git_rel_path=f"rules/{rule_path.name}",
+                    now_dt=now_dt,
+                    use_git=use_git,
                 )
-            )
+                if r_item is not None:
+                    rules.append(r_item)
 
     agents_info = _inspect_agents_md(repo_root)
     return skills, rules, agents_info
 
 
 def _inspect_agents_md(repo_root: Path) -> dict[str, Any]:
-    path = repo_root / AGENTS_MD_PATH
-    if not path.is_file():
-        legacy = repo_root / "AGENTS.md"
-        if legacy.is_file():
-            path = legacy
-        else:
-            return {"exists": False, "path": None, "chars": 0, "lines": 0, "oversized_sections": []}
+    candidates = [
+        repo_root / "plugins" / "agy-core" / AGENTS_MD_PATH,
+        repo_root / AGENTS_MD_PATH,
+        repo_root / "AGENTS.md",
+    ]
+    path = next((cand for cand in candidates if cand.is_file()), None)
+    if path is None:
+        return {"exists": False, "path": None, "chars": 0, "lines": 0, "oversized_sections": []}
     text = path.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
     section: Optional[str] = None
@@ -1464,10 +1552,16 @@ def analyze_coupling_and_hooks(
                         }
                     )
 
-    hooks_path = repo_root / HOOKS_JSON_PATH
+    plugin_roots = _iter_plugin_roots_for_inventory(repo_root)
+    if plugin_roots:
+        hooks_paths = [p / HOOKS_JSON_PATH for p in plugin_roots if (p / HOOKS_JSON_PATH).is_file()]
+    else:
+        legacy_hooks = repo_root / HOOKS_JSON_PATH
+        hooks_paths = [legacy_hooks] if legacy_hooks.is_file() else []
+
     hooks_summary: list[dict[str, Any]] = []
     hooks_error: Optional[str] = None
-    if hooks_path.is_file():
+    for hooks_path in hooks_paths:
         try:
             raw = json.loads(hooks_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
@@ -1503,7 +1597,7 @@ def analyze_coupling_and_hooks(
 
     return {
         "cross_skill_imports": cross_edges,
-        "hooks_exists": hooks_path.is_file(),
+        "hooks_exists": bool(hooks_paths),
         "hooks": hooks_summary,
         "hooks_error": hooks_error,
         "pretool_fallback_7d": pretool_fallback_7d,
@@ -1669,7 +1763,7 @@ def run_context_audit_summary(
     trusted_plugin_root: Optional[Path] = None,
 ) -> dict[str, Any]:
     """信頼済みプラグイン配下の session-context-audit CLI のみをオフライン実行し、週次 KPI を抽出する。"""
-    plugin_root = trusted_plugin_root or DEFAULT_REPO_ROOT
+    plugin_root = trusted_plugin_root or DEFAULT_PLUGIN_ROOT
     script_path = (
         plugin_root
         / "skills"
@@ -2100,7 +2194,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- **スキル数 / description 合計**: `{budget['skill_count']}` 件 / `{budget['skill_desc_total_chars']}` / `{budget['skill_desc_limit']}` 文字（使用率 `{budget['skill_desc_utilization_pct']}%`、残 `{budget['skill_desc_remaining']}` 文字）",
         f"- **条件ルール数 / description 合計**: `{budget['rule_count']}` 件（見直し閾値 `{budget['rule_count_threshold']}` 件、超過={budget['rule_review_triggered']}） / `{budget['rule_desc_total_chars']}` 文字",
-        f"- **常時読込 (`rules/AGENTS.md`)**: `{budget['agents_md'].get('chars', 0)}` 文字 / `{budget['agents_md'].get('lines', 0)}` 行",
+        f"- **常時読込 (`{budget['agents_md'].get('path') or 'plugins/agy-core/rules/AGENTS.md'}`)**: `{budget['agents_md'].get('chars', 0)}` 文字 / `{budget['agents_md'].get('lines', 0)}` 行",
         f"- **常時注入文字数総計**: `{budget['always_loaded_total_chars']}` 文字",
         "",
     ]
@@ -2278,7 +2372,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="shared-skills 週次 SKILL 監査の決定論的計測 CLI（読み取り専用）"
+        description="skills4agy 週次 SKILL 監査の決定論的計測 CLI（読み取り専用）"
     )
     parser.add_argument(
         "--repo",
@@ -2290,7 +2384,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--prod-root",
         type=Path,
         default=DEFAULT_PROD_ROOT,
-        help="本番稼働プラグインディレクトリ（既定: ~/.gemini/config/plugins/shared-skills）",
+        help="本番稼働ディレクトリ（既定: ~/.gemini/config/skills4agy）",
     )
     parser.add_argument(
         "--app-data-dir",

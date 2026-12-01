@@ -22,7 +22,7 @@ import tempfile
 from typing import Any, Callable
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
-_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 _INVARIANT_SCRIPT = (
     Path(__file__).resolve().parents[2] / "invariant-gate" / "scripts" / "check_invariants_decision1.py"
 )

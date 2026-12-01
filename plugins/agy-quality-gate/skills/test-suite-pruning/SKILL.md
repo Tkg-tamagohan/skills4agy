@@ -12,7 +12,7 @@ description: 既存テストスイートの不要や冗長なテストを走査�
 
 - **テストの新規作成と規約**：仕様準拠テストの記述、非同期の同期要件、テスト ID の採番、テスト結果表の形式はルール `test-conventions` に委ねる。
 - **大規模リポジトリの並列実行**：多数のテストファイルへ並列走査と並列削除を振り分ける 2 段ファンアウトと排他ファイル境界の設計は `repo-drift-audit` に委ねる。
-- **要協議の提示形式**：要協議候補への ID 付与、推奨案、選択肢比較の形式は `requirements-definition` に委ねる。
+- **要協議の提示形式**：要協議候補への ID 付与、推奨案、選択肢比較の形式は、対象スキルが利用可能な場合は `requirements-definition` に委ねる。
 - **常駐システムの境界保護**：有界性、停止順序、時間軸、原子性、認可に関わる必須検証の観点は `systems-pre-pr-audit` を参照し、過剰テストと誤判定しないための保護基準に使う。
 
 ## 保護対象（削除や弱体化を行わないテスト）
@@ -69,12 +69,12 @@ description: 既存テストスイートの不要や冗長なテストを走査�
    ```powershell
    # 1. キー不要のドライラン（入力検証と 6 問ペイロードの確認）
    $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-   python "$HOME/.gemini/config/plugins/shared-skills/skills/test-suite-pruning/scripts/screen_tests_decision1.py" `
+   python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py" `
      --input candidates.json --dry-run
 
    # 2. 保護対象の一次スクリーニング（GEMINI_API_KEY を参照、表形式出力）
    $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-   python "$HOME/.gemini/config/plugins/shared-skills/skills/test-suite-pruning/scripts/screen_tests_decision1.py" `
+   python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py" `
      --input candidates.json --format table
    ```
 
@@ -82,7 +82,7 @@ description: 既存テストスイートの不要や冗長なテストを走査�
    代替テストが特定できない候補は要協議または保持へ格上げする。
 4. **3 区分への仕分け**：保護対象を除外したうえで、各候補を自律適用、要協議、保持へ分類する。
 5. **自律適用の実施と要協議の提示**：ユーザーから事前の一覧確認のみを求められている場合と複数ファイルを一括削除する場合を除き、自律適用分を実施してテスト通過を確認する。
-   その後、実施済みの自律適用一覧と、ID、根拠、代替カバレッジ、推奨案を添えた要協議一覧（形式は `requirements-definition` に従う）をユーザーへ提示する。
+   その後、実施済みの自律適用一覧と、ID、根拠、代替カバレッジ、推奨案を添えた要協議一覧（対象スキルが利用可能な場合は `requirements-definition` の形式に従う）をユーザーへ提示する。
 6. **採択分の反映と孤立補助コードの掃除**：ユーザーの採択に従い、削除とパラメタライズ統合を実行する。
    あわせて、どのテストからも参照されなくなったテスト専用ヘルパー、モック、フィクスチャ、スナップショット、テストデータファイルを掃除する。
    テスト削除の結果として本番コード側が未使用になった場合は勝手に削除せず、範囲外の報告項目として記録する。

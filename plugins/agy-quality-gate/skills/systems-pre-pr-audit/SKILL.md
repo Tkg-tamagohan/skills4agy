@@ -14,7 +14,7 @@ Swarm の `verifier` ワーカーへ最終確認を依頼する際の検証基�
 - **CI ワークフロー設計**：ジョブ分割とパス判定は `github-actions-ci` に委ねる。
 - **不変条件の機械抽出**：`git diff` とルール文書の突合検査は `invariant-gate` に委ねる。
 - **文書とコードの全面監査**：リポジトリ全体の構造整理は `repo-drift-audit` に委ねる。
-- **Windows シェル実行罠**：PowerShell の引用と文字コードは `windows-cli-pitfalls` に委ねる。
+- **Windows シェル実行罠**：PowerShell の引用と文字コードは、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 
 ## 有界チャネルと停止ドレイン
 

@@ -21,18 +21,18 @@ description: 終了済み会話のトランスクリプト、作成物、docs、
    - 例として、設計判断を探すなら `却下 理由 なぜ` を、文字化け障害なら `cp932 UnicodeEncodeError PYTHONUTF8` を選ぶ。
 
 2. UTF-8 を有効化して同梱 CLI を実行する。
-   - 作業ディレクトリに依存しないよう `"$HOME/.gemini/config/plugins/shared-skills/..."` 形式で呼び出し、自身の会話を除外するため `--exclude-conversation-id` を付ける。
+   - 作業ディレクトリに依存しないよう `"$HOME/.gemini/config/skills4agy/plugins/agy-core/..."` 形式で呼び出し、自身の会話を除外するため `--exclude-conversation-id` を付ける。
    - ハイフン始まりの検索語をフラグと誤認させないため、検索語の前には必ず `--` を置く。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 # 自分の会話を除外して語句検索する基本例
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-log-search/scripts/search_session_logs.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py" `
   --exclude-conversation-id <自分の Conversation ID> `
   -- 却下 理由 なぜ
 
 # リポジトリの docs と直近コミットも合わせて時期を絞る例
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-log-search/scripts/search_session_logs.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py" `
   --repo "E:\Documents\code\skills4agy" `
   --since 2026-11-01 `
   --max-primary 8 `

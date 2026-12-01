@@ -6,7 +6,9 @@ ID は CP-<連番>。
 実行: `python3 test_check_plugin.py`(同ディレクトリから)
 """
 
+import contextlib
 import copy
+import io
 import json
 import shutil
 import subprocess
@@ -17,7 +19,7 @@ from pathlib import Path
 import check_plugin
 
 BASE_MANIFEST = {
-    "name": "shared-skills",
+    "name": "agy-core",
     "version": "0.2.44",
     "description": "test plugin",
 }
@@ -217,8 +219,10 @@ class TestPluginJsonValidation(unittest.TestCase):
             with self.subTest(logo=bad):
                 self.assert_invalid(valid_manifest(logo=bad), needle)
 
-        root = Path(tempfile.mkdtemp(prefix="cp-logo-test-"))
-        self.addCleanup(shutil.rmtree, root, True)
+        tmp_root = Path(tempfile.mkdtemp(prefix="cp-logo-test-"))
+        self.addCleanup(shutil.rmtree, tmp_root, True)
+        root = tmp_root / "agy-core"
+        root.mkdir()
         self.assert_invalid(
             valid_manifest(logo="assets/logo.png"),
             "logo のファイルが見つかりません",
@@ -299,7 +303,9 @@ def write_plugin_json(root: Path, data: dict) -> None:
 
 def make_valid_repo(*, init_git: bool = False) -> Path:
     """構造検査を通過する最小のプラグインリポジトリを一時ディレクトリに作る。"""
-    root = Path(tempfile.mkdtemp(prefix="check-plugin-test-"))
+    temp_base = Path(tempfile.mkdtemp(prefix="check-plugin-test-"))
+    root = temp_base / "agy-core"
+    root.mkdir()
     (root / "rules").mkdir()
     (root / "rules" / "AGENTS.md").write_text(
         "# AGENTS.md\n\n## 方針\n1 行目\n", encoding="utf-8"
@@ -329,7 +335,7 @@ class TestCheckPluginStructure(unittest.TestCase):
 
     def make_repo(self, *, init_git: bool = False) -> Path:
         root = make_valid_repo(init_git=init_git)
-        self.addCleanup(shutil.rmtree, root, True)
+        self.addCleanup(shutil.rmtree, root.parent, True)
         return root
 
     def run_git(self, root: Path, *args: str) -> None:
@@ -559,7 +565,7 @@ class TestCheckPluginStructure(unittest.TestCase):
         (root / "skills" / "portable-skill").mkdir()
         (root / "skills" / "portable-skill" / "SKILL.md").write_text(
             "---\nname: portable-skill\ndescription: test\n---\n\n# タイトル\n\n"
-            '```bash\npython "$HOME/.gemini/config/plugins/shared-skills/skills/portable-skill/scripts/run.py"\n```\n',
+            '```bash\npython "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/portable-skill/scripts/run.py"\n```\n',
             encoding="utf-8",
         )
         self.assertEqual([], check_plugin.check_skills(root))
@@ -568,16 +574,25 @@ class TestCheckPluginStructure(unittest.TestCase):
         (root / "skills" / "portable-skill" / "references").mkdir()
         (root / "skills" / "portable-skill" / "references" / "usage.md").write_text(
             "# 参照\n\n```bash\npython skills/portable-skill/scripts/run.py\n```\n"
-            "~~~bash\npython skills/portable-skill/presets/p.json\n~~~\n",
+            "~~~bash\npython skills/portable-skill/presets/p.json\n~~~\n"
+            "```bash\npython plugins/agy-core/skills/portable-skill/scripts/run.py\n```\n",
             encoding="utf-8",
         )
         errors = check_plugin.check_skills(root)
         self.assertTrue(
-            any("skills/portable-skill/references/usage.md:4:" in e for e in errors),
+            any(
+                "skills/portable-skill/references/usage.md:4:" in e
+                and "$HOME/.gemini/config/skills4agy/plugins/<plugin>/..." in e
+                for e in errors
+            ),
             errors,
         )
         self.assertTrue(
             any("skills/portable-skill/references/usage.md:7:" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("skills/portable-skill/references/usage.md:10:" in e for e in errors),
             errors,
         )
 
@@ -657,7 +672,7 @@ class TestHooksJsonValidation(unittest.TestCase):
 
     def make_repo(self, *, init_git: bool = False) -> Path:
         root = make_valid_repo(init_git=init_git)
-        self.addCleanup(shutil.rmtree, root, True)
+        self.addCleanup(shutil.rmtree, root.parent, True)
         return root
 
     def run_git(self, root: Path, *args: str) -> None:
@@ -879,6 +894,216 @@ class TestHooksJsonValidation(unittest.TestCase):
 
         write_plugin_json(renamed_repo, valid_manifest(version="1.3.0"))
         self.assertEqual([], check_plugin.check_version_bump("base-hooks-mv", renamed_repo))
+
+
+class TestMultiPluginCheckPlugin(unittest.TestCase):
+    """マルチプラグイン構成検査、合算文字数上限、初回分割フォールバック、--changed-plugins (CP-39〜CP-42)"""
+
+    def make_monorepo(self, *, init_git: bool = False) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="cp-multi-test-"))
+        self.addCleanup(shutil.rmtree, root, True)
+
+        core = root / "plugins" / "agy-core"
+        (core / "rules").mkdir(parents=True)
+        (core / "rules" / "AGENTS.md").write_text("# AGENTS.md\n\n## 規約\n1 行目\n", encoding="utf-8")
+        (core / "rules" / "core-rule.md").write_text(SAMPLE_RULE, encoding="utf-8")
+        (core / "skills" / "core-skill").mkdir(parents=True)
+        (core / "skills" / "core-skill" / "SKILL.md").write_text(
+            "---\nname: core-skill\ndescription: コア用のスキル\n---\n\n# コア\n",
+            encoding="utf-8",
+        )
+        write_plugin_json(core, {"name": "agy-core", "version": "0.8.0", "description": "core"})
+
+        spec = root / "plugins" / "agy-spec-writing"
+        (spec / "skills" / "spec-skill").mkdir(parents=True)
+        (spec / "skills" / "spec-skill" / "SKILL.md").write_text(
+            "---\nname: spec-skill\ndescription: 仕様用のスキル\n---\n\n# 仕様\n",
+            encoding="utf-8",
+        )
+        write_plugin_json(
+            spec, {"name": "agy-spec-writing", "version": "0.8.0", "description": "spec"}
+        )
+
+        (root / "README.md").write_text(
+            "# monorepo\n\n"
+            "## 収録内容\n\n"
+            "### agy-core\n\n"
+            "#### ルール\n\n"
+            "| ルール | 読み込まれる状況 |\n"
+            "| --- | --- |\n"
+            "| `core-rule` | 説明 |\n\n"
+            "#### スキル\n\n"
+            "| スキル | 内容 |\n"
+            "| --- | --- |\n"
+            "| `core-skill` | 説明 |\n\n"
+            "### agy-spec-writing\n\n"
+            "#### スキル\n\n"
+            "| スキル | 内容 |\n"
+            "| --- | --- |\n"
+            "| `spec-skill` | 説明 |\n",
+            encoding="utf-8",
+        )
+
+        if init_git:
+            for args in (
+                ("init", "-q"),
+                ("config", "user.email", "test@example.com"),
+                ("config", "user.name", "test"),
+                ("add", "-A"),
+                ("commit", "-qm", "init monorepo"),
+                ("tag", "base"),
+            ):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        return root
+
+    def run_cli(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = check_plugin.main(list(args))
+        return rc, buf.getvalue()
+
+    def test_cp_39_discover_pluginsとnameディレクトリ不一致を検出する(self):
+        root = self.make_monorepo()
+        plugins = check_plugin.discover_plugins(root)
+        self.assertEqual(["agy-core", "agy-spec-writing"], [p.name for p in plugins])
+
+        write_plugin_json(
+            root / "plugins" / "agy-core",
+            {"name": "wrong-name", "version": "0.8.0", "description": "core"},
+        )
+        errors = check_plugin.check_plugin_json(root)
+        self.assertTrue(
+            any("name(wrong-name) がディレクトリ名(agy-core)と一致しません" in e for e in errors),
+            errors,
+        )
+
+    def test_cp_40_マルチプラグインのreadme同期と合算5000文字上限と内訳表示を確認する(self):
+        root = self.make_monorepo()
+        rc, out = self.run_cli("--root", str(root))
+        self.assertEqual(0, rc, out)
+        self.assertIn("agy-core=", out)
+        self.assertIn("agy-spec-writing=", out)
+
+        # ルールなしプラグインに未記載スキルを追加、および孤立プラグイン節を検出
+        (root / "plugins" / "agy-spec-writing" / "skills" / "extra-skill").mkdir()
+        (root / "plugins" / "agy-spec-writing" / "skills" / "extra-skill" / "SKILL.md").write_text(
+            "---\nname: extra-skill\ndescription: " + ("あ" * 4990) + "\n---\n\n# extra\n",
+            encoding="utf-8",
+        )
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        (root / "README.md").write_text(
+            readme + "\n### ghost-plugin\n\n#### スキル\n\n| スキル | 内容 |\n| --- | --- |\n",
+            encoding="utf-8",
+        )
+        rc_fail, out_fail = self.run_cli("--root", str(root))
+        self.assertEqual(1, rc_fail, out_fail)
+        self.assertIn("合計文字数", out_fail)
+        self.assertIn("extra-skill", out_fail)
+        self.assertIn("ghost-plugin", out_fail)
+
+        # --plugin で特定プラグインだけ絞れること
+        rc_core, out_core = self.run_cli("--root", str(root), "--plugin", "agy-core")
+        self.assertEqual(1, rc_core, out_core)  # 合算 5000 文字超過は全体で検出される
+        self.assertNotIn("ghost-plugin", out_core)
+
+    def test_cp_41_changed_pluginsとallow_new_pluginの検査動作を確認する(self):
+        root = self.make_monorepo(init_git=True)
+        # agy-core のみ更新 + version バンプ、agy-spec-writing は据え置き
+        (root / "plugins" / "agy-core" / "rules" / "new-rule.md").write_text(
+            SAMPLE_RULE, encoding="utf-8"
+        )
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        (root / "README.md").write_text(
+            readme.replace(
+                "| `core-rule` | 説明 |",
+                "| `core-rule` | 説明 |\n| `new-rule` | 説明 |",
+            ),
+            encoding="utf-8",
+        )
+        write_plugin_json(
+            root / "plugins" / "agy-core",
+            {"name": "agy-core", "version": "0.8.1", "description": "core"},
+        )
+        # --changed-plugins なしだと未変更の agy-spec-writing が失敗
+        rc_all, out_all = self.run_cli("--root", str(root), "--version-base", "base")
+        self.assertEqual(1, rc_all, out_all)
+        self.assertIn("plugins/agy-spec-writing/plugin.json", out_all)
+
+        # --changed-plugins agy-core なら通過
+        rc_sel, out_sel = self.run_cli(
+            "--root", str(root), "--version-base", "base", "--changed-plugins", "agy-core"
+        )
+        self.assertEqual(0, rc_sel, out_sel)
+
+        # 新規プラグイン追加: --allow-new-plugin なしは失敗、ありなら通過
+        web = root / "plugins" / "agy-web-cloud"
+        (web / "skills" / "web-skill").mkdir(parents=True)
+        (web / "skills" / "web-skill" / "SKILL.md").write_text(
+            "---\nname: web-skill\ndescription: Web 用スキル\n---\n\n# Web\n",
+            encoding="utf-8",
+        )
+        write_plugin_json(
+            web, {"name": "agy-web-cloud", "version": "0.8.0", "description": "web"}
+        )
+        (root / "README.md").write_text(
+            (root / "README.md").read_text(encoding="utf-8")
+            + "\n### agy-web-cloud\n\n#### スキル\n\n| スキル | 内容 |\n| --- | --- |\n| `web-skill` | 説明 |\n",
+            encoding="utf-8",
+        )
+        rc_new_fail, out_new_fail = self.run_cli(
+            "--root", str(root), "--version-base", "base", "--changed-plugins", "agy-web-cloud"
+        )
+        self.assertEqual(1, rc_new_fail, out_new_fail)
+        self.assertIn("--allow-new-plugin", out_new_fail)
+
+        rc_new_ok, out_new_ok = self.run_cli(
+            "--root",
+            str(root),
+            "--version-base",
+            "base",
+            "--changed-plugins",
+            "agy-web-cloud",
+            "--allow-new-plugin",
+        )
+        self.assertEqual(0, rc_new_ok, out_new_ok)
+
+    def test_cp_42_初回分割フォールバックでルート0_7_0からのマイナーバンプを検証する(self):
+        root = Path(tempfile.mkdtemp(prefix="cp-split-test-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        write_plugin_json(
+            root, {"name": "shared-skills", "version": "0.7.0", "description": "legacy"}
+        )
+        for args in (
+            ("init", "-q"),
+            ("config", "user.email", "test@example.com"),
+            ("config", "user.name", "test"),
+            ("add", "-A"),
+            ("commit", "-qm", "legacy 0.7.0"),
+            ("tag", "base-split"),
+        ):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+        subprocess.run(["git", "rm", "-q", "plugin.json"], cwd=root, check=True, capture_output=True)
+        core = root / "plugins" / "agy-core"
+        (core / "skills" / "core-skill").mkdir(parents=True)
+        (core / "skills" / "core-skill" / "SKILL.md").write_text(
+            "---\nname: core-skill\ndescription: コア\n---\n\n# コア\n", encoding="utf-8"
+        )
+        (root / "README.md").write_text(
+            "# monorepo\n\n## 収録内容\n\n### agy-core\n\n#### スキル\n\n| スキル | 内容 |\n| --- | --- |\n| `core-skill` | 説明 |\n",
+            encoding="utf-8",
+        )
+
+        # 0.7.1（パッチのみ）は拒否される
+        write_plugin_json(core, {"name": "agy-core", "version": "0.7.1", "description": "core"})
+        rc_patch, out_patch = self.run_cli("--root", str(root), "--version-base", "base-split")
+        self.assertEqual(1, rc_patch, out_patch)
+        self.assertIn("マイナー以上を上げてください", out_patch)
+
+        # 0.8.0（マイナーバンプ）で通過する
+        write_plugin_json(core, {"name": "agy-core", "version": "0.8.0", "description": "core"})
+        rc_minor, out_minor = self.run_cli("--root", str(root), "--version-base", "base-split")
+        self.assertEqual(0, rc_minor, out_minor)
 
 
 if __name__ == "__main__":

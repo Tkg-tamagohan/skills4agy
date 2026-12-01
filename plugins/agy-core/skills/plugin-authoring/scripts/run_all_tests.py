@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """
-run_all_tests.py - shared-skills 全スキル横断の単体テスト実行ランナー
+run_all_tests.py - skills4agy マルチプラグイン横断の単体テスト実行ランナー
 
-skills/ 配下に __init__.py を置かない構成のまま、各スキルの test_*.py を
-昇順で探索し、ファイルごとに独立した一時作業ディレクトリ上で
+plugins/ および shared/ 配下に __init__.py を置かない構成のまま、
+以下の 3 系統の test_*.py を昇順で探索し、ファイルごとに独立した一時作業ディレクトリ上で
 `python -B -m unittest discover -s <dir> -t <dir> -p <file>` を順次実行する。
+- plugins/*/skills/*/scripts/test_*.py
+- plugins/*/scripts/test_*.py
+- shared/**/test_*.py
 
 主な機能:
-- 兄弟インポート前提のテストを壊さずに全スキルを自動発見・実行する
+- 兄弟インポート前提のテストを壊さずに全プラグイン・共有ランタイムを自動発見・実行する
 - 一時ファイル (dir=".") を作成するテストが作業ツリーを汚さないよう隔離する
 - `Ran 0 tests` またはテスト 0 件を終了コード 1 で失敗扱いとし、空振りを防ぐ
 
 実行:
-  python skills/plugin-authoring/scripts/run_all_tests.py
-  python skills/plugin-authoring/scripts/run_all_tests.py --skill plugin-authoring -v
-  python skills/plugin-authoring/scripts/run_all_tests.py --format json
+  python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py
+  python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --plugin agy-core -v
+  python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --skill plugin-authoring -v
+  python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --format json
 標準ライブラリのみで動作する。
 """
 
@@ -30,9 +34,9 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[5]
 RAN_TESTS_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 
 
@@ -52,6 +56,7 @@ class TestFileResult:
     duration_sec: float
     failure_reason: Optional[str] = None
     output: str = ""
+    plugin: str = ""
 
 
 def configure_utf8_stdio() -> None:
@@ -65,12 +70,12 @@ def configure_utf8_stdio() -> None:
                 pass
 
 
-def _parse_skills_filter(raw_skills: Optional[Sequence[str]]) -> Optional[List[str]]:
-    if not raw_skills:
+def _parse_csv_filter(raw_items: Optional[Sequence[str]]) -> Optional[List[str]]:
+    if not raw_items:
         return None
     selected: List[str] = []
     seen = set()
-    for item in raw_skills:
+    for item in raw_items:
         for part in item.split(","):
             name = part.strip()
             if name and name not in seen:
@@ -79,45 +84,139 @@ def _parse_skills_filter(raw_skills: Optional[Sequence[str]]) -> Optional[List[s
     return selected or None
 
 
-def discover_test_files(
-    root: Path, skills_filter: Optional[Sequence[str]] = None
-) -> List[Tuple[str, Path]]:
-    """root / 'skills' 配下の test_*.py を POSIX パス昇順で収集する。"""
-    skills_dir = root / "skills"
-    if not skills_dir.is_dir():
-        raise DiscoveryError(f"skills ディレクトリが見つかりません: {skills_dir}")
+def _collect_test_files_under(base_dir: Path) -> List[Path]:
+    found: List[Path] = []
+    if not base_dir.is_dir():
+        return found
+    for path in base_dir.rglob("test_*.py"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(base_dir).parts
+        if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
+            continue
+        found.append(path)
+    return sorted(found)
 
+
+def _discover_legacy_single_plugin(
+    root: Path, parsed_skills: Optional[List[str]]
+) -> List[Tuple[str, Path]]:
+    skills_dir = root / "skills"
     available_skills = {
         d.name: d
         for d in sorted(skills_dir.iterdir(), key=lambda p: p.name)
         if d.is_dir() and not d.name.startswith(".") and d.name != "__pycache__"
     }
-
-    parsed_filter = _parse_skills_filter(skills_filter)
-    if parsed_filter is not None:
-        unknown = [name for name in parsed_filter if name not in available_skills]
+    if parsed_skills is not None:
+        unknown = [name for name in parsed_skills if name not in available_skills]
         if unknown:
             raise DiscoveryError(f"存在しないスキルが指定されました: {', '.join(unknown)}")
-        target_skills = [(name, available_skills[name]) for name in sorted(parsed_filter)]
+        target_skills = [(name, available_skills[name]) for name in sorted(parsed_skills)]
     else:
         target_skills = list(available_skills.items())
 
     discovered: List[Tuple[str, Path]] = []
     for skill_name, skill_dir in target_skills:
-        candidates: List[Path] = []
-        for path in skill_dir.rglob("test_*.py"):
-            if not path.is_file():
-                continue
-            rel_parts = path.relative_to(skill_dir).parts
-            if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
-                continue
-            candidates.append(path)
-        candidates.sort(key=lambda p: p.relative_to(root).as_posix())
-        for path in candidates:
+        for path in _collect_test_files_under(skill_dir):
             discovered.append((skill_name, path))
+    discovered.sort(key=lambda item: item[1].relative_to(root).as_posix())
+    return discovered
+
+
+def discover_test_files(
+    root: Path,
+    skills_filter: Optional[Sequence[str]] = None,
+    plugins_filter: Optional[Sequence[str]] = None,
+) -> List[Tuple[str, Path]]:
+    """plugins/*/skills/*/scripts、plugins/*/scripts、shared/** 配下の test_*.py を昇順収集する。"""
+    parsed_skills = _parse_csv_filter(skills_filter)
+    parsed_plugins = _parse_csv_filter(plugins_filter)
+
+    plugins_dir = root / "plugins"
+    if not plugins_dir.is_dir():
+        if parsed_plugins is not None:
+            raise DiscoveryError(f"plugins ディレクトリが見つかりません: {plugins_dir}")
+        if (root / "skills").is_dir():
+            return _discover_legacy_single_plugin(root, parsed_skills)
+        raise DiscoveryError(f"plugins ディレクトリが見つかりません: {plugins_dir}")
+
+    available_plugins: Dict[str, Path] = {
+        d.name: d
+        for d in sorted(plugins_dir.iterdir(), key=lambda p: p.name)
+        if d.is_dir() and not d.name.startswith(".") and d.name != "__pycache__"
+    }
+
+    if parsed_plugins is not None:
+        unknown_plugins = [name for name in parsed_plugins if name not in available_plugins]
+        if unknown_plugins:
+            raise DiscoveryError(
+                f"存在しないプラグインが指定されました: {', '.join(unknown_plugins)}"
+            )
+        target_plugins = [
+            (name, available_plugins[name]) for name in sorted(parsed_plugins)
+        ]
+    else:
+        target_plugins = list(available_plugins.items())
+
+    available_skills: Dict[str, List[Path]] = {}
+    for _, p_dir in target_plugins:
+        skills_dir = p_dir / "skills"
+        if not skills_dir.is_dir():
+            continue
+        for s_dir in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+            if s_dir.is_dir() and not s_dir.name.startswith(".") and s_dir.name != "__pycache__":
+                available_skills.setdefault(s_dir.name, []).append(s_dir)
+
+    if parsed_skills is not None:
+        unknown_skills = [name for name in parsed_skills if name not in available_skills]
+        if unknown_skills:
+            raise DiscoveryError(
+                f"存在しないスキルが指定されました: {', '.join(unknown_skills)}"
+            )
+        selected_skill_names = set(parsed_skills)
+    else:
+        selected_skill_names = None
+
+    discovered: List[Tuple[str, Path]] = []
+    for plugin_name, p_dir in target_plugins:
+        # 1. plugins/<plugin>/skills/<skill>/scripts/test_*.py
+        skills_dir = p_dir / "skills"
+        if skills_dir.is_dir():
+            for s_dir in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+                if not s_dir.is_dir() or s_dir.name.startswith(".") or s_dir.name == "__pycache__":
+                    continue
+                if selected_skill_names is not None and s_dir.name not in selected_skill_names:
+                    continue
+                scripts_dir = s_dir / "scripts"
+                for path in _collect_test_files_under(scripts_dir):
+                    discovered.append((s_dir.name, path))
+
+        # 2. plugins/<plugin>/scripts/test_*.py (スキル絞り込み未指定時)
+        if selected_skill_names is None:
+            plugin_scripts_dir = p_dir / "scripts"
+            if plugin_scripts_dir.is_dir():
+                for path in sorted(plugin_scripts_dir.glob("test_*.py")):
+                    if path.is_file():
+                        discovered.append((f"{plugin_name}/scripts", path))
+
+    # 3. shared/**/test_*.py (--plugin および --skill 未指定時)
+    if parsed_plugins is None and selected_skill_names is None:
+        shared_dir = root / "shared"
+        for path in _collect_test_files_under(shared_dir):
+            rel_parent = path.parent.relative_to(root).as_posix()
+            discovered.append((rel_parent, path))
 
     discovered.sort(key=lambda item: item[1].relative_to(root).as_posix())
     return discovered
+
+
+def _infer_plugin_label(rel_path: str) -> str:
+    parts = rel_path.split("/")
+    if len(parts) >= 2 and parts[0] == "plugins":
+        return parts[1]
+    if parts and parts[0] == "shared":
+        return "shared"
+    return ""
 
 
 def run_test_file(
@@ -148,7 +247,7 @@ def run_test_file(
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(
-        prefix="shared-skills-test-", ignore_cleanup_errors=True
+        prefix="skills4agy-test-", ignore_cleanup_errors=True
     ) as tmpdir:
         proc = subprocess.run(
             cmd,
@@ -187,6 +286,7 @@ def run_test_file(
         duration_sec=round(duration_sec, 3),
         failure_reason=failure_reason,
         output=output,
+        plugin=_infer_plugin_label(rel_path),
     )
 
 
@@ -243,16 +343,23 @@ def format_json_report(root: Path, results: Sequence[TestFileResult]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="shared-skills 全スキル横断の単体テストランナー"
+        description="skills4agy 全プラグイン横断の単体テストランナー"
     )
     parser.add_argument(
         "--root",
         type=Path,
         default=REPO_ROOT,
-        help="プラグインルートディレクトリ (既定: スクリプト位置から自動解決)",
+        help="モノレポルートディレクトリ (既定: スクリプト位置から自動解決)",
+    )
+    parser.add_argument(
+        "--plugin",
+        action="append",
+        dest="plugins",
+        help="対象プラグイン名 (複数回指定またはカンマ区切り可)",
     )
     parser.add_argument(
         "--skill",
+        "--skills",
         action="append",
         dest="skills",
         help="対象スキル名 (複数回指定またはカンマ区切り可)",
@@ -279,7 +386,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root = args.root.resolve()
 
     try:
-        test_files = discover_test_files(root, args.skills)
+        test_files = discover_test_files(root, args.skills, args.plugins)
     except DiscoveryError as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 2

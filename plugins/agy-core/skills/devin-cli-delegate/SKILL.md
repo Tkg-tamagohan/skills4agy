@@ -12,7 +12,7 @@ Antigravity の各実行基盤から外部の Devin CLI（`devin -p`）を呼び
 
 - **利用上の制約**：無料モデルの限定、自動での `--cloud -p` 実行禁止、読み取り専用限定のルールは `external-agent-devin` に委ねる。
 - **Windows シェルと文字コード**：PowerShell 5.1 の構文制限、引用崩れ、`PYTHONUTF8`、一時ファイルパスの扱いは `windows-cli-pitfalls` に委ねる。
-- **監査や並列機能の基本手順**：2 段ファンアウト監査は `repo-drift-audit`、動的ワークフローの記法は builtin の `run-workflow`、swarm の進行は builtin の `swarm` に委ねる。
+- **監査や並列機能の基本手順**：2 段ファンアウト監査は対象スキルが利用可能な場合は `repo-drift-audit`、動的ワークフローの記法は builtin の `run-workflow`、swarm の進行は builtin の `swarm` に委ねる。
 
 ## 前提と構成の現在地
 
@@ -44,7 +44,7 @@ Devin Desktop がシェル環境に `ACP_BACKEND=windsurf` を設定する場合
 また、日本語や改行、バッククォートを含むプロンプトをコマンド引数へ直接渡すと PowerShell で引用崩れを起こすため、一時ファイル（`<Artifact Directory Path>\scratch\` 配下など）へ UTF-8 で書き出して `--prompt-file` で渡す。
 `--prompt-file` に書き出す本文では背景を親の要約で伝えず、ポインタ（`#seq`、`file:L-L`、`ADR-ID`）と未加工の抜粋 5〜15 箇所を時系列順に並べ、抜粋の合計を 9,000 文字（約 4,500 トークン）以内に収める。
 抜粋は要約しないが、認証情報、トークン、接続文字列のパスワードは `[REDACTED]` へ置き換えてから書き出す（外部送信の制約はルール `external-agent-devin` に従う）。
-あわせて、回答中の主張ごとに根拠を `[file:L-L]` 形式で引用するようプロンプト末尾で求めるが、呼び出し元スキルが引用形式を定める場合（`codebase-contract-extract` の `[file:symbol_or_flag]` など）はその形式を優先する。
+あわせて、回答中の主張ごとに根拠を `[file:L-L]` 形式で引用するようプロンプト末尾で求めるが、呼び出し元スキルが引用形式を定める場合（対象スキルが利用可能な場合の `codebase-contract-extract` の `[file:symbol_or_flag]` など）はその形式を優先する。
 
 ### 3. ローカル非対話実行と出力回収
 

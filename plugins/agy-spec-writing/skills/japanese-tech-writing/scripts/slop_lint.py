@@ -3,7 +3,7 @@
 slop_lint.py - 日本語文章の AI っぽさ(LLM スロップ)機械検査スクリプト
 
 nanaism/yomiyasu (MIT License, Copyright (c) 2026 nanaism) の
-yomiyasu_lint.py を基に、shared-skills:japanese-tech-writing の
+yomiyasu_lint.py を基に、agy-spec-writing:japanese-tech-writing の
 規範と衝突しないよう改変したもの。
 ライセンス条文はスキルディレクトリの LICENSE-yomiyasu を参照。
 

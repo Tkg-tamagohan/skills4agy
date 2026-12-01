@@ -13,9 +13,9 @@ import sys
 import unittest
 import urllib.parse
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+DECISIONS_RUNTIME_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
+if str(DECISIONS_RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(DECISIONS_RUNTIME_DIR))
 
 import decision_hygiene as dh  # noqa: E402
 

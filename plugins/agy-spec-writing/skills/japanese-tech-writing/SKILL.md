@@ -155,7 +155,7 @@ AI が生成した文章や、機械検査で指摘の多い文章を書き直�
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/japanese-tech-writing/scripts/slop_diff.py" <原文ファイル> <推敲ファイル>
+python "$HOME/.gemini/config/skills4agy/plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_diff.py" <原文ファイル> <推敲ファイル>
 ```
 
 diff は文末の立場のずれのほか、文の種類の変化（type_changes）、見出しの形の変化（heading_shapes）、読点の増加（comma_increase）を候補として出す。
@@ -167,9 +167,9 @@ diff は文末の立場のずれのほか、文の種類の変化（type_changes
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/japanese-tech-writing/scripts/slop_lint.py" <対象ファイル>
+python "$HOME/.gemini/config/skills4agy/plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_lint.py" <対象ファイル>
 # パス制限に当たる場所（Artifact や .gemini 配下）を標準入力で検査する例
-python -c "import pathlib,subprocess,sys; sys.exit(subprocess.run([sys.executable,sys.argv[1],'-'],input=pathlib.Path(sys.argv[2]).read_text('utf-8'),encoding='utf-8').returncode)" "$HOME/.gemini/config/plugins/shared-skills/skills/japanese-tech-writing/scripts/slop_lint.py" <対象ファイル>
+python -c "import pathlib,subprocess,sys; sys.exit(subprocess.run([sys.executable,sys.argv[1],'-'],input=pathlib.Path(sys.argv[2]).read_text('utf-8'),encoding='utf-8').returncode)" "$HOME/.gemini/config/skills4agy/plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_lint.py" <対象ファイル>
 ```
 
 複数文書の一括検査、`.sloplintignore` による除外の管理、検出結果の読み方と対応方針は `references/slop-lint-usage.md` にまとめる。

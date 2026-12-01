@@ -18,7 +18,7 @@ The evidence below comes from the first pass and may have line offsets or false 
 <First-pass evidence pack: pointers first (#seq, file:L-L, ADR-ID), then 5-15 verbatim excerpts in chronological order (max 9,000 characters total, about 4,500 tokens). Do not paraphrase or summarize the excerpts.>
 (For preflight scan or Decision 1 pre-screening candidates, treat probabilities and labels as hints only; confirm actual lines and behavior on the current branch.)
 
-## Plan Contents (write in Japanese, following `japanese-tech-writing`)
+## Plan Contents (write in Japanese, following `japanese-tech-writing` if available)
 - Verdict (`confirmed`, `false_positive`, or `already_resolved`) with branch verification notes
 - Confirmed scope and explicit non-goals (what will NOT be changed)
 - Autonomous fixes vs. items requiring user discussion (assign each discussion item an ID and recommended option)
@@ -32,7 +32,7 @@ Do not fix or plan issues outside your assigned scope; record them in `out_of_sc
 ## Completion Criteria
 - Determine `verdict` (`confirmed`, `false_positive`, or `already_resolved`), `target_files` (POSIX relative paths, `[]` if not `confirmed`), and `provisional_ids`
 - Resolve your own `<Worker Artifact Directory>/scratch/plans/<slug>.md`, save the plan there via `write_file` (never leave plan files inside the repository), and record that concrete saved absolute path as `plan_path`
-- Return `{summary, verdict, plan_path, target_files, provisional_ids, recommendation, requires_discussion, out_of_scope_findings}` via `finish` (all JSON summary strings in Japanese, following `japanese-tech-writing`)
+- Return `{summary, verdict, plan_path, target_files, provisional_ids, recommendation, requires_discussion, out_of_scope_findings}` via `finish` (all JSON summary strings in Japanese, following `japanese-tech-writing` if available)
 ```
 
 ### `run_workflow` 用 JSON Schema 例
@@ -96,17 +96,17 @@ Confirm the target locations on the current branch before editing.
 
 ## Shared Rules
 - Create and work on dedicated branch `audit/<slug>` inside your isolated clone; never push directly to the default branch, never use `--no-verify`, and never force push
-- Write commit messages, PR titles, and PR bodies in Japanese (following `japanese-tech-writing`)
+- Write commit messages, PR titles, and PR bodies in Japanese (following `japanese-tech-writing` if available)
 - When using `gh pr create`, pass the body via `--body-file` instead of inline `--body` to avoid backtick expansion
 - Read the repository rules (`<AGENTS.md, authoritative spec docs>`) before editing
-- Follow `japanese-tech-writing` whenever writing or editing Japanese documentation
+- Follow `japanese-tech-writing` (if available) whenever writing or editing Japanese documentation
 - After code changes, run `<lint, typecheck, test commands>` and verify all pass
 - Optionally run `invariant-gate` before committing or creating a PR to check diff compliance
 - Do not fix real bugs outside your scope; report them to the parent in `notes`
 
 ## Completion Criteria
 - Commit your track's changes on `audit/<slug>`, then either create a PR or push the branch via `git push -u origin audit/<slug>` (unpushed local commits inside an isolated clone cannot be referenced directly from the parent repository) and record test results
-- Return `{summary, branch_or_pr, test_status, notes, blockers}` via `finish` (set `branch_or_pr` to the pushed remote branch or PR URL; all JSON summary strings in Japanese, following `japanese-tech-writing`)
+- Return `{summary, branch_or_pr, test_status, notes, blockers}` via `finish` (set `branch_or_pr` to the pushed remote branch or PR URL; all JSON summary strings in Japanese, following `japanese-tech-writing` if available)
 ```
 
 ### モード B プロンプト定型（`workspace="share"` のローカル専用ブランチ、または単一ワークスペースの未コミット返却）
@@ -125,14 +125,14 @@ Confirm the target locations on the current branch before editing.
 - If running in `workspace="share"` (isolated worktree sharing `.git`): commit verified edits to your worker-specific local branch `<worker_branch>` (e.g., `audit/<slug>`) for in-workflow integration, and NEVER push, create a PR, touch other branches, use `--no-verify`, or force push
 - If running sequentially in a single shared workspace: do NOT switch branches, create branches, commit, or push (leave verified edits uncommitted in the working tree for the parent)
 - Read the repository rules (`<AGENTS.md, authoritative spec docs>`) before editing
-- Follow `japanese-tech-writing` whenever writing or editing Japanese documentation
+- Follow `japanese-tech-writing` (if available) whenever writing or editing Japanese documentation
 - After code changes, run `<lint, typecheck, test commands>` and verify all pass
 - Optionally inspect your `git diff` against `invariant-gate` rules before reporting completion
 - Do not fix real bugs outside your scope; report them to the parent in `notes`
 
 ## Completion Criteria
 - In `workspace="share"`, commit on `<worker_branch>` without pushing and set `branch_or_pr` to `<worker_branch>` for the post-`parallel()` integration and verification agent in the same `run_workflow` (which merges or cherry-picks each `<worker_branch>` into an integration branch, runs integration tests, and returns `{integrated_branch, merge_status, test_status}` to the parent); in single-workspace sequential mode, leave edits uncommitted and set `branch_or_pr` to `"working-tree (uncommitted)"`
-- Return `{summary, branch_or_pr, test_status, notes, blockers}` via `finish` (list edited files and test results; write all JSON strings in Japanese, following `japanese-tech-writing`)
+- Return `{summary, branch_or_pr, test_status, notes, blockers}` via `finish` (list edited files and test results; write all JSON strings in Japanese, following `japanese-tech-writing` if available)
 ```
 
 ### `run_workflow` 用 JSON Schema 例

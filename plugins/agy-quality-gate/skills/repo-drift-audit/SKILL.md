@@ -11,17 +11,17 @@ description: 文書、スキル、テストとコードの乖離や重複を洗�
 
 ## 責任範囲の境界
 
-- **Decisions API の一般仕様と汎用バッチ CLI**：`gemini-decisions-api` に委ねる。
+- **Decisions API の一般仕様と汎用バッチ CLI**：対象スキルが利用可能な場合は `gemini-decisions-api` に委ねる。
   - 本スキルでは決定論的プリフライト CLI（`scripts/preflight_drift.py`）と、文書、残課題帳簿、第一走査候補の一次スクリーニング CLI（`scripts/screen_drift_decision1.py`）を提供する。
 - **実装差分の不変条件検査**：実装フェーズおよび統合後の `git diff` とリポジトリ内ルール文書の突合は `invariant-gate` に委ねる。
 - **不要テストの判定と整理**：テスト資産の棚卸しにおける不要テストや重複テストの判定基準、Decision 1 保護対象フィルタ（`scripts/screen_tests_decision1.py`）、統合、孤立補助コードの掃除は `test-suite-pruning` に委ねる。
-- **要協議の提示形式**：自律適用と要協議の切り分け、推奨案つき選択肢の形式は `requirements-definition` に従う。
+- **要協議の提示形式**：自律適用と要協議の切り分け、推奨案つき選択肢の形式は、対象スキルが利用可能な場合は `requirements-definition` に従う。
 - **並列実行と監視**：ワーカーの起動、ワークスペース分離、進捗待機、構造化出力の回収は builtin の `run-workflow`（`agent`、`parallel`、`phase`）または `invoke_subagent` に委ねる。
 - **トラック分割と排他ファイル境界**：実装フェーズにおけるファイルの排他割り当てとファサード化の規則は本スキル内で定める。
 - **既存設計文書がないコードベースの契約抽出**：未知ディレクトリから公開シンボル、不変条件、副作用を単発で把握したい場合は `codebase-contract-extract` に委ねる。
-- **大規模監査後のフェーズ分離と引き継ぎ**：計画採択後に実装フェーズを別セッション（`/boost` や `/swarm`）へ切り離す場合は、ルール `session-phase-split` とスキル `session-handoff` に従う。
-- **使い切ったサブエージェントの終了**：`invoke_subagent`（`research` や `self`）を利用した場合は、結果回収後にルール `subagent-cleanup` に従って `manage_subagents` で終了する。
-- **クォータ温存時の読み取り調査委任**：第一走査や計画フェーズの軽量な読み取り専用調査を外部へ逃がす場合は、`devin-cli-delegate`（既定 `swe-2-max`、同時 2 枠上限）を併用できる。
+- **大規模監査後のフェーズ分離と引き継ぎ**：計画採択後に実装フェーズを別セッション（`/boost` や `/swarm`）へ切り離す場合は、対象ルール `session-phase-split` とスキル `session-handoff` が利用可能な場合はそちらに従う。
+- **使い切ったサブエージェントの終了**：`invoke_subagent`（`research` や `self`）を利用した場合は、結果回収後に対象ルール `subagent-cleanup` が利用可能な場合はそちらに従って `manage_subagents` で終了する。
+- **クォータ温存時の読み取り調査委任**：第一走査や計画フェーズの軽量な読み取り専用調査を外部へ逃がす場合は、対象スキルが利用可能な場合は `devin-cli-delegate`（既定 `swe-2-max`、同時 2 枠上限）を併用できる。
 
 ## 走査観点
 
@@ -58,33 +58,33 @@ description: 文書、スキル、テストとコードの乖離や重複を洗�
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 # 1. キー不要の決定論的プリフライト（最初に必ず実行）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format markdown
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format candidates-json
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format markdown
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format candidates-json
 
 # 2. Decision 1 のドライラン（キー不要、チャンク構成と入力文字数の確認）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo . --dry-run --format table
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" backlog --backlog docs/BACKLOG.md --repo . --backlog-format auto --dry-run --format table
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" candidates --input candidates.json --repo . --dry-run --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo . --dry-run --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" backlog --backlog docs/BACKLOG.md --repo . --backlog-format auto --dry-run --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" candidates --input candidates.json --repo . --dry-run --format table
 
 # 3. 実 API による一次スクリーニング（GEMINI_API_KEY を参照、--backend auto）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo . --backend auto --format table
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" backlog --backlog docs/BACKLOG.md --repo . --backend auto --format table
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" candidates --input candidates.json --repo . --backend auto --format json
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo . --backend auto --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" backlog --backlog docs/BACKLOG.md --repo . --backend auto --format table
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" candidates --input candidates.json --repo . --backend auto --format json
 ```
 
 2. 計画フェーズとして、`run_workflow` の `parallel()`（または `invoke_subagent` の `research`）で各項目を 1 ワーカーへ割り当てる。
    - プロンプトは同ディレクトリの `child-prompts.md` の計画ワーカー定型を使い、現行ブランチで証拠を再検証させたうえで計画書をワーカー自身の `<Worker Artifact Directory>/scratch/plans/<slug>.md` に書かせる。
    - `finish` スキーマ（`{summary, verdict, plan_path, target_files, provisional_ids, recommendation, requires_discussion, out_of_scope_findings}`）で構造化出力を回収する。
-   - `invoke_subagent` を使った場合は結果回収後に `subagent-cleanup` へ従って終了する。
+   - `invoke_subagent` を使った場合は結果回収後に対象ルール `subagent-cleanup` が利用可能な場合は従って終了する。
 3. ワーカーから返った計画書を集約書 Artifact（`<Artifact Directory Path>/drift-audit-summary.md`）1 文書にまとめる。
    - 総表（`verdict` と `target_files` を含む）、推奨案つき要協議一覧、自律適用一覧、ワーカーの新規発見、仮採番一覧（`provisional_ids`）、実施順序と競合予測を含める。
 4. ユーザーに採択を仰ぎ、採択された項目だけを実装フェーズへ進める。
    - 計画ワーカーの出力からユーザーが採択した項目（いずれも `verdict == "confirmed"`）だけを抽出した JSON 配列を `scripts/preflight_drift.py plan-tracks`（`--plans-json` または `--stdin`、`--format` は `json` か `markdown`）へ渡し、`target_files` 連結成分（Union-Find）から排他トラック境界と `provisional_ids` 衝突候補を機械算出する。
-   - 大規模監査後に実装フェーズを別セッション（`/boost` や `/swarm`）へ切り離す場合は、`session-phase-split` と `session-handoff` に従って引き継ぐ。
+   - 大規模監査後に実装フェーズを別セッション（`/boost` や `/swarm`）へ切り離す場合は、対象ルール・スキル（`session-phase-split`、`session-handoff`）が利用可能な場合は従って引き継ぐ。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/preflight_drift.py" plan-tracks --plans-json plans.json --format markdown
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py" plan-tracks --plans-json plans.json --format markdown
 ```
 
 5. 実装フェーズでは算出済みの排他ファイル境界に沿って、採択項目を 1 ワーカー 1 トラックで並列に実装させる。

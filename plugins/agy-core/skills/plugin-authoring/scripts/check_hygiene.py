@@ -15,9 +15,21 @@ import tempfile
 from pathlib import Path
 from typing import Any, List, Optional, Pattern, Set, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import sync_shared_runtime  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
 SLOP_LINT_PATH = (
-    Path(__file__).resolve().parents[2] / "japanese-tech-writing" / "scripts" / "slop_lint.py"
+    REPO_ROOT
+    / "plugins"
+    / "agy-spec-writing"
+    / "skills"
+    / "japanese-tech-writing"
+    / "scripts"
+    / "slop_lint.py"
 )
 TEXT_EXTS = frozenset({".md", ".py", ".json", ".yml", ".yaml", ".txt"})
 EXCLUDED_WALK_DIRS = frozenset(
@@ -448,6 +460,17 @@ def check_slop_lint(
     return len(md_files), errors
 
 
+def check_shared_runtime_sync(root: Path) -> Tuple[int, List[str]]:
+    """shared/ が存在するモノレポに対して共有ランタイムの SHA-256 同期一致を検証する。"""
+    if not (root / "shared").is_dir():
+        return 0, []
+    ok, errors = sync_shared_runtime.check_sync(root)
+    total_targets = sum(
+        len(files) * len(targets) for _, files, targets in sync_shared_runtime.SYNC_MANIFEST
+    )
+    return total_targets, ([] if ok else errors)
+
+
 def run_hygiene_checks(
     root: Path = REPO_ROOT,
     *,
@@ -468,6 +491,9 @@ def run_hygiene_checks(
     if not skip_slop_lint:
         slop_count, slop_errors = check_slop_lint(root, files, tracked_only=tracked_only)
         results.append(("slop_lint --strict", slop_count, slop_errors))
+    if (root / "shared").is_dir():
+        sync_count, sync_errors = check_shared_runtime_sync(root)
+        results.append(("shared runtime sync", sync_count, sync_errors))
     return results
 
 

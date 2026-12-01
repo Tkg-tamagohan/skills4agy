@@ -1,6 +1,6 @@
 ---
 name: chrome-extension-real-input-testing
-description: MV3 Chrome 拡張を実 UI(trusted イベント)で検証するときに使用する。reload 後の再注入、ボットウォール下の DOM 検証、isolated world 制約、ミニプレイヤー、オーバーレイ座標系、修飾キー付きホイール送出、広告ブロッカー障害を扱う。設計は chrome-extensions、DevTools 基本操作は chrome-devtools に委ねる。
+description: MV3 Chrome 拡張を実 UI(trusted イベント)で検証するときに使用する。reload 後の再注入、ボットウォール下の DOM 検証、isolated world 制約、ミニプレイヤー、オーバーレイ座標系、修飾キー付きホイール送出、広告ブロッカー障害を扱う。対象スキルが利用可能な場合は設計を chrome-extensions、DevTools 基本操作を chrome-devtools に委ねる。
 ---
 
 # Chrome 拡張(MV3)を実 UI で検証する際のノウハウ
@@ -10,7 +10,7 @@ unpacked load した拡張を実スクロールや実クリック(trusted イベ
 
 ## 責任範囲の境界
 
-- 拡張のビルドや Manifest V3 の基本設計は `chrome-extensions`、DevTools MCP の基本操作や通常のページ操作は `chrome-devtools` と `browser` サブエージェントに委ねる。
+- 対象スキルが利用可能な場合は、拡張のビルドや Manifest V3 の基本設計は `chrome-extensions`、DevTools MCP の基本操作は `chrome-devtools`（および `browser` サブエージェント）に委ねる。
 - 本スキルはその先の「実イベントを対象に届ける」部分だけを扱う。
 
 ## 拡張 reload 後はテスト対象タブを必ずリロードする

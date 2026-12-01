@@ -329,6 +329,26 @@ class TestCheckHygiene(unittest.TestCase):
         rc_sub_tracked, out_sub_tracked = self.run_cli("--root", str(area), "--tracked-only")
         self.assertEqual(rc_sub_tracked, 0, out_sub_tracked)
 
+    def test_ch_11_sharedディレクトリがある場合に共有ランタイムSHA256同期を検証する(self):
+        root = self.make_repo()
+        for src_rel, filenames, _ in check_hygiene.sync_shared_runtime.SYNC_MANIFEST:
+            src_dir = root / src_rel
+            src_dir.mkdir(parents=True, exist_ok=True)
+            for fname in filenames:
+                (src_dir / fname).write_text(f"# {fname}\nVALUE = 1\n", encoding="utf-8")
+        check_hygiene.sync_shared_runtime.sync_write(root)
+
+        rc_ok, out_ok = self.run_cli("--root", str(root))
+        self.assertEqual(rc_ok, 0, out_ok)
+        self.assertIn("[PASS] shared runtime sync:", out_ok)
+
+        # 同期先を 1 バイト改変すると衛生検査が失敗する
+        dst_file = root / "plugins" / "agy-core" / "scripts" / "decision1" / "decision_common.py"
+        dst_file.write_text("# decision_common.py\nVALUE = 2\n", encoding="utf-8")
+        rc_fail, out_fail = self.run_cli("--root", str(root))
+        self.assertEqual(rc_fail, 1, out_fail)
+        self.assertIn("hash mismatch", out_fail)
+
 
 if __name__ == "__main__":
     unittest.main()

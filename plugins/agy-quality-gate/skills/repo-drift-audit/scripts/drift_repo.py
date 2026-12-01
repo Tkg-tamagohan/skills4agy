@@ -23,9 +23,13 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+_DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(_DECISIONS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_SCRIPTS_DIR))
+
+_AUDIT_RUNTIME_DIR = Path(__file__).resolve().parents[3] / "scripts" / "audit_runtime"
+if str(_AUDIT_RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(_AUDIT_RUNTIME_DIR))
 
 import argparse_flag_audit  # noqa: E402
 import decision_common  # noqa: E402
@@ -59,6 +63,9 @@ DEFAULT_DOC_GLOBS: tuple[str, ...] = (
     "CLAUDE.md",
     "docs/**/*.md",
     "skills/**/*.md",
+    "plugins/*/README.md",
+    "plugins/*/rules/**/*.md",
+    "plugins/*/skills/**/*.md",
     ".agents/skills/**/*.md",
     ".agents/rules/**/*.md",
     ".agent/rules/**/*.md",
@@ -105,7 +112,9 @@ PY_SCRIPT_REF_RE = re.compile(
     r"((?:(?:\$\{?HOME\}?|~|%[A-Za-z_][A-Za-z0-9_]*%)[/\\])?[A-Za-z0-9_./\\-]+\.py)(?![A-Za-z0-9_.-])"
 )
 HOME_SKILL_SCRIPT_RE = re.compile(
-    r"^(?i:\$(?:HOME|\{HOME\})|~|%(?:USERPROFILE|HOME)%)/(?:.+?/)?(skills/[A-Za-z0-9_.-]+/scripts/[^/\s]+)$"
+    r"^(?i:\$(?:HOME|\{HOME\})|~|%(?:USERPROFILE|HOME)%)/"
+    r"(?:(?:.+?/)?skills4agy/(plugins/[A-Za-z0-9_.-]+/(?:skills/[A-Za-z0-9_.-]+/)?scripts/[^/\s]+)"
+    r"|(?:.+?/)?(skills/[A-Za-z0-9_.-]+/scripts/[^/\s]+))$"
 )
 SHELL_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 CMD_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;)\s*")
@@ -846,11 +855,11 @@ def _is_dummy_standalone_filename(name: str) -> bool:
 
 
 def _normalize_repo_script_ref(raw_ref: str) -> str:
-    """$HOME/~/ %USERPROFILE% 配下の skills/<name>/scripts/... 参照をリポジトリ相対 POSIX へ正規化する。"""
+    """$HOME/~/ %USERPROFILE% 配下の plugins/<plugin>/... および skills/<name>/scripts/... 参照を正規化する。"""
     norm = raw_ref.strip().replace("\\", "/")
     home_match = HOME_SKILL_SCRIPT_RE.match(norm)
     if home_match:
-        return home_match.group(1)
+        return home_match.group(1) or home_match.group(2)
     while norm.startswith("./"):
         norm = norm[2:]
     return norm

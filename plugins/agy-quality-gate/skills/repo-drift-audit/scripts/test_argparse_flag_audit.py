@@ -9,9 +9,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-_SCRIPT_DIR = Path(__file__).resolve().parent
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
+_AUDIT_RUNTIME_DIR = Path(__file__).resolve().parents[3] / "scripts" / "audit_runtime"
+if str(_AUDIT_RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(_AUDIT_RUNTIME_DIR))
 
 import argparse_flag_audit as afa  # noqa: E402
 

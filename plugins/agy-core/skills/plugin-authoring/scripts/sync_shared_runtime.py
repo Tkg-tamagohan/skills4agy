@@ -50,8 +50,8 @@ def configure_utf8_stdio() -> None:
 
 
 def _normalize_text_bytes(raw: bytes) -> bytes:
-    """CRLF 改行を LF へ正規化したバイト列を返す。"""
-    return raw.replace(b"\r\n", b"\n")
+    """CRLF および単独 CR 改行を LF へ正規化したバイト列を返す。"""
+    return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
 def sha256_file(path: Path) -> str:

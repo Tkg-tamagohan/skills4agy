@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""run_all_tests.py の単体テスト (RAT-01〜RAT-06)
+"""run_all_tests.py の単体テスト (RAT-01〜RAT-07)
 
 テストケースの ID 採番と報告は rule `test-conventions` に従う。
 ID は RAT-<連番>。
 
-実行: `python skills/plugin-authoring/scripts/test_run_all_tests.py`
+実行: `python plugins/agy-core/skills/plugin-authoring/scripts/test_run_all_tests.py`
 """
 
 from __future__ import annotations
@@ -22,16 +22,18 @@ import run_all_tests
 
 
 class TestRunAllTests(unittest.TestCase):
-    """全スキル横断テストランナーの単体テスト (RAT-01〜RAT-06)"""
+    """マルチプラグイン横断テストランナーの単体テスト (RAT-01〜RAT-07)"""
 
     def make_temp_repo(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="run-all-tests-fixture-"))
-        (root / "skills").mkdir(parents=True)
+        (root / "plugins" / "agy-core" / "skills").mkdir(parents=True)
         self.addCleanup(shutil.rmtree, root, True)
         return root
 
-    def write_skill_file(self, root: Path, skill: str, rel: str, content: str) -> Path:
-        target = root / "skills" / skill / "scripts" / rel
+    def write_skill_file(
+        self, root: Path, skill: str, rel: str, content: str, *, plugin: str = "agy-core"
+    ) -> Path:
+        target = root / "plugins" / plugin / "skills" / skill / "scripts" / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return target
@@ -76,6 +78,7 @@ class TestRunAllTests(unittest.TestCase):
                 "    def test_only(self):\n"
                 "        self.assertEqual(2, 1 + 1)\n"
             ),
+            plugin="agy-quality-gate",
         )
 
         code, out, err = self.run_cli(["--root", str(root)])
@@ -94,7 +97,7 @@ class TestRunAllTests(unittest.TestCase):
         self.assertIn("0 件", out)
 
         root_none = self.make_temp_repo()
-        (root_none / "skills" / "no-tests-skill").mkdir()
+        (root_none / "plugins" / "agy-core" / "skills" / "no-tests-skill").mkdir(parents=True)
         code_none, out_none, _ = self.run_cli(["--root", str(root_none)])
         self.assertEqual(1, code_none, out_none)
         self.assertIn("0 件", out_none)
@@ -133,7 +136,7 @@ class TestRunAllTests(unittest.TestCase):
         self.assertIn("intentional failure", out)
 
     def test_RAT_04_skill_filter_and_unknown_skill_validation(self) -> None:
-        """RAT-04: --skill による絞り込みと存在しないスキル指定時の終了コード 2 を確認する。"""
+        """RAT-04: --skill / --skills による絞り込みと存在しないスキル指定時の終了コード 2 を確認する。"""
         root = self.make_temp_repo()
         for skill in ("alpha-skill", "beta-skill", "gamma-skill"):
             self.write_skill_file(
@@ -155,6 +158,11 @@ class TestRunAllTests(unittest.TestCase):
         self.assertIn("alpha-skill", out)
         self.assertIn("gamma-skill", out)
         self.assertNotIn("beta-skill", out)
+
+        code2, out2, err2 = self.run_cli(["--root", str(root), "--skills", "beta-skill"])
+        self.assertEqual(0, code2, f"stdout={out2}\nstderr={err2}")
+        self.assertIn("beta-skill", out2)
+        self.assertNotIn("alpha-skill", out2)
 
         bad_code, _, bad_err = self.run_cli(["--root", str(root), "--skill", "missing-skill"])
         self.assertEqual(2, bad_code)
@@ -183,7 +191,9 @@ class TestRunAllTests(unittest.TestCase):
         code, out, err = self.run_cli(["--root", str(root)])
         self.assertEqual(0, code, f"stdout={out}\nstderr={err}")
         self.assertFalse((root / "leaked_artifact.txt").exists())
-        self.assertFalse((root / "skills" / "dot-writer" / "scripts" / "leaked_artifact.txt").exists())
+        self.assertFalse(
+            (root / "plugins" / "agy-core" / "skills" / "dot-writer" / "scripts" / "leaked_artifact.txt").exists()
+        )
         self.assertFalse((caller_cwd / "leaked_artifact.txt").exists())
 
     def test_RAT_06_json_output_and_utf8_summary(self) -> None:
@@ -211,7 +221,50 @@ class TestRunAllTests(unittest.TestCase):
         self.assertEqual(1, payload["passed_files"])
         self.assertEqual(0, payload["failed_files"])
         self.assertEqual("utf8-skill", payload["results"][0]["skill"])
+        self.assertEqual("agy-core", payload["results"][0]["plugin"])
         self.assertIn("日本語ログ出力", payload["results"][0]["output"])
+
+    def test_RAT_07_discovers_plugin_scripts_and_shared_and_filters_by_plugin(self) -> None:
+        """RAT-07: plugins/*/scripts と shared/** を発見し --plugin で絞り込める。"""
+        root = self.make_temp_repo()
+        self.write_skill_file(
+            root,
+            "core-skill",
+            "test_core.py",
+            "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            plugin="agy-core",
+        )
+        guard_test = root / "plugins" / "agy-quality-gate" / "scripts" / "test_guard.py"
+        guard_test.parent.mkdir(parents=True, exist_ok=True)
+        guard_test.write_text(
+            "import unittest\nclass G(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        shared_test = root / "shared" / "decision1_runtime" / "test_shared.py"
+        shared_test.parent.mkdir(parents=True, exist_ok=True)
+        shared_test.write_text(
+            "import unittest\nclass S(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+
+        code_all, out_all, err_all = self.run_cli(["--root", str(root)])
+        self.assertEqual(0, code_all, f"stdout={out_all}\nstderr={err_all}")
+        self.assertIn("3 ファイル / 3 件 (PASS 3, FAIL 0)", out_all)
+        self.assertIn("plugins/agy-quality-gate/scripts/test_guard.py", out_all)
+        self.assertIn("shared/decision1_runtime/test_shared.py", out_all)
+
+        code_qg, out_qg, err_qg = self.run_cli(
+            ["--root", str(root), "--plugin", "agy-quality-gate"]
+        )
+        self.assertEqual(0, code_qg, f"stdout={out_qg}\nstderr={err_qg}")
+        self.assertIn("1 ファイル / 1 件", out_qg)
+        self.assertIn("test_guard.py", out_qg)
+        self.assertNotIn("test_core.py", out_qg)
+        self.assertNotIn("test_shared.py", out_qg)
+
+        bad_code, _, bad_err = self.run_cli(["--root", str(root), "--plugin", "no-such-plugin"])
+        self.assertEqual(2, bad_code)
+        self.assertIn("no-such-plugin", bad_err)
 
 
 if __name__ == "__main__":

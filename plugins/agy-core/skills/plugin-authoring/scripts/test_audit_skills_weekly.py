@@ -52,8 +52,8 @@ def _build_fixture_repo(repo: Path) -> None:
         "description: α処理を実行するときに使用する。共有補助は beta-helper に委ねる。\n"
         "---\n\n# αスキル\n\n## 責任範囲の境界\n\n- 詳細設定は `beta-helper` に委ねる。\n\n"
         "## 手順\n\n```powershell\n"
-        "python \"$HOME/.gemini/config/plugins/shared-skills/skills/alpha-skill/scripts/run_alpha.py\" --real-flag --only-b --ghost-flag\n"
-        "python \"$HOME/.gemini/config/plugins/shared-skills/skills/alpha-skill/scripts/other_alpha.py\" --only-b\n"
+        "python \"$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/alpha-skill/scripts/run_alpha.py\" --real-flag --only-b --ghost-flag\n"
+        "python \"$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/alpha-skill/scripts/other_alpha.py\" --only-b\n"
         "```\n",
     )
     _write_text(
@@ -200,7 +200,7 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                         {
                             "name": "read_file",
                             "args": {
-                                "Path": "$HOME/.gemini/config/plugins/shared-skills/skills/manual-heavy/SKILL.md"
+                                "Path": "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/manual-heavy/SKILL.md"
                             },
                         }
                     ],
@@ -858,14 +858,16 @@ class TestAuditSkillsWeekly(unittest.TestCase):
     def test_no_pycache_written_and_git_no_optional_locks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            copied_scripts = root / "skills" / "plugin-authoring" / "scripts"
+            copied_scripts = (
+                root / "plugins" / "agy-core" / "skills" / "plugin-authoring" / "scripts"
+            )
             copied_scripts.mkdir(parents=True)
             shutil.copy2(SCRIPT_DIR / "audit_skills_weekly.py", copied_scripts / "audit_skills_weekly.py")
             shutil.copy2(SCRIPT_DIR / "check_plugin.py", copied_scripts / "check_plugin.py")
-            copied_drift_scripts = root / "skills" / "repo-drift-audit" / "scripts"
+            copied_drift_scripts = root / "plugins" / "agy-core" / "scripts" / "audit_runtime"
             copied_drift_scripts.mkdir(parents=True)
             shutil.copy2(
-                SCRIPT_DIR.parents[1] / "repo-drift-audit" / "scripts" / "argparse_flag_audit.py",
+                SCRIPT_DIR.parents[2] / "scripts" / "audit_runtime" / "argparse_flag_audit.py",
                 copied_drift_scripts / "argparse_flag_audit.py",
             )
             _build_fixture_repo(root)
@@ -1037,6 +1039,152 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                     "tool_b.py:--bogus-inline",
                 ],
             )
+
+    def test_multi_plugin_monorepo_inventory_hooks_and_usage_origin(self) -> None:
+        """4プラグイン構成でのインベントリ収集、hooks.json、および新旧パス分類を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "skills4agy_prod"
+            app = root / "app"
+            prod.mkdir(parents=True)
+
+            core = repo / "plugins" / "agy-core"
+            _write_text(
+                core / "plugin.json",
+                json.dumps({"name": "agy-core", "version": "0.8.0", "description": "core"}),
+            )
+            _write_text(core / "rules" / "AGENTS.md", "# AGENTS.md\n\n## 共通\n\n- 規約\n")
+            _write_text(
+                core / "rules" / "core-rule.md",
+                "---\ntrigger: model_decision\ndescription: コア規則\n---\n\n# コア\n\n## 手順\n\n1. 実施\n\n## 対象外\n\n- なし\n",
+            )
+            _write_text(
+                core / "skills" / "core-skill" / "SKILL.md",
+                "---\nname: core-skill\ndescription: コアスキル\n---\n\n# コア\n",
+            )
+
+            qg = repo / "plugins" / "agy-quality-gate"
+            _write_text(
+                qg / "plugin.json",
+                json.dumps({"name": "agy-quality-gate", "version": "0.8.0", "description": "qg"}),
+            )
+            _write_text(
+                qg / "skills" / "gate-skill" / "SKILL.md",
+                "---\nname: gate-skill\ndescription: ゲートスキル\n---\n\n# ゲート\n",
+            )
+            _write_text(
+                qg / "hooks.json",
+                json.dumps(
+                    {
+                        "decision1-pretool-guard": {
+                            "enabled": True,
+                            "PreToolUse": [
+                                {
+                                    "matcher": "run_command",
+                                    "hooks": [
+                                        {
+                                            "type": "command",
+                                            "command": "python scripts/pretool_guard.py",
+                                            "timeout": 15,
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    }
+                ),
+            )
+
+            # _classify_path_origin: 新本番・旧本番互換・相対パスの分類
+            self.assertEqual(
+                asw._classify_path_origin(
+                    "$home/.gemini/config/skills4agy/plugins/agy-core/skills/core-skill/SKILL.md".lower(),
+                    prod_roots=(),
+                    repo_roots=(),
+                    same_root=False,
+                ),
+                "usage",
+            )
+            self.assertEqual(
+                asw._classify_path_origin(
+                    "/users/u/.gemini/config/plugins/shared-skills/skills/core-skill/SKILL.md",
+                    prod_roots=(),
+                    repo_roots=(),
+                    same_root=False,
+                ),
+                "usage",
+            )
+            self.assertEqual(
+                asw._classify_path_origin(
+                    "plugins/agy-core/skills/core-skill/SKILL.md",
+                    prod_roots=(),
+                    repo_roots=(),
+                    same_root=False,
+                ),
+                "maintenance",
+            )
+            self.assertEqual(
+                asw._classify_path_origin(
+                    "plugins/agy-core/skills/core-skill/SKILL.md",
+                    prod_roots=(),
+                    repo_roots=(),
+                    same_root=True,
+                ),
+                "usage",
+            )
+
+            s_log = app / "brain" / "sess-multi" / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_text(
+                s_log,
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "2026-11-26T10:00:00Z",
+                                "tool_calls": [
+                                    {
+                                        "name": "read_file",
+                                        "args": {
+                                            "Path": "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/core-skill/SKILL.md"
+                                        },
+                                    },
+                                    {
+                                        "name": "read_file",
+                                        "args": {
+                                            "Path": "C:/Users/u/.gemini/config/plugins/shared-skills/skills/gate-skill/SKILL.md"
+                                        },
+                                    },
+                                ],
+                            }
+                        )
+                    ]
+                )
+                + "\n",
+            )
+
+            rep = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=asw.parse_iso_datetime("2026-11-27T12:00:00Z"),
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+            self.assertEqual(rep["budget"]["skill_count"], 2)
+            self.assertEqual(rep["budget"]["rule_count"], 1)
+            self.assertEqual(rep["budget"]["agents_md"]["path"], "plugins/agy-core/rules/AGENTS.md")
+            self.assertTrue(rep["coupling_and_hooks"]["hooks_exists"])
+            self.assertEqual(
+                rep["coupling_and_hooks"]["hooks"][0]["commands"],
+                ["python scripts/pretool_guard.py"],
+            )
+            by_name = {r["name"]: r for r in rep["skills"]}
+            self.assertEqual(by_name["core-skill"]["usage_7d"], 1)
+            self.assertEqual(by_name["gate-skill"]["usage_7d"], 1)
 
 
 if __name__ == "__main__":

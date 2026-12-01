@@ -22,7 +22,7 @@ import zlib
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 PRESET_PATH = SKILL_DIR / "presets" / "ui_visual_check.json"
-DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(DECISIONS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(DECISIONS_SCRIPTS_DIR))
 

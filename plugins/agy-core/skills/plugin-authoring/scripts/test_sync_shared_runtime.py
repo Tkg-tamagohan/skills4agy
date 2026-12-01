@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sync_shared_runtime.py の単体テスト (SSR-01〜SSR-05)。
+"""sync_shared_runtime.py の単体テスト (SSR-01〜SSR-06)。
 
 テストケースの ID 採番と報告は rule `test-conventions` に従う。
 実行: `python plugins/agy-core/skills/plugin-authoring/scripts/test_sync_shared_runtime.py`
@@ -18,8 +18,11 @@ from typing import List, Tuple
 import sync_shared_runtime
 
 
-def _create_shared_sources(root: Path, *, use_crlf: bool = False) -> None:
-    newline = "\r\n" if use_crlf else "\n"
+def _create_shared_sources(
+    root: Path, *, use_crlf: bool = False, newline: str | None = None
+) -> None:
+    if newline is None:
+        newline = "\r\n" if use_crlf else "\n"
     for src_dir_rel, filenames, _ in sync_shared_runtime.SYNC_MANIFEST:
         src_dir = root / src_dir_rel
         src_dir.mkdir(parents=True, exist_ok=True)
@@ -33,12 +36,14 @@ def _create_shared_sources(root: Path, *, use_crlf: bool = False) -> None:
 
 
 class TestSyncSharedRuntime(unittest.TestCase):
-    """共有ランタイム同期機構の単体テスト (SSR-01〜SSR-05)。"""
+    """共有ランタイム同期機構の単体テスト (SSR-01〜SSR-06)。"""
 
-    def make_temp_repo(self, *, use_crlf: bool = False) -> Path:
+    def make_temp_repo(
+        self, *, use_crlf: bool = False, newline: str | None = None
+    ) -> Path:
         root = Path(tempfile.mkdtemp(prefix="sync-shared-runtime-test-"))
         self.addCleanup(shutil.rmtree, root, True)
-        _create_shared_sources(root, use_crlf=use_crlf)
+        _create_shared_sources(root, use_crlf=use_crlf, newline=newline)
         return root
 
     def run_cli(self, *args: str) -> Tuple[int, str]:
@@ -143,6 +148,22 @@ class TestSyncSharedRuntime(unittest.TestCase):
         ok_after, msgs_after = sync_shared_runtime.check_sync(root)
         self.assertTrue(ok_after)
         self.assertEqual(msgs_after, [])
+
+    def test_ssr_06_lone_cr_source_passes_check_after_write(self) -> None:
+        """SSR-06: 原本が単独 CR (\\r) 改行でも --write 後の同期先が LF 化され --check が終了コード 0 で通る。"""
+        root = self.make_temp_repo(newline="\r")
+        rc_write, out_write = self.run_cli("--root", str(root), "--write")
+        self.assertEqual(rc_write, 0, out_write)
+
+        for _, filenames, targets in sync_shared_runtime.SYNC_MANIFEST:
+            for target_rel in targets:
+                for filename in filenames:
+                    dst = root / target_rel / filename
+                    self.assertNotIn(b"\r", dst.read_bytes(), f"CR found in {dst}")
+
+        rc_check, out_check = self.run_cli("--root", str(root), "--check")
+        self.assertEqual(rc_check, 0, out_check)
+        self.assertIn("[PASS] shared runtime sync verified (14 target file(s)).", out_check)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 # Windows 向けパッケージングとインストーラ実装の罠
 
 Windows 向けアプリケーションのインストーラ生成、配布スクリプトのテスト、アクセス制御、および導入失敗時の復旧で踏む環境依存の罠と対策をまとめる。
-`run_command` やローカル CLI 実行における基本のシェル罠、PowerShell 5.1/7 混在環境での `PSModulePath` 除去と `Microsoft.PowerShell.Security.psd1` 明示読込、および `MethodInvocationException.InnerException` 連鎖展開の基本手順は `windows-cli-pitfalls` を参照する。
+`run_command` やローカル CLI 実行における基本のシェル罠、PowerShell 5.1/7 混在環境での `PSModulePath` 除去と `Microsoft.PowerShell.Security.psd1` 明示読込、および `MethodInvocationException.InnerException` 連鎖展開の基本手順は、対象スキルが利用可能な場合は `windows-cli-pitfalls` を参照する。
 
 ## インストーラ生成と PowerShell 連携の境界
 
 - NSIS（`makensis`）などのインストーラ生成では、バージョン番号や入力ディレクトリをマクロ引数で明示注入し、出力インストーラは作業ツリー外の一時ディレクトリ（ランナー一時領域等）へ出力してから配布物ディレクトリへ集約する。
-- インストーラから 64 ビット Windows PowerShell 5.1 を起動して ACL 設定やファイル置換を実行するときは、親プロセスが PowerShell 7 系であっても `Get-Acl` や `Set-Acl` とファイルロック再試行が破綻しないよう、`windows-cli-pitfalls` が定める `PSModulePath` の PS 6/7 パス除去、セキュリティモジュール明示読込、および `.InnerException` 連鎖展開をインストーラ用スクリプト冒頭とリトライ補助関数へ必ず組み込む。
+- インストーラから 64 ビット Windows PowerShell 5.1 を起動して ACL 設定やファイル置換を実行するときは、親プロセスが PowerShell 7 系であっても `Get-Acl` や `Set-Acl` とファイルロック再試行が破綻しないよう、`windows-cli-pitfalls`（利用可能な場合）が定める `PSModulePath` の PS 6/7 パス除去、セキュリティモジュール明示読込、および `.InnerException` 連鎖展開をインストーラ用スクリプト冒頭とリトライ補助関数へ必ず組み込む。
 
 ## SDDL と SID による ACL 保護
 
@@ -41,7 +41,7 @@ if (-not $hasExpectedSid) {
 
 ## 原則
 
-- インストーラ生成物は一時領域へステージングし、呼び出す PowerShell 5.1 スクリプトには `windows-cli-pitfalls` のモジュール分離と例外展開を組み込む。
+- インストーラ生成物は一時領域へステージングし、呼び出す PowerShell 5.1 スクリプトには `windows-cli-pitfalls`（利用可能な場合）のモジュール分離と例外展開を組み込む。
 - ACL の設定と検証には表示名ではなく SDDL の SID 正規表現を用い、Entra ID やドメイン端末の差異を吸収する。
 - 導入失敗時のロールバックと既定アンインストールのデータ保全範囲を分け、共有ログのハンドル解放とユーザー別領域の対象外境界を明記する。
 - 配布スクリプトの単体テストは `windows-latest` 上で厳格警告付きにより実行する。

@@ -232,9 +232,13 @@ class DriftRepoTests(unittest.TestCase):
             )
 
     def test_DRR_06_missing_path_hints_fenced_script_lines(self) -> None:
-        """DRR-06: フェンスコードブロック内のスクリプト実行行と $HOME/.../skills/ 形式を検出し、-m/-c や地の文例示は除外する。"""
+        """DRR-06: フェンスコードブロック内のスクリプト実行行と $HOME/.../plugins|skills/ 形式を検出し、-m/-c や地の文例示は除外する。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "plugins" / "agy-core" / "skills" / "alpha" / "scripts").mkdir(parents=True)
+            (root / "plugins" / "agy-core" / "skills" / "alpha" / "scripts" / "ok.py").write_text(
+                "pass\n", encoding="utf-8"
+            )
             (root / "skills" / "alpha" / "scripts").mkdir(parents=True)
             (root / "skills" / "alpha" / "scripts" / "ok.py").write_text("pass\n", encoding="utf-8")
             (root / "scripts").mkdir()
@@ -243,8 +247,11 @@ class DriftRepoTests(unittest.TestCase):
             doc_text = (
                 "```bash\n"
                 "python -B skills/alpha/scripts/ok.py --dry-run\n"
-                'python "$HOME/.gemini/config/plugins/shared-skills/skills/alpha/scripts/ok.py"\n'
-                'python3 "$HOME/.gemini/config/plugins/shared-skills/skills/alpha/scripts/missing_home.py" --flag\n'
+                'python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/alpha/scripts/ok.py"\n'
+                'python3 "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/alpha/scripts/missing_home.py" --flag\n'
+                'python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/scripts/missing_guard.py" --dry-run\n'
+                'python "$HOME/.gemini/config/plugins/legacy-plugin/skills/alpha/scripts/ok.py"\n'
+                'python3 "$HOME/.gemini/config/plugins/legacy-plugin/skills/alpha/scripts/missing_legacy.py" --flag\n'
                 "py scripts/missing_py.py\n"
                 "bash scripts/helper.sh\n"
                 "sh scripts/missing_sh.sh\n"
@@ -261,10 +268,12 @@ class DriftRepoTests(unittest.TestCase):
             self.assertEqual(
                 hints,
                 [
+                    "plugins/agy-core/skills/alpha/scripts/missing_home.py",
+                    "plugins/agy-quality-gate/scripts/missing_guard.py",
                     "scripts/missing_ps.ps1",
                     "scripts/missing_py.py",
                     "scripts/missing_sh.sh",
-                    "skills/alpha/scripts/missing_home.py",
+                    "skills/alpha/scripts/missing_legacy.py",
                 ],
             )
 
@@ -433,10 +442,10 @@ class DriftRepoTests(unittest.TestCase):
         self.assertIn("[REDACTED]", err_buf.getvalue())
 
     def test_DRR_10_home_skill_ref_detects_missing_flags(self) -> None:
-        """DRR-10: $HOME/.../skills/<name>/scripts/<file.py> 形式のみの文書でも不在フラグを検出する。"""
+        """DRR-10: $HOME/.../skills4agy/plugins/... および従来 $HOME/.../skills/<name>/scripts/<file.py> 形式で不在フラグを検出する。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sdir = root / "skills" / "demo" / "scripts"
+            sdir = root / "plugins" / "agy-core" / "skills" / "demo" / "scripts"
             sdir.mkdir(parents=True)
             (sdir / "script.py").write_text(
                 "import argparse\n"
@@ -446,15 +455,24 @@ class DriftRepoTests(unittest.TestCase):
                 "d.add_argument('--repo')\n",
                 encoding="utf-8",
             )
+            legacy_dir = root / "skills" / "legacy" / "scripts"
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / "legacy.py").write_text(
+                "import argparse\np = argparse.ArgumentParser()\np.add_argument('--ok')\n",
+                encoding="utf-8",
+            )
             doc_text = (
                 "```bash\n"
-                'python "$HOME/.gemini/config/plugins/shared-skills/skills/demo/scripts/script.py" docs --bogus\n'
+                'python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/demo/scripts/script.py" docs --bogus\n'
+                'python "$HOME/.gemini/config/plugins/other-plugin/skills/legacy/scripts/legacy.py" --legacy-bogus\n'
                 "```\n"
             )
             ctx = dr.collect_repo_context(root, 0)
             self.assertEqual(
-                dr.extract_missing_flag_hints(doc_text, "skills/demo/SKILL.md", ctx),
-                ["script.py:--bogus"],
+                dr.extract_missing_flag_hints(
+                    doc_text, "plugins/agy-core/skills/demo/SKILL.md", ctx
+                ),
+                ["legacy.py:--legacy-bogus", "script.py:--bogus"],
             )
 
     def test_DRR_11_unstaged_deleted_tracked_file_detected_as_missing(self) -> None:

@@ -1,6 +1,6 @@
 ---
 name: gemini-decisions-api
-description: Gemini Decision 1 によるゼロ出力トークンの確率判定とローカル CLI を扱う。Decisions API の組み込み、質問設計、バッチ判定やドライランを行うときに使用する。不変条件検査は invariant-gate、生成や構造化出力は gemini-api-dev、音声映像は gemini-live-api-dev、動画は gemini-omni-flash-api に委ねる。
+description: Gemini Decision 1 によるゼロ出力トークンの確率判定とローカル CLI を扱う。Decisions API の組み込み、質問設計、バッチ判定やドライランを行うときに使用する。不変条件検査は対象スキルが利用可能な場合は invariant-gate、生成や構造化出力は gemini-api-dev、音声映像は gemini-live-api-dev、動画は gemini-omni-flash-api に委ねる。
 ---
 
 # Gemini Decision 1（Decisions API）の実装と運用
@@ -20,7 +20,7 @@ Decisions API は共有入力に対して型付きの質問マップを 1 回の
 
 ## 責任範囲の境界
 
-- **git diff とリポジトリ内ルール文書の突合による不変条件の自動検査**：`invariant-gate` に委ねる。
+- **git diff とリポジトリ内ルール文書の突合による不変条件の自動検査**：対象スキルが利用可能な場合は `invariant-gate` に委ねる。
 - **テキスト生成、要約、構造化抽出、関数呼び出し**：`gemini-api-dev`（Interactions API）に委ねる。
 - **双方向音声と映像のリアルタイム処理**：`gemini-live-api-dev`（Live API）に委ねる。
 - **動画の生成と編集**：`gemini-omni-flash-api` に委ねる。
@@ -74,7 +74,7 @@ API は評価前に選択肢キーを UTF-8 バイト順で整列し、確率が
 - **NG**：HTTP 200 だけを見て `response["answers"]["key"]` を直接参照し、`KeyError` で落とす。
 - **OK**：HTTP 400 の JSON `error.code`（`safety`、`prohibited_content`、`blocklist`、`image_safety`、`content_blocked`）と、HTTP 200 の `prompt_feedback.block_reason`（`answers` は空）の両方を検査してフォールバック処理へ渡す。
 
-## 同梱 CLI（`scripts/run_decisions.py`）の使い方
+## 同梱 CLI（`plugins/agy-core/scripts/decision1/run_decisions.py`）の使い方
 
 Python 標準ライブラリのみで動作し、送信前のスキーマ検証、`--dry-run`、信頼度閾値によるエスカレーション判定、表形式出力を備える。
 API キーは環境変数 `GEMINI_API_KEY` からのみ読み取り、CLI 引数では受け取らない。
@@ -83,7 +83,7 @@ API キーは環境変数 `GEMINI_API_KEY` からのみ読み取り、CLI 引数
 ```powershell
 # 1. API キー未設定でも可能なドライラン（事前バリデーションとペイロード確認）
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/run_decisions.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/scripts/decision1/run_decisions.py" `
   --text "注文した青いマグカップが割れて届きました。" `
   --noul "is_damaged=商品は破損して届きましたか？" `
   --choice "queue=どの窓口へ振り分けますか？|billing:請求や返金|replacements:破損や誤配送の交換|other:その他" `
@@ -91,18 +91,18 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/s
 
 # 2. 実 API 呼び出し（--min-confidence 未満の回答に needs_escalation を付与）
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/run_decisions.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/scripts/decision1/run_decisions.py" `
   --text-file ticket.txt --media photo.jpg --resolution low `
   --questions questions.json --min-confidence 0.75 --format table
 ```
 
-### ハイブリッド PreToolUse ガード（`scripts/pretool_guard.py`）
+### ハイブリッド PreToolUse ガード（`plugins/agy-quality-gate/scripts/pretool_guard.py`）
 
-プラグインルートの `hooks.json`（キー名 `decision1-pretool-guard`、`"enabled": true`）は、`run_command` 実行前に `scripts/pretool_guard.py` を呼び出す。
+`agy-quality-gate` プラグインが有効な環境では、`plugins/agy-quality-gate/hooks.json`（キー名 `decision1-pretool-guard`、`"enabled": true`）が `run_command` 実行前に `scripts/pretool_guard.py` を呼び出す。
 第 1 段の決定論的ローカル判定が純粋な読み取り、単体テスト、および厳格条件を満たす `origin` 非保護ブランチへの明示的な通常 push（`git push origin <branch>` 等）を即時 `allow`、破壊的操作（force push、既定ブランチ push、`--delete` / `:branch` / `--mirror` 等）を `force_ask`、機密ファイルや `env:` ドライブの外部送信を `deny` で処理し、境界上の曖昧なコマンドだけを機密マスク後に第 2 段の Decision 1 判定へ渡す。
 引数を省略した `git push` 単体や `git push origin HEAD` はコマンド文字列から対象ブランチを確定できないため意図的に第 1 段ホワイトリスト外とし、第 2 段判定（要確認）へ送る。
 第 1 段のホワイトリスト判定では、`PYTHONUTF8` や `PYTHONIOENCODING` などの安全な定数リテラル環境変数プレフィックス、ローカル FS パス限定の `Set-Location` / `cd` 類（PSDrive、UNC パス、ワイルドカード、`.ssh` や `.aws` 等の機密ディレクトリを除外）、PowerShell 5.1 の定型 fail-fast ガード（`if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` 等）、`;` と `&&` とクォート外改行による許可コマンドの単純連結（最大 20 セグメント、クォート内改行と行継続 `\` は拒否）、および `python -B -m unittest` などの無害な短縮フラグを許容する。
-さらに、`python` によるプラグイン内検証と PR 運用のスクリプト（`check_plugin.py`、`check_hygiene.py`、`run_all_tests.py`、`check_invariants_decision1.py`、`check_devin_review.py`、`pr_guardrails.py`、`triage_decision1.py`、`pr_ops.py`、`slop_lint.py`、`slop_diff.py`、および `skills/*/scripts/test_*.py`）は、実パス解決とシンボリックリンクやリパースポイントの拒否を前提に稼働プラグイン自身または同一 `origin` 作業クローン配下に限り即時 `allow` とする（`--output` は安全一時領域または `scratch/` 配下に限定し、`python -c` や `python -` は引き続き拒否）。
+さらに、`python` によるプラグイン内検証と PR 運用のスクリプト（`plugins/agy-core/skills/plugin-authoring/scripts/{check_plugin.py,check_hygiene.py,run_all_tests.py,sync_shared_runtime.py}` 等、および `plugins/<plugin>/(skills/<skill>/)?scripts/test_*.py`）は、実パス解決とシンボリックリンクやリパースポイントの拒否を前提に稼働クローン自身または同一 `origin` 作業クローン配下に限り即時 `allow` とする（`--output` は安全一時領域または `scratch/` 配下に限定し、`python -c` や `python -` は引き続き拒否）。
 また、読み取り専用の `gh`（`gh pr view/checks/list/diff/status`、`gh run list/view`、`gh auth status`、ただし `--web`/`-w`/`--show-token` 等を除く）、`--body-file`/`-F` 限定かつ秘密情報非混入の PR 書き込み（`gh pr create/edit/comment`）、および安全な PR 用 `git` 操作（`fetch`、`checkout` や `switch` によるブランチ切替と新規作成、`pull --ff-only origin <branch>`、明示ファイルのみの `add`、`commit -m`/`-F`）を第 1 段で即時 `allow` とし、`gh pr merge` と `gh api` 単体は第 2 段確認を維持する。
 さらに、実行元の会話がランタイム管理情報から `/teamwork` 配下のサブエージェントと判定された場合は、機密の外部送信（`deny`）、平文認証情報や保護外 `git push` を含む破壊的操作（`force_ask`、ただし安全な一時ディレクトリやキャッシュ削除を除く）を通過したコマンドを第 1 段で即時 `allow` とし、第 2 段確認による停止を防ぐ。
 また、`rg` の引用符内正規表現に含まれる `|`、`<`、`>` はシェル演算子として誤分割せず、第 1 段ホワイトリストでそのまま `allow` とする。
@@ -111,14 +111,14 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/s
 API キー未設定や通信障害時は `ask` へ安全にフォールバックする。
 
 ```powershell
-# ドライラン確認（API キー不要）
+# ドライラン確認（API キー不要、plugins/agy-quality-gate 配下で実行）
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/pretool_guard.py" --dry-run --command "git status"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/pretool_guard.py" --dry-run --command "git push --force origin feature"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/pretool_guard.py" --dry-run --command "npm run deploy"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/scripts/pretool_guard.py" --dry-run --command "git status"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/scripts/pretool_guard.py" --dry-run --command "git push --force origin feature"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/scripts/pretool_guard.py" --dry-run --command "npm run deploy"
 ```
 
-フックを一時停止したい場合は `hooks.json` の `"enabled"` を `false` へ切り替え、設定変更後は事前にドライランで判定結果を確認する。
+フックを一時停止したい場合は `plugins/agy-quality-gate/hooks.json` の `"enabled"` を `false` へ切り替え、設定変更後は事前にドライランで判定結果を確認する。
 
 ## Interactions API（Structured Outputs）との使い分け
 

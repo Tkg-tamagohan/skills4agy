@@ -23,7 +23,7 @@ import sys
 from typing import Iterable, Sequence
 
 _DECISIONS_SCRIPTS_DIR = (
-    Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+    Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 )
 if str(_DECISIONS_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_SCRIPTS_DIR))

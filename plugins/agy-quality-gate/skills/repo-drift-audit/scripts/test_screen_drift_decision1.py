@@ -28,7 +28,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-_DECISIONS_DIR = Path(__file__).resolve().parents[2] / "gemini-decisions-api" / "scripts"
+_DECISIONS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(_DECISIONS_DIR) not in sys.path:
     sys.path.insert(0, str(_DECISIONS_DIR))
 
@@ -395,6 +395,10 @@ class DocsModeTests(unittest.TestCase):
                 "skills/demo/guidelines.md",
                 "skills/demo/references/api-reference.md",
                 "skills/japanese-tech-writing/references/slop-catalog.md",
+                "plugins/demo/README.md",
+                "plugins/demo/rules/r6.md",
+                "plugins/demo/skills/sub/SKILL.md",
+                "plugins/agy-spec-writing/skills/japanese-tech-writing/references/slop-catalog.md",
                 ".agents/skills/helper/notes.md",
                 ".agents/rules/r1.md",
                 ".agent/rules/r2.md",
@@ -423,6 +427,9 @@ class DocsModeTests(unittest.TestCase):
                     "skills/demo/SKILL.md",
                     "skills/demo/guidelines.md",
                     "skills/demo/references/api-reference.md",
+                    "plugins/demo/README.md",
+                    "plugins/demo/rules/r6.md",
+                    "plugins/demo/skills/sub/SKILL.md",
                     ".agents/skills/helper/notes.md",
                     ".agents/rules/r1.md",
                     ".agent/rules/r2.md",
@@ -434,6 +441,10 @@ class DocsModeTests(unittest.TestCase):
             self.assertEqual(selected, expected)
             self.assertNotIn("CHANGELOG.md", selected)
             self.assertNotIn("skills/japanese-tech-writing/references/slop-catalog.md", selected)
+            self.assertNotIn(
+                "plugins/agy-spec-writing/skills/japanese-tech-writing/references/slop-catalog.md",
+                selected,
+            )
 
     def test_SDD_17_explicit_paths_allows_slop_catalog(self) -> None:
         """SDD-17: 既定モードで除外される slop-catalog.md を明示的な --paths 指定で選択できる。"""

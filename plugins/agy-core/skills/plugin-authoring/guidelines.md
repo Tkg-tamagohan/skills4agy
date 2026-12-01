@@ -1,16 +1,16 @@
 # ルールとスキルの作成指針
 
-`shared-skills` プラグインに置くルールとスキルは、Antigravity のセッションに読み込まれてコンテキストを消費する。
+`skills4agy` の各プラグイン（`agy-core`、`agy-quality-gate`、`agy-spec-writing`、`agy-web-cloud`）に置くルールとスキルは、Antigravity のセッションに読み込まれてコンテキストを消費する。
 常時読み込まれるものが増えるほど、どのセッションでも無関係な指示を抱えることになり、必要なときにだけ読まれるものが細かく割れるほど、読むべき状況の判定が増えて取りこぼしが起きる。
 この指針は、その両方を避けるために、置き場所、粒度、構成、運用の基準を定める。
 
 ## 置き場所の判断
 
-このプラグインには三つの置き場所があり、読み込まれ方が異なる。
+このリポジトリのプラグイン群には三つの置き場所があり、読み込まれ方が異なる。
 
-- **rules/AGENTS.md**：全セッションに常時読み込まれ、本文の全体が毎回コンテキストに入る。
-- **rules/<name>.md**：`trigger: model_decision` の rule で、セッションには description だけが常時示され、モデルが状況に合うと判断したときに本文を読む。
-- **skills/<name>/SKILL.md**：スキルで、名前と description が常時示され、呼び出されたときに本文と補助ファイルを読む。
+- **plugins/agy-core/rules/AGENTS.md**：`agy-core` が有効な全セッションに常時読み込まれ、本文の全体が毎回コンテキストに入る。
+- **plugins/<plugin>/rules/<name>.md**：`trigger: model_decision` の rule で、セッションには description だけが常時示され、モデルが状況に合うと判断したときに本文を読む。
+- **plugins/<plugin>/skills/<name>/SKILL.md**：スキルで、名前と description が常時示され、呼び出されたときに本文と補助ファイルを読む。
 
 このほかに、作業対象リポジトリ内の `.agents/skills/`、`.agents/rules/`、または `AGENTS.md` という置き場所がある。
 そのリポジトリの事情に依存する内容は、共有プラグインではなくそちらに置く。
@@ -20,19 +20,19 @@
 | 問い | 置き場所 |
 | --- | --- |
 | 特定のリポジトリの構成や手順に依存するか | 作業対象リポジトリ内の `.agents/skills/`、`.agents/rules/`、または `AGENTS.md` |
-| どの種類のセッションでも起こりうる判断についての、短い制約か | `rules/AGENTS.md` の一節 |
-| 特定の作業種別(テスト、UI、依存追加など)でだけ守るべき制約で、状況を一文で言えるか | `rules/` |
-| 手順、背景知識、テンプレートなど、従うのに数十行以上を読む必要があるか | `skills/` |
+| どの種類のセッションでも起こりうる判断についての、短い制約か | `plugins/agy-core/rules/AGENTS.md` の一節 |
+| 特定の作業種別(テスト、UI、依存追加など)でだけ守るべき制約で、状況を一文で言えるか | 機能別プラグインの `rules/` |
+| 手順、背景知識、テンプレートなど、従うのに数十行以上を読む必要があるか | 機能別プラグインの `skills/` |
 
-`rules/AGENTS.md` に置くかどうかの境目は「作業種別に依存するか」にある。
-推測を推測と明記する、依頼範囲に限定する、といった制約はコード変更でも文書作成でも同じように働くので `rules/AGENTS.md` に置く。
-一方、テストの作り方や UI の確認手順は、その作業をしないセッションには無関係なので rule にする。
+`plugins/agy-core/rules/AGENTS.md` に置くかどうかの境目は「作業種別に依存するか」にある。
+推測を推測と明記する、依頼範囲に限定する、といった制約はコード変更でも文書作成でも同じように働くので `plugins/agy-core/rules/AGENTS.md` に置く。
+一方、テストの作り方や UI の確認手順は、その作業をしないセッションには無関係なので機能別プラグインの rule にする。
 rule の description は常時示されるため、必要なセッションでは読まれ、無関係なセッションでは本文の分だけコンテキストを節約できる。
 
 rule と skill の境目は「制約か手順か」にある。
 rule は「何をすべきか、してはならないか」を述べ、手順は状況を検出したあとの数ステップにとどめる。
 手順が長くなる、テンプレートや NG と OK の対比例が必要になる、複数の節に分かれる、のいずれかに当たれば skill にする。
-制約と手順の両方が必要なら、制約を rule に、手順を skill に分け、rule から skill を名前で参照する(`register-to-shared-skills` と `plugin-authoring` の関係)。
+制約と手順の両方が必要なら、制約を rule に、手順を skill に分け、rule から skill を名前で参照する(`register-to-skills4agy` と `plugin-authoring` の関係)。
 
 ## 粒度の基準
 
@@ -100,7 +100,7 @@ rule は求める振る舞いか対象を表す語(`library-license`、`test-con
 
 ## 文体
 
-本文は `japanese-tech-writing` の規範に従う。
+本文は対象スキルが利用可能な場合は `japanese-tech-writing` の規範に従う。
 ルールとスキルでは、これに次を重ねる。
 
 - 見出しと制約は命令形で書き、理由は一文添える。
@@ -113,8 +113,8 @@ rule は求める振る舞いか対象を表す語(`library-license`、`test-con
 
 ## 変更の運用
 
-`plugin.json` の `version` は、追加と修正でパッチを、既存ファイルの移動、改名、削除を含む変更でマイナーを上げる。
-バンプは `scripts/new_entry.py` の scaffold または `bump` が行う。
+`plugins/<plugin>/plugin.json` の `version` は、追加と修正でパッチを、既存ファイルの移動、改名、削除を含む変更でマイナーを上げる。
+バンプは `scripts/new_entry.py` の scaffold または `bump --plugin <plugin>` が行う。
 変更の種類がバージョンから読み取れる状態にしておく。
 
 追加のたびに、既存ファイルとの重複を `rg` で確認する。

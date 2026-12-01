@@ -2,7 +2,7 @@
 
 本ファイルは Devin Review による PR レビューの重点方針を定める。
 AGY App 側で指摘のトリアージと修正を行うため、誤検知と重複を抑え、高リスクな不具合へ集中する。
-`AGENTS.md` や `rules/AGENTS.md` に記載済みの規約は本書で再掲せず、CI では判定できない規約違反はそのまま指摘対象とする。
+`AGENTS.md` や `plugins/agy-core/rules/AGENTS.md` に記載済みの規約は本書で再掲せず、CI では判定できない規約違反はそのまま指摘対象とする。
 一方、CI の機械検査（`check_plugin.py`、`check_hygiene.py`）が検知する項目は重複指摘しない。
 
 ## レビュー言語
@@ -13,16 +13,17 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 
 以下のパスに対する変更は、影響範囲と障害コストが大きいため重点的に精査する。
 
-- `hooks.json`、`skills/gemini-decisions-api/scripts/pretool_guard.py`（全 `run_command` 実行前のガードレール、タイムアウト 15 秒）
-- `skills/gemini-decisions-api/scripts/decision_hygiene.py`、`decision_common.py`、`run_decisions.py`（複数スキルから直接参照される共有モジュール）
-- `skills/pr-review-triage/scripts/pr_ops.py`、`check_devin_review.py`、`pr_guardrails.py`、`triage_decision1.py`（Git 操作、GraphQL 更新、Devin API 連携）
-- `.github/workflows/ci.yml`、`skills/plugin-authoring/scripts/check_plugin.py`、`check_hygiene.py`、`new_entry.py`、`run_all_tests.py`（CI とプラグイン検証）
-- `skills/japanese-tech-writing/scripts/`（CI の `check_hygiene.py` が呼び出す `slop_lint.py` と関連スクリプト）
-- `rules/AGENTS.md`（全セッションで常時読み込まれる共通ルール）
+- `plugins/agy-quality-gate/hooks.json`、`plugins/agy-quality-gate/scripts/pretool_guard.py`（全 `run_command` 実行前のガードレール、タイムアウト 15 秒）
+- `shared/decision1_runtime/decision_hygiene.py`、`decision_common.py`、`run_decisions.py`、`shared/audit_runtime/argparse_flag_audit.py`、および各 `plugins/*/scripts/{decision1,audit_runtime}/` 配下の同期先（複数プラグインから参照される共有モジュール）
+- `plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py`、`check_devin_review.py`、`pr_guardrails.py`、`triage_decision1.py`（Git 操作、GraphQL 更新、Devin API 連携）
+- `.github/workflows/ci.yml`、`plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py`、`check_hygiene.py`、`new_entry.py`、`run_all_tests.py`、`sync_shared_runtime.py`（CI とプラグイン検証、共有ランタイム同期）
+- `plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/`（CI の `check_hygiene.py` が呼び出す `slop_lint.py` と関連スクリプト）
+- `plugins/agy-core/rules/AGENTS.md`（全セッションで常時読み込まれる共通ルール）
 
 ## 優先して指摘してほしい観点
 
-- **diff 外への波及と後方互換性の破壊**：`skills/` 配下は `sys.path` や `importlib` で共有スクリプトを直接読み込むため、関数シグネチャ、戻り値形式、定数、終了コードの変更が別スキルの呼び出し元を壊していないか確認する。
+- **共有ランタイムの SHA-256 同期整合**：`shared/decision1_runtime/`（3 ファイル）と `shared/audit_runtime/`（1 ファイル）の原本と、各 `plugins/*/scripts/decision1/` および `plugins/*/scripts/audit_runtime/` の同期先ファイルが SHA-256 で一致しているか、`sync_shared_runtime.py --write` の反映漏れや同期先のみの単独編集がないか確認する。
+- **diff 外への波及と後方互換性の破壊**：`plugins/*/skills/` 配下は `sys.path` や `importlib` でプラグイン内 `scripts/{decision1,audit_runtime}/` や同居スキルを直接読み込むため、関数シグネチャ、戻り値形式、定数、終了コードの変更が別スキルや他プラグインの呼び出し元を壊していないか確認する。
 - **PreToolUse ガードレールの回避と不整合**：引用符、ヒアドキュメント、サブシェル、ラッパーコマンド、パス走査、シンボリックリンクや Windows のリパースポイントによる検査回避がないか、異常系やタイムアウト超過時に誤って `allow` を返したりクラッシュしたりしないか確認する。
 - **セキュリティと秘密情報の保護**：秘密情報のマスクを文字列切り詰めより先に実行しているか、エラー出力や dry-run 経路を含めて URL エンコード済みの秘密値を漏らしていないか、実在 `.env` や秘密鍵の読み込みとステージングを遮断しているか、API キーを CLI 引数で受け取ったり出力したりしていないか確認する。
 - **外部コマンドと API 呼び出しの安全性**：`subprocess` で `shell=False` を保っているか、`--` によるオプション注入防止があるか、保護ブランチや対象 PR 外の GraphQL スレッドを誤操作しないか、`check_devin_review.py` の接続先制限が緩んでいないか確認する。
@@ -41,20 +42,21 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 
 ### 除外対象（実パス）
 
-- `skills/japanese-tech-writing/LICENSE-yomiyasu`（転用元の MIT ライセンス原文）
-- `skills/japanese-tech-writing/references/lists/*.txt`（静的語彙リスト）
-- `skills/japanese-tech-writing/references/slop-catalog.md`、`calques.md`（禁止表現のサンプル集）
-- `skills/plugin-authoring/rule-template.md`、`skill-template.md`（新規作成用テンプレート）
-- `skills/**/test_*.py` 内のダミー秘密値、コンフリクトマーカー、`U+FFFD` のテストデータ（テスト自体のロジック不備や OS 依存バグは指摘してよい）
+- `plugins/agy-spec-writing/skills/japanese-tech-writing/LICENSE-yomiyasu`（転用元の MIT ライセンス原文）
+- `plugins/agy-spec-writing/skills/japanese-tech-writing/references/lists/*.txt`（静的語彙リスト）
+- `plugins/agy-spec-writing/skills/japanese-tech-writing/references/slop-catalog.md`、`calques.md`（禁止表現のサンプル集）
+- `plugins/agy-core/skills/plugin-authoring/rule-template.md`、`skill-template.md`（新規作成用テンプレート）
+- `plugins/**/test_*.py` および `shared/**/test_*.py` 内のダミー秘密値、コンフリクトマーカー、`U+FFFD` のテストデータ（テスト自体のロジック不備や OS 依存バグは指摘してよい）
 
 ### 意図的な設計例外
 
-- `skills/` 配下に `__init__.py` を置かず、Python 標準ライブラリ中心で `sys.path` と `importlib` により単体実行する構成。
-- `pretool_guard.py` がエラー時や `GEMINI_API_KEY` 未設定時に終了コード `0` で `{"decision": "ask"}` を返すフォールバック挙動と、高速判定のための `.git/config` 直接読み取り。
-- `rules/AGENTS.md` に YAML frontmatter を置かない構成（常時適用ルールのため）。
-- `check_devin_review.py` の通常照会時に認証情報未設定なら `fallback_github_only`（終了コード `0`）へ縮退する挙動。
-- `pr_ops.py` の `invariant-check` で一時 `GIT_INDEX_FILE` と `GIT_OBJECT_DIRECTORY` を使う読み取り専用スナップショット処理。
-- `skills/japanese-tech-writing/scripts/` で上流 `nanaism/yomiyasu` 由来の構造や Windows 向け `os.path.abspath` を保持している点。
+- `shared/` および `plugins/` 配下に `__init__.py` を置かず、Python 標準ライブラリ中心で `sys.path` と `importlib` により単体実行する構成。
+- `shared/decision1_runtime/` と `shared/audit_runtime/` の原本を `plugins/*/scripts/{decision1,audit_runtime}/` へ実体コピー同期している構成（各プラグインの独立配備とリパースポイント非依存を保つため、シンボリックリンクではなく `sync_shared_runtime.py` で SHA-256 一致を維持する意図的な重複）。
+- `plugins/agy-quality-gate/scripts/pretool_guard.py` がエラー時や `GEMINI_API_KEY` 未設定時に終了コード `0` で `{"decision": "ask"}` を返すフォールバック挙動と、高速判定のための `.git/config` 直接読み取り。
+- `plugins/agy-core/rules/AGENTS.md` に YAML frontmatter を置かない構成（常時適用ルールのため）。
+- `plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py` の通常照会時に認証情報未設定なら `fallback_github_only`（終了コード `0`）へ縮退する挙動。
+- `plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py` の `invariant-check` で一時 `GIT_INDEX_FILE` と `GIT_OBJECT_DIRECTORY` を使う読み取り専用スナップショット処理。
+- `plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/` で上流 `nanaism/yomiyasu` 由来の構造や Windows 向け `os.path.abspath` を保持している点。
 <!-- 意図的な設計例外を追加する場合は、この行の上へ箇条書きで追記する -->
 
 ## 指摘の書き方（トリアージ向け）

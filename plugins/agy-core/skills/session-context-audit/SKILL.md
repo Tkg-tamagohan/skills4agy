@@ -1,6 +1,6 @@
 ---
 name: session-context-audit
-description: Antigravity 過去ログを横断解析し、トークン消費、キャッシュ率、ルール遵守、品質非退行と Decision 1 層別比較を集計する手順。導入効果の定量確認や消費過多の診断時に使用する。引き継ぎメモ作成は session-handoff、可視化形式選択は output-format-escalation に委ねる。
+description: Antigravity 過去ログを横断解析し、トークン消費、キャッシュ率、ルール遵守、品質非退行と Decision 1 層別比較を集計する手順。導入効果の定量確認や消費過多の診断時に使用する。引き継ぎメモ作成は session-handoff、可視化形式選択は対象スキルが利用可能な場合は output-format-escalation に委ねる。
 ---
 
 # 過去セッションのコンテキスト監査と効果測定
@@ -16,7 +16,7 @@ description: Antigravity 過去ログを横断解析し、トークン消費、�
 - **Decisions API の一般仕様**：エンドポイント仕様や質問型の詳細は `gemini-decisions-api` に委ねる。
 - **API キーの発行と登録**：`GEMINI_API_KEY` の取得と環境変数設定の案内は `scoped-secret-provisioning` に委ねる。
 - **Windows シェルの実行制約**：UTF-8 設定やパス引用の回避策は `windows-cli-pitfalls` に委ねる。
-- **出力形式の選択と使い捨て納品**：Markdown 表から対話的可視化へ上げる判断と使い捨て成果物の扱いは `output-format-escalation` に委ねる。
+- **出力形式の選択と使い捨て納品**：Markdown 表から対話的可視化へ上げる判断と使い捨て成果物の扱いは、対象スキルが利用可能な場合は `output-format-escalation` に委ねる。
 - **HTML ウィジェットの作成規約**：単一ファイル HTML の構成とテーマ変数は builtin の `generative_ui` に委ねる。
 
 ## 前提とするログ仕様（2026-11 版）
@@ -34,13 +34,13 @@ description: Antigravity 過去ログを横断解析し、トークン消費、�
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 # 全体および編集あり限定での前後比較（Markdown 出力）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/scripts/audit_context_metrics.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py" `
   --cutoff 2026-11-21T10:13:36Z `
   --scope parent `
   --format markdown
 
 # 特定モデルへの絞り込みと JSON 出力
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/scripts/audit_context_metrics.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py" `
   --cutoff 2026-11-21T10:13:36Z `
   --scope parent `
   --only-with-edits `
@@ -62,20 +62,20 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 # 送信前の事前検査（API キー不要）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/scripts/audit_context_metrics.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py" `
   --cutoff 2026-11-21T10:13:36Z `
   --scope parent `
   --classify-decision1 `
   --dry-run
 
 # 実 API 呼び出し（環境変数 GEMINI_API_KEY を参照、既定閾値は全指標 0.70）
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/scripts/audit_context_metrics.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py" `
   --cutoff 2026-11-21T10:13:36Z `
   --scope parent `
   --classify-decision1
 
 # task_type 閾値だけを個別に緩和または厳格化する場合
-python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/scripts/audit_context_metrics.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py" `
   --cutoff 2026-11-21T10:13:36Z `
   --scope parent `
   --classify-decision1 `
@@ -86,7 +86,7 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/session-context-audit/
 ### インタラクティブ HTML レポートの構成ガイド（使い捨て運用）
 
 Before/After の多軸比較やモデル別フィルタを操作して確認したいときは、専用ジェネレータをリポジトリへ常設せず、`--format json` の出力を入力にして使い捨て HTML Artifact を作成する。
-形式選択と配置先は `output-format-escalation`、テーマ変数や描画規約は builtin の `generative_ui` に従う。
+形式選択と配置先は対象スキルが利用可能な場合は `output-format-escalation`、テーマ変数や描画規約は builtin の `generative_ui` に従う。
 
 - **Before/After 3 軸 KPI カード**：`comparison.before` と `comparison.after`（および `*_with_edits`）の P50 と `delta_pct` を恩恵、行動、対価の 3 軸で並べる。
 - **モデル別フィルタと `[low-n]` バッジ**：`comparison.by_model` をモデル名で絞り込み、`low_sample: true` の行へ注意バッジを表示する。

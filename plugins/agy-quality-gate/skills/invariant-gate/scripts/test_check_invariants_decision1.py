@@ -637,7 +637,9 @@ class TestInvariantGate(unittest.TestCase):
     def test_P1_02_preset_deduplicates_with_repeated_flags_and_rules(self) -> None:
         """P1-02: --preset 重複指定や --rules 併用で重複登録されず、不正プリセット名は拒否される。"""
         preset_skill = (
-            Path(__file__).resolve().parents[3]
+            Path(__file__).resolve().parents[5]
+            / "plugins"
+            / "agy-quality-gate"
             / "skills"
             / "systems-pre-pr-audit"
             / "SKILL.md"
@@ -850,6 +852,22 @@ class TestInvariantGate(unittest.TestCase):
             rel_files = [p.relative_to(root.resolve()).as_posix() for p in files]
             self.assertEqual(rel_files, ["rules/AGENTS.md", "rules/domain.md"])
 
+        # マルチプラグインモノレポ (plugins/<plugin>/plugin.json + rules/*.md) も検出する
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root / "plugins" / "p-core" / "plugin.json", '{"name": "p-core"}\n')
+            _write_file(root / "plugins" / "p-core" / "rules" / "AGENTS.md", "## Core\n- Rule AGENTS.\n")
+            _write_file(root / "plugins" / "p-gate" / "plugin.json", '{"name": "p-gate"}\n')
+            _write_file(root / "plugins" / "p-gate" / "rules" / "gate.md", "## Gate\n- Rule gate.\n")
+            _write_file(root / "plugins" / "not-a-plugin" / "rules" / "ignored.md", "## Ignored\n- Ignore.\n")
+            self.assertTrue(gate.is_native_plugin_repo(root))
+            files = gate.discover_rule_files(root)
+            rel_files = [p.relative_to(root.resolve()).as_posix() for p in files]
+            self.assertEqual(
+                rel_files,
+                ["plugins/p-core/rules/AGENTS.md", "plugins/p-gate/rules/gate.md"],
+            )
+
     def test_INV_15_non_plugin_repo_ignores_rules_dir(self) -> None:
         """INV-15: マニフェストも rules/AGENTS.md もない通常リポジトリでは rules/*.md を自動検出しない。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -898,12 +916,12 @@ class TestInvariantGate(unittest.TestCase):
                 self.assertRegex(key, run_decisions.QUESTION_KEY_RE)
 
     def test_INV_17_shared_skills_repo_dry_run_consistency(self) -> None:
-        """INV-17: shared-skills 実構成で rules/AGENTS.md を含むルールを抽出し --dry-run ペイロードが整合する。"""
-        real_root = Path(__file__).resolve().parents[3]
+        """INV-17: skills4agy 実構成で plugins/agy-core/rules/AGENTS.md を含むルールを抽出し --dry-run ペイロードが整合する。"""
+        real_root = Path(__file__).resolve().parents[5]
         self.assertTrue(gate.is_native_plugin_repo(real_root))
         discovered = gate.discover_rule_files(real_root)
         rel_discovered = [p.relative_to(real_root.resolve()).as_posix() for p in discovered]
-        self.assertIn("rules/AGENTS.md", rel_discovered)
+        self.assertIn("plugins/agy-core/rules/AGENTS.md", rel_discovered)
 
         with tempfile.TemporaryDirectory() as tmp:
             diff_file = _write_file(Path(tmp) / "change.diff", SAMPLE_DIFF)
@@ -924,7 +942,9 @@ class TestInvariantGate(unittest.TestCase):
         self.assertEqual(data["status"], "dry_run")
         self.assertGreater(data["rule_count"], 0)
         self.assertEqual(run_decisions.validate_payload(data["payload"]), [])
-        self.assertTrue(any(r["source_file"] == "rules/AGENTS.md" for r in data["rules"]))
+        self.assertTrue(
+            any(r["source_file"] == "plugins/agy-core/rules/AGENTS.md" for r in data["rules"])
+        )
 
     def test_P1_05_mask_secret_redacts_multiline_pem_and_standalone_header(self) -> None:
         """P1-05: mask_secret が複数行 PEM ブロック全体と閉じ行なし PEM ヘッダを [REDACTED] に置換する。"""

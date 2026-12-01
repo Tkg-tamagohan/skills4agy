@@ -22,9 +22,9 @@ from unittest import mock
 import urllib.error
 import urllib.parse
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+DECISIONS_RUNTIME_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
+if str(DECISIONS_RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(DECISIONS_RUNTIME_DIR))
 
 import run_decisions as rd  # noqa: E402
 
@@ -560,7 +560,7 @@ class TestRunDecisions(unittest.TestCase):
         self.assertEqual(rc4, 0, msg=err4.getvalue())
 
         # PYTHONIOENCODING=cp932 下で cp932 非対応文字（絵文字等）を含む --dry-run が UnicodeEncodeError にならない
-        script_path = Path(__file__).resolve().parent / "run_decisions.py"
+        script_path = DECISIONS_RUNTIME_DIR / "run_decisions.py"
         sub_env = os.environ.copy()
         sub_env.pop("PYTHONUTF8", None)
         sub_env["PYTHONIOENCODING"] = "cp932"

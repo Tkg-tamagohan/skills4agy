@@ -1,6 +1,6 @@
 ---
 name: invariant-gate
-description: git diff とルール文書を Gemini Decision 1 で一括突合し、規約違反候補を抽出する。PR 前や実装完了時の差分検査、または invariants.json や --questions-file 用の質問作成や改訂時に使用する。API 仕様は gemini-decisions-api、常駐システム監査は systems-pre-pr-audit に委ねる。
+description: git diff とルール文書を Gemini Decision 1 で一括突合し、規約違反候補を抽出する。PR 前や実装完了時の差分検査、または invariants.json や --questions-file 用の質問作成や改訂時に使用する。API 仕様は対象スキルが利用可能な場合は gemini-decisions-api、常駐システム監査は systems-pre-pr-audit に委ねる。
 ---
 
 # Gemini Decision 1 による汎用不変条件検査
@@ -10,22 +10,22 @@ description: git diff とルール文書を Gemini Decision 1 で一括突合し
 
 ## 責任範囲の境界
 
-- **Decisions API の一般仕様と汎用バッチ CLI**：`gemini-decisions-api` に委ねる。
-  - 本スキルは `git diff` とルール文書の突合に特化し、REST 送信と事前検証の共通処理は `skills/gemini-decisions-api/scripts/run_decisions.py` を再利用する。
+- **Decisions API の一般仕様と汎用バッチ CLI**：対象スキルが利用可能な場合は `gemini-decisions-api` に委ねる。
+  - 本スキルは `git diff` とルール文書の突合に特化し、REST 送信と事前検証の共通処理はプラグイン共通ランタイム `scripts/decision1/run_decisions.py` を再利用する。
 - **常駐システム境界の監査観点**：`systems-pre-pr-audit` に委ねる。
   - `--preset systems-pre-pr`（または `--rules`）で同スキルの Markdown を追加投入できる。
-- **API キーの発行と環境変数設定**：`scoped-secret-provisioning` に委ねる。
+- **API キーの発行と環境変数設定**：対象ルールが利用可能な場合は `scoped-secret-provisioning` に委ねる。
   - 環境変数 `GEMINI_API_KEY` を前提とし、CLI 引数やファイルへ平文で渡さない。
-- **Windows シェルの文字コードと引用作法**：`windows-cli-pitfalls` に委ねる。
+- **Windows シェルの文字コードと引用作法**：対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 
 ## 3 層のルール収集と差分ガード
 
 同梱スクリプト `scripts/check_invariants_decision1.py` は以下の 3 層で質問を構築する。
 
 1. **自動検出（第 1 層）**：対象リポジトリルートから `AGENTS.md`、`GEMINI.md`、`CLAUDE.md`、`.agents/rules/*.md`、`.agent/rules/*.md`、`_agents/rules/*.md`、`_agent/rules/*.md` を昇順で読み込む。
-   リポジトリルートにネイティブプラグインのマニフェスト（`plugin.json`、`.antigravity-plugin/plugin.json`、`.gemini-plugin/plugin.json`）または `rules/AGENTS.md` が存在する場合は、`rules/AGENTS.md`、`rules/GEMINI.md`、`rules/*.md` も重複を除いて読み込む。
+   リポジトリルートまたは `plugins/*/` 配下にネイティブプラグインのマニフェスト（`plugin.json`、`.antigravity-plugin/plugin.json`、`.gemini-plugin/plugin.json`）または `rules/AGENTS.md` が存在する場合は、該当ディレクトリの `rules/AGENTS.md`、`rules/GEMINI.md`、`rules/*.md` も重複を除いて読み込む。
    いずれも YAML frontmatter、フェンス付きコードブロック内、および除外見出し（`## 対象外`、`## Out of Scope`、`## Non-Goals` 等）節を除いて見出しまたはトップレベル箇条書き単位で抽出する。
-2. **追加指定（第 2 層）**：`--rules <path...>` または `--preset systems-pre-pr` で外部や同梱スキルの Markdown（例：`skills/systems-pre-pr-audit/SKILL.md`）を追加投入できる。
+2. **追加指定（第 2 層）**：`--rules <path...>` または `--preset systems-pre-pr` で外部や同梱スキルの Markdown（例：`plugins/agy-quality-gate/skills/systems-pre-pr-audit/SKILL.md`）を追加投入できる。
 3. **カスタム定義（第 3 層）**：対象リポジトリに `.agents/invariants.json`（または `--questions-file <path>`）があれば読み込み、既存キーの上書き、`path_globs` による変更ファイル限定、個別の `threshold` と `warn_threshold` を適用する。
 
 ```json
@@ -56,21 +56,21 @@ Windows の PowerShell では実行前に `$env:PYTHONUTF8="1"; $env:PYTHONIOENC
 ```powershell
 # 1. キー不要のドライラン（抽出ルールと検証済みペイロードの確認）
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py" --dry-run
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" --dry-run
 
 # 2. 現在の作業ツリー差分（git diff HEAD、初期コミット前は --cached）を検査
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py"
 
 # 3. PR 向けに main との差分を検査し、JSON 形式で出力
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py" --base main --format json
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" --base main --format json
 
 # 4. 常駐システム境界プリセットを追加し、対象パスを絞って厳格モードで検査
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" `
   --base main --paths "src/**" --preset systems-pre-pr --strict
 
 # 5. 任意の外部ルールファイルを直接追加して検査
-python "$HOME/.gemini/config/plugins/shared-skills/skills/invariant-gate/scripts/check_invariants_decision1.py" `
-  --base main --paths "src/**" --rules "$HOME/.gemini/config/plugins/shared-skills/skills/systems-pre-pr-audit/SKILL.md" --strict
+python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" `
+  --base main --paths "src/**" --rules "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/systems-pre-pr-audit/SKILL.md" --strict
 ```
 
 `--base <ref>` はコミット済み差分（`base...HEAD`）のみを対象とし、未コミットの変更だけでは `skipped_empty_diff` になるため、追跡済みファイルの未コミット変更には引数なし実行（ステージ済みなら `--staged`）や `--diff-file` を、未追跡ファイルも含む作業ツリー全体の検査には `pr_ops.py invariant-check` を使う。

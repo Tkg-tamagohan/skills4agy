@@ -1,18 +1,18 @@
 # 週次 SKILL 監査ガイド
 
-本ガイドは `shared-skills` プラグインのルールとスキルを毎週点検し、肥大化や陳腐化を早期に抑える手順を定める。
+本ガイドは `skills4agy` の 4 プラグインのルールとスキルを毎週点検し、肥大化や陳腐化を早期に抑える手順を定める。
 CI（`check_plugin.py`、`check_hygiene.py`、`run_all_tests.py`）は形式と単体テストを毎 PR で担保するため、週次監査では時間経過や実運用でしか現れない 6 つの主眼を扱う。
 
 ## 監査の 6 主眼と実行周期
 
 | 主眼 | 扱う対象 | 実行周期 | 一次計測の手段 |
 | --- | --- | --- | --- |
-| 1. 利用率とコンテキスト収支（重点） | 直近 7 日と 28 日の実利用回数、0 回利用候補、`description` 予算（上限 5,000 文字）、セッション KPI | 毎週 | `audit_skills_weekly.py --include-context-audit` |
+| 1. 利用率とコンテキスト収支（重点） | 直近 7 日と 28 日の実利用回数、0 回利用候補、`description` 予算（全プラグイン合算上限 5,000 文字）、セッション KPI | 毎週 | `audit_skills_weekly.py --include-context-audit` |
 | 2. トリガー競合と境界整合 | `description` 語彙重複ペア、委譲リンク切れ、条件ルール 12 件上限の棚卸し | 毎週（競合精査は月次） | `audit_skills_weekly.py` |
 | 3. ドリフトと陳腐化 | 文書内 `--flag` と実装 AST の乖離、前提日付と更新経過日数、外部 CLI 仕様変更 | 毎週（外部仕様は月次） | `audit_skills_weekly.py`、任意で `screen_drift_decision1.py docs` |
 | 4. 共有結合とフック健全性 | 横断 `import` マップ、テスト件数、`hooks.json` と `pretool_guard` フォールバック回数 | 毎週（テスト棚卸しは月次） | `audit_skills_weekly.py`、`run_all_tests.py` |
 | 5. 機械化、統合、廃止（重点） | 決定論的工程のスクリプト化候補、低利用スキルの統合や廃止、開発と本番の同期、放置ブランチ | 毎週 | `audit_skills_weekly.py`、任意で `screen_drift_decision1.py docs` |
-| 6. CI 死角の文書衛生 | `rules/AGENTS.md` との重複、`REVIEW.md` 除外パスや `.sloplintignore` の残骸、設計例外の有効性 | 毎週（例外見直しは月次） | `audit_skills_weekly.py`、`check_hygiene.py` |
+| 6. CI 死角の文書衛生 | `plugins/agy-core/rules/AGENTS.md` との重複、`REVIEW.md` 除外パスや `.sloplintignore` の残骸、設計例外の有効性 | 毎週（例外見直しは月次） | `audit_skills_weekly.py`、`check_hygiene.py` |
 
 ## 実行手順
 
@@ -22,34 +22,35 @@ CI（`check_plugin.py`、`check_hygiene.py`、`run_all_tests.py`）は形式と�
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python -B "$HOME/.gemini/config/plugins/shared-skills/skills/plugin-authoring/scripts/audit_skills_weekly.py" `
+python -B "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py" `
   --repo "E:\Documents\code\skills4agy" `
-  --prod-root "$HOME\.gemini\config\plugins\shared-skills" `
+  --prod-root "$HOME\.gemini\config\skills4agy" `
   --days 7 `
   --window-days 28 `
   --include-context-audit `
   --format markdown
 ```
 
-2. 監査対象である開発クローン（`E:\Documents\code\skills4agy`）上で構造検査、文体衛生、単体テストを実行する。
+2. 監査対象である開発クローン（`E:\Documents\code\skills4agy`）上で共有ランタイム同期、構造検査、文体衛生、単体テストを実行する。
    - 開発クローンと本番クローンが未同期の場合は、検査結果が開発クローン基準である旨と `git_sync` の `HEAD` 差分を週次レポートへ明記する。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 Set-Location "E:\Documents\code\skills4agy"
-python -B skills/plugin-authoring/scripts/check_plugin.py
-python -B skills/plugin-authoring/scripts/check_hygiene.py
-python -B skills/plugin-authoring/scripts/run_all_tests.py
+python -B plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py --check
+python -B plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py
+python -B plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py
+python -B plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py
 ```
 
-3. 環境変数 `GEMINI_API_KEY` が設定されている場合のみ、Decision 1 による陳腐化と機械化の一次スクリーニングを追加する。
+3. 環境変数 `GEMINI_API_KEY` が設定されている場合のみ、`agy-quality-gate` が利用可能な場合は Decision 1 による陳腐化と機械化の一次スクリーニングを追加する。
    - 送信前に `--dry-run` で件数と文字数を確かめる。
    - キー未設定または通信失敗時はこの段階を省略し、その旨をレポートへ記録して完了する。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python -B "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo "E:\Documents\code\skills4agy" --dry-run --format table
-python -B "$HOME/.gemini/config/plugins/shared-skills/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo "E:\Documents\code\skills4agy" --format table
+python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo "E:\Documents\code\skills4agy" --dry-run --format table
+python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo "E:\Documents\code\skills4agy" --format table
 ```
 
 4. 取得した定量値と該当スキルの実ファイル照合に基づき、重点 2 軸の判定を下して週次監査レポート Artifact を生成する。

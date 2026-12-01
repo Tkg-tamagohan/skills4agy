@@ -12,9 +12,9 @@ description: 仕様書や実装計画をコールドリーダー視点で読み�
 
 - **要件定義と決定記録**：協議項目の提示、推奨案の決定、決定記録ファイルへの保存は `requirements-definition` に委ねる。
 - **文章の文体と機械検査**：日本語の推敲規範と `slop_lint.py` の運用は `japanese-tech-writing` に委ねる。
-- **Decisions API の詳細仕様**：API の制約やオプション仕様は `gemini-decisions-api` に委ねる。
-- **外部 CLI 委任と制約**：`devin -p` のモデル限定、環境変数、同時枠制御は `devin-cli-delegate` とルール `external-agent-devin` に委ねる。
-- **サブエージェントの後始末**：使い切った `research` サブエージェントの終了手順はルール `subagent-cleanup` に委ねる。
+- **Decisions API の詳細仕様**：API の制約やオプション仕様は、対象スキルが利用可能な場合は `gemini-decisions-api` に委ねる。
+- **外部 CLI 委任と制約**：`devin -p` のモデル限定、環境変数、同時枠制御は、対象スキルおよび対象ルールが利用可能な場合は `devin-cli-delegate` と `external-agent-devin` に委ねる。
+- **サブエージェントの後始末**：使い切った `research` サブエージェントの終了手順は、対象ルールが利用可能な場合は `subagent-cleanup` に委ねる。
 
 ## 事前準備と観点の参照
 
@@ -32,9 +32,9 @@ description: 仕様書や実装計画をコールドリーダー視点で読み�
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/scripts/run_decisions.py" `
+python "$HOME/.gemini/config/skills4agy/plugins/agy-spec-writing/scripts/decision1/run_decisions.py" `
   --text-file <spec.md> `
-  --questions "$HOME/.gemini/config/plugins/shared-skills/skills/spec-cold-review/presets/spec_readiness_check.json" `
+  --questions "$HOME/.gemini/config/skills4agy/plugins/agy-spec-writing/skills/spec-cold-review/presets/spec_readiness_check.json" `
   --min-confidence 0.70 --format table
 ```
 
@@ -54,8 +54,8 @@ python "$HOME/.gemini/config/plugins/shared-skills/skills/gemini-decisions-api/s
 
 - **既定経路（`invoke_subagent`）**：読み取り専用の `TypeName: "research"` で起動し、`references/cold-review-prompts.md` の 1 エージェント統合版または 2 エージェント分割版（Agent A と Agent B）を実行する。
   規模が小さい文書は 1 エージェント統合版で進め、用語の抜けと設計批判の視点を厳密に分けたい大規模文書では 2 エージェント分割版を選ぶ。
-  受領と統合が終わったら、ルール `subagent-cleanup` に従い `manage_subagents` の `kill` で対象を終了する。
-- **クォータ温存経路（外部送信が許可される場合のみ）**：`devin-cli-delegate` の手順で `ACP_BACKEND` を消去し、プロンプトファイル経由で標準出力を回収して親エージェントが統合する。
+  受領と統合が終わったら、対象ルールが利用可能な場合は `subagent-cleanup` に従い `manage_subagents` の `kill` で対象を終了する。
+- **クォータ温存経路（外部送信が許可される場合のみ）**：対象スキルが利用可能な場合は `devin-cli-delegate` の手順で `ACP_BACKEND` を消去し、プロンプトファイル経由で標準出力を回収して親エージェントが統合する。
 
 ```powershell
 Remove-Item Env:ACP_BACKEND -ErrorAction SilentlyContinue

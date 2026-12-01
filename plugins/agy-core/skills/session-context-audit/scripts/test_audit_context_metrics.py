@@ -1009,7 +1009,11 @@ class TestAuditContextMetrics(unittest.TestCase):
             self.assertIn("trailing_q=0", d_rich)
             self.assertIn("slash=/plan,/boost,/swarm", d_rich)
             self.assertIn("cmd=test_run,pr_gh,git_write,lint_check", d_rich)
-            self.assertIsNotNone(mod.CMD_LINT_CHECK_RE.search("python skills/plugin-authoring/scripts/check_hygiene.py"))
+            self.assertIsNotNone(
+                mod.CMD_LINT_CHECK_RE.search(
+                    "python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py"
+                )
+            )
 
             # 2) ended_with の残り 4 区分 + edits=none + git status 非該当 + trailing_q
             cases = [
