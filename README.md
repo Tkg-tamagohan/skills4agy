@@ -14,6 +14,7 @@ Antigravity セッション向けに機能別の 4 プラグイン（`agy-core`�
 | --- | --- |
 | `external-agent-devin` | Antigravity から外部の Devin CLI を呼び出す際の無料モデル限定と読み取り専用制約 |
 | `register-to-skills4agy` | 再利用可能なルールやスキルを新規作成し、4 プラグインへ振り分けて保存、共有する |
+| `scope-and-iteration-guard` | 複数段階の開発や改修に着手するとき、自律実行プロンプトを作成するとき、または検証や修正が 2 ラウンド以上に反復するとき |
 | `scoped-secret-provisioning` | ユーザーにシークレットや API トークン、パスワードの登録や発行を依頼する |
 | `session-phase-split` | 要件定義、設計、実装、テストなどの開発フェーズが切り替わる、または作業が長期化する |
 | `subagent-cleanup` | 使い切った非 browser サブエージェントの完了後終了手順 |
