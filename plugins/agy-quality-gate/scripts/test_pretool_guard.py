@@ -4088,6 +4088,11 @@ class TestPretoolGuard(unittest.TestCase):
                 ('for f in scripts/{a,b}.sh; do echo "$f"; done', True),
                 ('python -c "print({\'a\': 1, \'b\': 2})"', True),
                 ('rg -n "\\$foo" src/', True),
+                ("rg -n Invoke-Expression plugins/", False),
+                ("rg -n Invoke-Expression plugins/", True),
+                ('rg -n "; eval" src/', True),
+                ("npm view @types/node version", True),
+                ("npm view @types/node version", False),
                 ('Write-Output "iex eval @params $\'ok\'"', False),
                 ("python `\n -m unittest", False),
             ]
@@ -4166,6 +4171,31 @@ class TestPretoolGuard(unittest.TestCase):
         self.assertIsNotNone(spec)
         assert spec is not None
         self.assertEqual(sorted(spec[0]), parser_flags)
+
+        # 4. --version / --cli-schema / --help は未作成ディレクトリへ .pyc を書き込まない
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clean_dir = Path(tmp) / "scripts"
+            clean_dir.mkdir()
+            shutil.copy2(SCRIPTS_DIR / "pretool_guard.py", clean_dir / "pretool_guard.py")
+            shutil.copy2(SCRIPTS_DIR / "pretool_guard_core.py", clean_dir / "pretool_guard_core.py")
+            shutil.copytree(
+                SCRIPTS_DIR / "decision1",
+                clean_dir / "decision1",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            for meta_flag in ("--version", "--cli-schema", "--help"):
+                proc_meta = subprocess.run(
+                    [sys.executable, str(clean_dir / "pretool_guard.py"), meta_flag],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                self.assertEqual(proc_meta.returncode, 0)
+            self.assertFalse((clean_dir / "__pycache__").exists())
+            self.assertFalse((clean_dir / "decision1" / "__pycache__").exists())
 
 
 if __name__ == "__main__":

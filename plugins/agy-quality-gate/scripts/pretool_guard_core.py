@@ -5907,9 +5907,8 @@ def _check_destructive_in_text(
     return None, destruct_cwd, destruct_cwd_tainted, cwd_outside_workspace
 
 
-TEAMWORK_DYNAMIC_EVAL_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:invoke-expression|iex|invoke-command|icm)(?![A-Za-z0-9_-])",
-    re.IGNORECASE,
+TEAMWORK_DYNAMIC_EVAL_COMMANDS: frozenset[str] = frozenset(
+    {"eval", "iex", "invoke-expression", "invoke-command", "icm"}
 )
 TEAMWORK_SCRIPTBLOCK_CREATE_RE = re.compile(
     r"\bscriptblock\s*\]?\s*::\s*create\b",
@@ -5923,7 +5922,7 @@ TEAMWORK_PIPE_SHELL_RE = re.compile(
     r"(?:sh|bash|zsh|dash|ksh|pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?)(?=$|\s|;|[|&])",
     re.IGNORECASE,
 )
-TEAMWORK_PS_SPLAT_RE = re.compile(r"(?:^|[\s;|(&])@[A-Za-z_][A-Za-z0-9_]*\b")
+TEAMWORK_PS_SPLAT_RE = re.compile(r"(?:^|[\s;|(&])@[A-Za-z_][A-Za-z0-9_]*(?=$|[\s;|)&])")
 TEAMWORK_BRACE_TOKEN_RE = re.compile(r"\{[^{}\s;]*,[^{}\s;]*\}")
 TEAMWORK_FLAG_BRACE_TOKEN_RE = re.compile(
     r"(?:^|[\s;|(&])(?:-[A-Za-z0-9_-]*\{[^{}\s;]*,[^{}\s;]*\}|\{-[^{}\s;]*,[^{}\s;]*\})"
@@ -6052,14 +6051,17 @@ def _detect_teamwork_dynamic_exec_or_obfuscation(
     2. 間接コマンド呼び出し（& $var / &(...) / . $var / @var スプラッティング / コマンド位置変数展開）
     3. 文字列難読化リテラル（ANSI-C $'...' / クォート外ブレース展開 {a,b} / PowerShell バッククォート難読化）
     """
-    # 1. 動的コード評価シンク
-    for seg in segments:
-        if seg and _command_basename(seg[0]) == "eval":
-            return "dynamic code-eval sink (eval)"
+    # 1. 動的コード評価シンク（引用境界を尊重してコマンド位置のみを判定）
+    qa_segments = _collect_quote_aware_segments(scan_text, posix_shell=posix_shell)
+    effective_segments = qa_segments if qa_segments is not None else segments
+    for seg in effective_segments:
+        if not seg:
+            continue
+        cmd_name = _command_basename(seg[0]).lower()
+        if cmd_name in TEAMWORK_DYNAMIC_EVAL_COMMANDS:
+            return f"dynamic code-eval sink ({cmd_name})"
 
     exec_text = _extract_executable_text_chunks(scan_text, posix_shell=posix_shell)
-    if TEAMWORK_DYNAMIC_EVAL_RE.search(exec_text):
-        return "dynamic code-eval sink (iex/Invoke-Expression/Invoke-Command)"
     if TEAMWORK_SCRIPTBLOCK_CREATE_RE.search(exec_text):
         return "dynamic code-eval sink (ScriptBlock::Create)"
     if TEAMWORK_PROCESS_SUB_SOURCE_RE.search(exec_text):
@@ -6071,7 +6073,7 @@ def _detect_teamwork_dynamic_exec_or_obfuscation(
     indirect_reason = _has_indirect_call_or_dot_operator(scan_text, posix_shell=posix_shell)
     if indirect_reason is not None:
         return indirect_reason
-    if TEAMWORK_PS_SPLAT_RE.search(exec_text):
+    if not posix_shell and TEAMWORK_PS_SPLAT_RE.search(exec_text):
         return "PowerShell splatting (@var)"
 
     raw_parts = _split_unquoted_top_level(scan_text, posix_shell=posix_shell)

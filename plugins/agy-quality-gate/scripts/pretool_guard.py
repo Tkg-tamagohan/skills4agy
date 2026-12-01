@@ -17,6 +17,12 @@ _SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+if __name__ == "__main__" and any(
+    arg in ("--version", "--cli-schema", "--help", "-h") for arg in sys.argv[1:]
+):
+    # メタフラグはファイル書込ゼロ契約（ADR-CLI-01）のため .pyc 生成を抑止する
+    sys.dont_write_bytecode = True
+
 import pretool_guard_core as _core  # noqa: E402
 
 if __name__ == "__main__":
