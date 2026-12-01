@@ -24,7 +24,7 @@ Iter 12 終了時点でも新たに 28 件の回避で FAIL、ユーザー指示
 ```
 
 - **Revert Condition（再検討条件）**：別 PR（`docs/deferred-followups.md` の `FU-001`）で `is_teamwork=True` 経路をフェイルクローズ化、または OS や AST ベースの検査基盤へ移行した場合。
-- **Source**：[session](conversation://6f5bf418-c4e1-4e05-a902-ee317979c618)、PR #20（コミット `34b9b68`）
+- **Source**：[session](conversation://6f5bf418-c4e1-4e05-a902-ee317979c618) `(6f5bf418-c4e1-4e05-a902-ee317979c618, 117, 119)`、PR #20（コミット `34b9b68`）
 
 ## ADR-SCOPE-01: 主軸と非対象の事前定義および主軸外課題の docs/ 切り出し運用
 
@@ -45,4 +45,4 @@ Iter 2-12 (182.5 分): 既存 pretool_guard.py の周辺修正連鎖へ拡大し
 ```
 
 - **Revert Condition（再検討条件）**：導入後の `session-context-audit` または運用実績で、2 ラウンド上限が正当な不具合修正を早期遮断する事例が継続的に観測された場合、または組み込み `/teamwork` 側に同等の収束ガードが標準実装された場合。
-- **Source**：[session](conversation://6f5bf418-c4e1-4e05-a902-ee317979c618)、[session](conversation://d73a8c9d-fddc-47ea-87a9-48e7a27ffd35)、PR #20（コミット `34b9b68`）
+- **Source**：[session](conversation://6f5bf418-c4e1-4e05-a902-ee317979c618) `(6f5bf418-c4e1-4e05-a902-ee317979c618, 117, 119)`、[session](conversation://d73a8c9d-fddc-47ea-87a9-48e7a27ffd35) `(d73a8c9d-fddc-47ea-87a9-48e7a27ffd35, 0, 0)`、PR #20（コミット `34b9b68`）
