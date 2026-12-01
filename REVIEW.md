@@ -24,7 +24,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 
 - **共有ランタイムの SHA-256 同期整合**：`shared/decision1_runtime/`（3 ファイル）と `shared/audit_runtime/`（1 ファイル）の原本と、各 `plugins/*/scripts/decision1/` および `plugins/*/scripts/audit_runtime/` の同期先ファイルが SHA-256 で一致しているか、`sync_shared_runtime.py --write` の反映漏れや同期先のみの単独編集がないか確認する。
 - **diff 外への波及と後方互換性の破壊**：`plugins/*/skills/` 配下は `sys.path` や `importlib` でプラグイン内 `scripts/{decision1,audit_runtime}/` や同居スキルを直接読み込むため、関数シグネチャ、戻り値形式、定数、終了コードの変更が別スキルや他プラグインの呼び出し元を壊していないか確認する。
-- **PreToolUse ガードレールの回避と不整合**：引用符、ヒアドキュメント、サブシェル、ラッパーコマンド、パス走査、シンボリックリンクや Windows のリパースポイントによる検査回避がないか、異常系やタイムアウト超過時に誤って `allow` を返したりクラッシュしたりしないか確認する。
+- **PreToolUse ガードレールの回避と不整合**：引用符、ヒアドキュメント、サブシェル、ラッパーコマンド、パス走査、シンボリックリンクや Windows のリパースポイントによる検査回避がないか、異常系やタイムアウト超過時に誤って `allow` を返したりクラッシュしたりしないか確認する（意図的な設計例外に記した動的実行および高度難読化の既知境界を除く）。
 - **セキュリティと秘密情報の保護**：秘密情報のマスクを文字列切り詰めより先に実行しているか、エラー出力や dry-run 経路を含めて URL エンコード済みの秘密値を漏らしていないか、実在 `.env` や秘密鍵の読み込みとステージングを遮断しているか、API キーを CLI 引数で受け取ったり出力したりしていないか確認する。
 - **外部コマンドと API 呼び出しの安全性**：`subprocess` で `shell=False` を保っているか、`--` によるオプション注入防止があるか、保護ブランチや対象 PR 外の GraphQL スレッドを誤操作しないか、`check_devin_review.py` の接続先制限が緩んでいないか確認する。
 - **境界値、状態管理、エラー処理の漏れ**：未置換プレースホルダの残留、ファイル生成時のロールバック漏れ、並行実行時の競合、JSON や数値判定（Python の `bool` は `int` のサブクラス）の取りこぼしがないか確認する。
@@ -57,6 +57,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 - `plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py` の通常照会時に認証情報未設定なら `fallback_github_only`（終了コード `0`）へ縮退する挙動。
 - `plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py` の `invariant-check` で一時 `GIT_INDEX_FILE` と `GIT_OBJECT_DIRECTORY` を使う読み取り専用スナップショット処理。
 - `plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/` で上流 `nanaism/yomiyasu` 由来の構造や Windows 向け `os.path.abspath` を保持している点。
+- `plugins/agy-quality-gate/scripts/pretool_guard.py` の Stage 1（ローカル静的判定）は、通常モードの明確な安全ホワイトリストおよび主要破壊パターンの高速遮断に責務を限定する設計であり、動的実行（変数間接参照、スプラッティング、スクリプトブロック動的呼出等）や 3 シェル（PowerShell、cmd.exe、POSIX bash）の網羅的な難読化解除を静的パーサで追いかけない境界としている（未解釈または曖昧な構文は Stage 2 Decision 1 または `force_ask` / `ask` へフォールバックさせ、個別難読化構文の無制限な追加修正を求めない）。
 <!-- 意図的な設計例外を追加する場合は、この行の上へ箇条書きで追記する -->
 
 ## 指摘の書き方（トリアージ向け）
