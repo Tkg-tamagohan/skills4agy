@@ -3842,12 +3842,8 @@ class TestPretoolGuard(unittest.TestCase):
                 ("1 | %{Write-Output $_}", False),
                 (".{Write-Output ok}", False),
                 ("& { Write-Output ok }", False),
-                ("&('Write-Output') ok", False),
                 ("{ echo ok; }", True),
                 ("echo {a,b}", True),
-                ("iex 'Write-Output ok'", False),
-                ("eval 'echo ok'", False),
-                ("eval 'echo ok'", True),
                 ('rg -n "foo{1,2}" src/', False),
                 ('rg -n "foo{1,2}" src/', True),
             ]
@@ -3858,6 +3854,20 @@ class TestPretoolGuard(unittest.TestCase):
                     )
                     self.assertIsNotNone(res)
                     self.assertEqual(res[0], "allow", f"Unexpected non-allow for {cmd}: {res}")
+
+            # FU-001 案 A により、無害本文であっても動的実行シンク・間接呼び出しは一括 force_ask
+            for cmd, ps_flag in (
+                ("&('Write-Output') ok", False),
+                ("iex 'Write-Output ok'", False),
+                ("eval 'echo ok'", False),
+                ("eval 'echo ok'", True),
+            ):
+                with self.subTest(fu001_dynamic_force_ask=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(
+                        cmd, is_teamwork=True, cwd=str(clean_ws), posix_shell=ps_flag
+                    )
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for {cmd}: {res}")
 
             # 2. 両シェル (posix_shell False/True) で force_ask になるバイパス群
             force_ask_both = [
@@ -4028,6 +4038,185 @@ class TestPretoolGuard(unittest.TestCase):
                             capture_output=True,
                             check=False,
                         )
+
+    def test_p2_53_fu001_dynamic_exec_and_obfuscation_force_ask(self) -> None:
+        """P2-53 (FU-001 案 A): /teamwork 経路の 3 構文クラスを一括 force_ask 化し通常作業の非退行を保つ。"""
+        with tempfile.TemporaryDirectory() as td:
+            force_ask_cases = [
+                # 1. 動的コード評価シンク
+                ("'Remove-Item src' | iex", False),
+                ("iex -Command ('Write-Output ok')", False),
+                ("return iex 'Write-Output ok'", False),
+                ("$x = Invoke-Expression $cmd", False),
+                ("Invoke-Expression $cmd", False),
+                ("Invoke-Command -ScriptBlock { Get-ChildItem }", False),
+                ("[scriptblock]::Create('Get-ChildItem').Invoke()", False),
+                ("eval 'echo ok'", True),
+                ("exec eval 'echo ok'", True),
+                ("source <(echo 'echo hi')", True),
+                ("echo 'echo hi' | bash", True),
+                ("echo 'echo hi' | sh", True),
+                # 2. 間接コマンド呼び出し・スプラッティング・コマンド位置変数展開
+                ("$c='Remove-Item'; &$c -Recurse src", False),
+                ("&('Remove-Item')-Recurse src", False),
+                ("&$('rm') -rf src", False),
+                (". $script_path", False),
+                ("Remove-Item @params", False),
+                ("1 | %{Remove-Item @params}", False),
+                ("CMD=rm; $CMD -rf src", True),
+                ("${CMD} -rf src", True),
+                ("$(echo rm) -rf src", True),
+                # 3. 文字列難読化リテラル（ANSI-C・コマンド/フラグ位置ブレース・PS バッククォート）
+                ("$'rm' -rf src", True),
+                ("eval $'rm -rf src'", True),
+                ("rm {-r,-f} src", True),
+                ("bash {-c,-x} 'echo 1'", True),
+                ("{rm,mv} src dst", True),
+                ("rm -r{f,v} src", True),
+                ("r`m -rf src", False),
+                ("Re`move-Item -Recurse src", False),
+            ]
+            for cmd, ps_flag in force_ask_cases:
+                with self.subTest(force_ask_cmd=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(cmd, is_teamwork=True, cwd=td, posix_shell=ps_flag)
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "force_ask", f"Expected force_ask for {cmd}: {res}")
+
+            allow_cases = [
+                ('$env:PYTHONUTF8="1"; python -m unittest', False),
+                ("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", False),
+                ("git status", False),
+                ("git push origin feat/fu001", True),
+                ("cargo test --workspace", True),
+                ("echo {a,b}", True),
+                ('for f in scripts/{a,b}.sh; do echo "$f"; done', True),
+                ('python -c "print({\'a\': 1, \'b\': 2})"', True),
+                ('rg -n "\\$foo" src/', True),
+                ("rg -n Invoke-Expression plugins/", False),
+                ("rg -n Invoke-Expression plugins/", True),
+                ('rg -n "; eval" src/', True),
+                ("npm view @types/node version", True),
+                ("npm view @types/node version", False),
+                ('Write-Output "iex eval @params $\'ok\'"', False),
+                ("python `\n -m unittest", False),
+            ]
+            for cmd, ps_flag in allow_cases:
+                with self.subTest(allow_cmd=cmd, posix_shell=ps_flag):
+                    res = pg.evaluate_stage1(cmd, is_teamwork=True, cwd=td, posix_shell=ps_flag)
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res[0], "allow", f"Expected allow for {cmd}: {res}")
+
+    def test_p2_54_fu003_lazy_import_and_cli_schema_contract(self) -> None:
+        """P2-54 (FU-003): 通常フック経路で run_decisions/argparse を非 import とし静的スキーマ契約を検証する。"""
+        script_path = SCRIPTS_DIR / "pretool_guard.py"
+        schema_path = SCRIPTS_DIR / "pretool_guard.cli-schema.json"
+        plugin_meta = json.loads((SCRIPTS_DIR.parent / "plugin.json").read_text(encoding="utf-8"))
+        static_schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+        # 1. --cli-schema と --version の契約・plugin.json / argparse 定義との完全一致
+        proc_schema = subprocess.run(
+            [sys.executable, str(script_path), "--cli-schema"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        live_schema = json.loads(proc_schema.stdout)
+        self.assertEqual(live_schema, static_schema)
+        self.assertEqual(live_schema["version"], plugin_meta["version"])
+        parser = pg.build_arg_parser()
+        parser_flags = sorted(
+            opt
+            for action in parser._actions
+            for opt in action.option_strings
+            if opt.startswith("--")
+        )
+        self.assertEqual(live_schema["root_flags"], parser_flags)
+
+        proc_ver = subprocess.run(
+            [sys.executable, str(script_path), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertEqual(proc_ver.stdout.strip(), f"pretool_guard {plugin_meta['version']}")
+
+        # 2. 薄いエントリポイント経由の通常フック実行で run_decisions / argparse / urllib.request が未ロード
+        probe = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+            "import pretool_guard as pg\n"
+            "payload = json.dumps({'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git status'}}})\n"
+            "rc = pg.main([], stdin_text=payload)\n"
+            "loaded = {m for m in ('run_decisions', 'argparse', 'urllib.request') if m in sys.modules}\n"
+            "print(json.dumps({'rc': rc, 'loaded': sorted(loaded)}))\n"
+        )
+        proc_probe = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        lines = [line for line in proc_probe.stdout.splitlines() if line.strip()]
+        self.assertEqual(json.loads(lines[0])["decision"], "allow")
+        summary = json.loads(lines[-1])
+        self.assertEqual(summary["rc"], 0)
+        self.assertEqual(summary["loaded"], [])
+
+        # 3. 薄いエントリポイントに対する argparse_flag_audit の静的スキーマ読込確認
+        audit_dir = SCRIPTS_DIR / "audit_runtime"
+        if str(audit_dir) not in sys.path:
+            sys.path.insert(0, str(audit_dir))
+        import argparse_flag_audit as afa
+
+        spec = afa.load_cli_schema_flag_spec(script_path)
+        self.assertIsNotNone(spec)
+        assert spec is not None
+        self.assertEqual(sorted(spec[0]), parser_flags)
+
+        # 4. --version / --cli-schema / --help は未作成ディレクトリへ .pyc を書き込まない
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clean_dir = Path(tmp) / "scripts"
+            clean_dir.mkdir()
+            shutil.copy2(SCRIPTS_DIR / "pretool_guard.py", clean_dir / "pretool_guard.py")
+            shutil.copy2(SCRIPTS_DIR / "pretool_guard_core.py", clean_dir / "pretool_guard_core.py")
+            shutil.copytree(
+                SCRIPTS_DIR / "decision1",
+                clean_dir / "decision1",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            clean_env = {
+                k: v for k, v in os.environ.items() if k.upper() != "PYTHONDONTWRITEBYTECODE"
+            }
+            for meta_flag in ("--version", "--cli-schema", "--help"):
+                proc_meta = subprocess.run(
+                    [sys.executable, str(clean_dir / "pretool_guard.py"), meta_flag],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    env=clean_env,
+                    check=True,
+                )
+                self.assertEqual(proc_meta.returncode, 0)
+            self.assertFalse((clean_dir / "__pycache__").exists())
+            self.assertFalse((clean_dir / "decision1" / "__pycache__").exists())
+
+            # 通常フック実行では .pyc が生成されることを確認（環境除外が効いている対照検証）
+            proc_normal = subprocess.run(
+                [sys.executable, str(clean_dir / "pretool_guard.py")],
+                input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=clean_env,
+                check=True,
+            )
+            self.assertEqual(json.loads(proc_normal.stdout)["decision"], "allow")
+            self.assertTrue((clean_dir / "__pycache__").is_dir())
 
 
 if __name__ == "__main__":

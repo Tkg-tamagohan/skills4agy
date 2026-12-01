@@ -57,7 +57,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 - `plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py` の通常照会時に認証情報未設定なら `fallback_github_only`（終了コード `0`）へ縮退する挙動。
 - `plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py` の `invariant-check` で一時 `GIT_INDEX_FILE` と `GIT_OBJECT_DIRECTORY` を使う読み取り専用スナップショット処理。
 - `plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/` で上流 `nanaism/yomiyasu` 由来の構造や Windows 向け `os.path.abspath` を保持している点。
-- `plugins/agy-quality-gate/scripts/pretool_guard.py` の Stage 1（ローカル静的判定）は、通常モードの明確な安全ホワイトリストおよび主要破壊パターンの高速遮断に責務を限定する設計であり、動的実行（変数間接参照、スプラッティング、スクリプトブロック動的呼出等）や 3 シェル（PowerShell、cmd.exe、POSIX bash）の網羅的な難読化解除を静的パーサで追いかけない境界としている（未解釈または曖昧な構文は Stage 2 Decision 1 または `force_ask` / `ask` へフォールバックさせ、個別難読化構文の無制限な追加修正を求めない）。
+- `plugins/agy-quality-gate/scripts/pretool_guard.py`（および実体 `pretool_guard_core.py`）の Stage 1（ローカル静的判定）は、通常モードの明確な安全ホワイトリスト、主要破壊パターンの高速遮断、および `/teamwork` 経路での 3 構文クラス（動的コード評価シンク、間接コマンド呼び出し、難読化リテラル）の一括 `force_ask` 化に責務を限定する設計であり、`cmd.exe` 固有の連続スラッシュ記法（`rd /s/q` 等）や 3 シェル（PowerShell、cmd.exe、POSIX bash）の多段難読化解除を静的パーサで網羅的に追いかけない境界としている（個別難読化構文の無制限な追加修正を求めない）。
 <!-- 意図的な設計例外を追加する場合は、この行の上へ箇条書きで追記する -->
 
 ## 指摘の書き方（トリアージ向け）
