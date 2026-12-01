@@ -1,0 +1,11 @@
+{
+  "name": "agy-web-cloud",
+  "displayName": "AGY Web & Cloud",
+  "version": "0.8.0",
+  "description": "Web UI の簡潔な文言基準、MV3 Chrome 拡張の実 UI テスト、Cloudflare Pages 非公開管理画面と日本近傍リージョン規約",
+  "suggestedPrompts": [
+    "この画面の文言とレイアウトから冗長なガイド文と不要ラベルを削ってください",
+    "MV3 Chrome 拡張を実 UI の trusted イベントで検証する手順を組んでください",
+    "Cloudflare Pages 公開アプリに非公開管理ツールを併設する構成を設計してください"
+  ]
+}

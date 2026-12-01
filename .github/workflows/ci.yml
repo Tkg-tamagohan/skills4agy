@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      require_version_bump: ${{ steps.detect.outputs.require_version_bump }}
+      changed_plugins: ${{ steps.detect.outputs.changed_plugins }}
       base_sha: ${{ steps.detect.outputs.base_sha }}
     steps:
       - uses: actions/checkout@v4
@@ -42,23 +42,33 @@ jobs:
           import json
           import os
           import subprocess
+          from pathlib import Path
 
           output_path = os.environ["GITHUB_OUTPUT"]
           event_name = os.environ.get("EVENT_NAME", "")
           base_sha = os.environ.get("BASE_SHA", "").strip()
           head_sha = os.environ.get("HEAD_SHA", "").strip()
 
-          def write_outputs(require_bump: bool, base: str) -> None:
+          ALL_PLUGINS = (
+              "agy-core",
+              "agy-quality-gate",
+              "agy-spec-writing",
+              "agy-web-cloud",
+          )
+          AUDIT_PLUGINS = ("agy-core", "agy-quality-gate")
+
+          def write_outputs(changed_plugins: list[str], base: str) -> None:
+              joined = ",".join(sorted(set(changed_plugins)))
               with open(output_path, "a", encoding="utf-8") as f:
-                  f.write(f"require_version_bump={'true' if require_bump else 'false'}\n")
+                  f.write(f"changed_plugins={joined}\n")
                   f.write(f"base_sha={base}\n")
 
           def reject_non_json_constant(value: str) -> None:
               raise ValueError(f"Invalid JSON constant: {value}")
 
-          def load_plugin_version(rev: str) -> tuple[bool, str | None]:
+          def load_plugin_version(rev: str, manifest_path: str) -> tuple[bool, str | None]:
               res = subprocess.run(
-                  ["git", "show", f"{rev}:plugin.json"],
+                  ["git", "show", f"{rev}:{manifest_path}"],
                   capture_output=True,
                   check=False,
               )
@@ -79,11 +89,11 @@ jobs:
               return True, ver
 
           if event_name != "pull_request":
-              write_outputs(False, "")
+              write_outputs([], "")
               raise SystemExit(0)
 
           if not base_sha or not head_sha or base_sha == "0" * 40:
-              write_outputs(True, base_sha)
+              write_outputs(list(ALL_PLUGINS), base_sha)
               raise SystemExit(0)
 
           proc = subprocess.run(
@@ -92,30 +102,51 @@ jobs:
               check=False,
           )
           if proc.returncode != 0:
-              print(f"git diff failed (rc={proc.returncode}); defaulting to require_version_bump=true")
-              write_outputs(True, base_sha)
+              print(f"git diff failed (rc={proc.returncode}); defaulting to all plugins")
+              write_outputs(list(ALL_PLUGINS), base_sha)
               raise SystemExit(0)
 
           raw_paths = [p.decode("utf-8", errors="replace") for p in proc.stdout.split(b"\x00") if p]
           if not raw_paths:
-              print("changed file list is empty; defaulting to require_version_bump=true")
-              write_outputs(True, base_sha)
+              print("changed file list is empty; defaulting to all plugins")
+              write_outputs(list(ALL_PLUGINS), base_sha)
               raise SystemExit(0)
 
-          versioned_exact = {"AGENTS.md", "README.md", "hooks.json"}
-          versioned_prefixes = ("rules/", "skills/")
-          require_bump = any(
-              path in versioned_exact or path.startswith(versioned_prefixes)
-              for path in raw_paths
-          )
-          if not require_bump and "plugin.json" in raw_paths:
-              base_ok, base_ver = load_plugin_version(base_sha)
-              merged_ok, merged_ver = load_plugin_version("HEAD")
+          changed: set[str] = set()
+          plugin_json_paths: dict[str, str] = {}
+
+          for path in raw_paths:
+              if path.startswith("shared/decision1_runtime/"):
+                  changed.update(ALL_PLUGINS)
+                  continue
+              if path.startswith("shared/audit_runtime/"):
+                  changed.update(AUDIT_PLUGINS)
+                  continue
+              parts = path.split("/")
+              if len(parts) >= 3 and parts[0] == "plugins":
+                  plugin = parts[1]
+                  sub = parts[2]
+                  if sub in ("rules", "skills", "scripts"):
+                      changed.add(plugin)
+                  elif len(parts) == 3 and sub in ("hooks.json", "README.md", "AGENTS.md"):
+                      changed.add(plugin)
+                  elif len(parts) == 3 and sub == "plugin.json":
+                      plugin_json_paths[plugin] = path
+
+          for plugin, manifest_path in plugin_json_paths.items():
+              if plugin in changed:
+                  continue
+              base_ok, base_ver = load_plugin_version(base_sha, manifest_path)
+              merged_ok, merged_ver = load_plugin_version("HEAD", manifest_path)
               if not base_ok or not merged_ok or base_ver != merged_ver:
-                  require_bump = True
+                  changed.add(plugin)
+
+          existing_changed = [
+              p for p in sorted(changed) if (Path("plugins") / p / "plugin.json").is_file()
+          ]
           print("Changed files:", raw_paths)
-          print("require_version_bump:", require_bump)
-          write_outputs(require_bump, base_sha)
+          print("changed_plugins:", existing_changed)
+          write_outputs(existing_changed, base_sha)
           PY
 
   check-plugin:
@@ -136,13 +167,13 @@ jobs:
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-          REQUIRE_VERSION_BUMP: ${{ needs.changes.outputs.require_version_bump }}
+          CHANGED_PLUGINS: ${{ needs.changes.outputs.changed_plugins }}
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
         run: |
-          if [ "$REQUIRE_VERSION_BUMP" = "true" ] && [ -n "$BASE_SHA" ]; then
-            python skills/plugin-authoring/scripts/check_plugin.py --version-base "$BASE_SHA"
+          if [ -n "$CHANGED_PLUGINS" ] && [ -n "$BASE_SHA" ]; then
+            python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base "$BASE_SHA" --changed-plugins "$CHANGED_PLUGINS"
           else
-            python skills/plugin-authoring/scripts/check_plugin.py
+            python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py
           fi
 
   hygiene:
@@ -160,7 +191,7 @@ jobs:
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-        run: python skills/plugin-authoring/scripts/check_hygiene.py
+        run: python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py
 
   unit-tests:
     needs: []
@@ -182,7 +213,7 @@ jobs:
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-        run: python skills/plugin-authoring/scripts/run_all_tests.py
+        run: python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py
 
   ci-summary:
     runs-on: ubuntu-latest
