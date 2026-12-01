@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from collections.abc import Iterable
+import json
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,8 @@ FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]{1,})")
 BACKTICK_PATH_RE = re.compile(r"`([^`\n]+)`")
 CMD_STOP_TOKENS: frozenset[str] = frozenset({"&&", "||", ";", "|"})
+CLI_SCHEMA_SUFFIX = ".cli-schema.json"
+MAX_CLI_SCHEMA_BYTES = 131_072
 
 
 def _is_reparse_or_symlink(path: Path) -> bool:
@@ -133,8 +136,84 @@ def _fn_creates_argument_parser(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     )
 
 
+def cli_schema_path_for(py_path: Path) -> Path:
+    """対象スクリプトに隣接する静的 CLI スキーマファイルパス（.cli-schema.json）を返す。"""
+    return py_path.with_suffix(CLI_SCHEMA_SUFFIX)
+
+
+def _reject_non_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _is_valid_long_flag(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("--")
+        and len(value) > 2
+        and not any(ch.isspace() for ch in value)
+    )
+
+
+def load_cli_schema_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[str]]] | None:
+    """隣接 .cli-schema.json を厳格 JSON 検証付きで読み込み (root_flags, subcommand_flags) を返す。
+
+    未配置、シンボリックリンク/リパースポイント、サイズ超過、またはスキーマ不正時は None を返す。
+    """
+    schema_path = cli_schema_path_for(py_path)
+    if not os.path.lexists(schema_path):
+        return None
+    if _is_reparse_or_symlink(schema_path):
+        return None
+    try:
+        st = os.lstat(schema_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CLI_SCHEMA_BYTES:
+            return None
+        text = schema_path.read_text(encoding="utf-8")
+        data = json.loads(text, parse_constant=_reject_non_json_constant)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+    schema_ver = data.get("schema_version")
+    if isinstance(schema_ver, bool) or schema_ver != 1:
+        return None
+
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if name.strip().replace("-", "_") != py_path.stem.replace("-", "_"):
+        return None
+
+    raw_root = data.get("root_flags")
+    if not isinstance(raw_root, list) or not all(_is_valid_long_flag(f) for f in raw_root):
+        return None
+
+    raw_subs = data.get("subcommands", {})
+    if not isinstance(raw_subs, dict):
+        return None
+    sub_map: dict[str, set[str]] = {}
+    for sub_name, sub_flags in raw_subs.items():
+        if not isinstance(sub_name, str) or not sub_name.strip() or any(ch.isspace() for ch in sub_name):
+            return None
+        if not isinstance(sub_flags, list) or not all(_is_valid_long_flag(f) for f in sub_flags):
+            return None
+        sub_map[sub_name] = set(sub_flags)
+
+    return set(raw_root), sub_map
+
+
 def extract_argparse_flags(py_path: Path) -> set[str]:
-    """Python スクリプトの AST から add_argument で定義された --flag を抽出する。"""
+    """隣接 .cli-schema.json を優先読込し、未配置時は Python AST から --flag を抽出する。"""
+    if _is_reparse_or_symlink(py_path):
+        return set()
+    schema_spec = load_cli_schema_flag_spec(py_path)
+    if schema_spec is not None:
+        root_flags, sub_map = schema_spec
+        flat = set(root_flags)
+        for sflags in sub_map.values():
+            flat.update(sflags)
+        return flat
     tree = _parse_python_ast(py_path)
     if tree is None:
         return set()
@@ -143,11 +222,17 @@ def extract_argparse_flags(py_path: Path) -> set[str]:
 
 
 def extract_argparse_flag_spec(py_path: Path) -> tuple[set[str], dict[str, set[str]]]:
-    """Python スクリプトの AST から (root_flags, subcommand_flags) を抽出する。
+    """隣接 .cli-schema.json を優先読込し、未配置時は Python AST から (root_flags, subcommand_flags) を抽出する。
 
-    単純な静的構造のすべてで 100% 帰属確定できる場合のみサブコマンド単位へ分離し、
+    静的スキーマが存在し妥当な場合は Python AST に依存せずスキーマを正として返す。
+    AST フォールバック時は単純な静的構造のすべてで 100% 帰属確定できる場合のみサブコマンド単位へ分離し、
     動的・複雑構文や未帰属フラグが残る場合は安全側フォールバック (flat_flags, {}) を返す。
     """
+    if _is_reparse_or_symlink(py_path):
+        return set(), {}
+    schema_spec = load_cli_schema_flag_spec(py_path)
+    if schema_spec is not None:
+        return schema_spec
     tree = _parse_python_ast(py_path)
     if tree is None:
         return set(), {}

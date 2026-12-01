@@ -34,7 +34,7 @@ Antigravity セッション向けに機能別の 4 プラグイン（`agy-core`�
 
 ### agy-quality-gate
 
-PR 前不変条件検査、境界監査、レビュー指摘トリアージ、ドリフト監査、CI と配布設計、`PreToolUse` 安全ガードレールをまとめたプラグインです。
+PR 前不変条件検査、境界監査、レビュー指摘トリアージ、ドリフト監査、CI と配布設計、`PreToolUse`・`PreInvocation` 安全ガードレールをまとめたプラグインです。
 
 #### ルール
 
@@ -109,7 +109,7 @@ Web UI の簡潔な文言基準、MV3 Chrome 拡張の実 UI テスト、Cloudfl
 
 - `shared/`: 共有ランタイムの原本（`decision1_runtime/`、`audit_runtime/`）であり、`sync_shared_runtime.py` で各プラグインの `scripts/` へ同期する
 - `plugins/<plugin>/plugin.json`: 各プラグインのマニフェスト
-- `plugins/agy-quality-gate/hooks.json`: ツール実行前ガードレール（`PreToolUse`）を定義するライフサイクルフック設定（`enabled` で切り替え可能）
+- `plugins/agy-quality-gate/hooks.json`: ツール実行前ガードレール（`PreToolUse`）と Teamwork 反復上限ガード（`PreInvocation`）を定義するライフサイクルフック設定（`enabled` で切り替え可能）
 - `plugins/agy-core/rules/AGENTS.md`: 全セッションで常時読み込まれる共通ルール
 - `plugins/<plugin>/rules/*.md`: `trigger: model_decision` により状況に応じて読み込まれるルール
 - `plugins/<plugin>/skills/<name>/SKILL.md`: 専門手順やリファレンス、補助スクリプトをまとめたスキル

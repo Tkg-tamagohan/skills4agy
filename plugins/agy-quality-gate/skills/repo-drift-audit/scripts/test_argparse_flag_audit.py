@@ -586,6 +586,103 @@ class ArgparseFlagAuditTests(unittest.TestCase):
                 ["shadow_cli.py:--bogus"],
             )
 
+    def test_AFA_20_cli_schema_priority_for_thin_shim_and_subcommands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shim = root / "native_shim.py"
+            # AST に argparse 定義を持たない薄いシムでも隣接 .cli-schema.json を優先読込する
+            shim.write_text("import sys\nraise SystemExit(0)\n", encoding="utf-8")
+            schema = root / "native_shim.cli-schema.json"
+            schema.write_text(
+                '{\n'
+                '  "schema_version": 1,\n'
+                '  "name": "native_shim",\n'
+                '  "version": "0.8.2",\n'
+                '  "kind": "cli",\n'
+                '  "root_flags": ["--help", "--version", "--cli-schema", "--format"],\n'
+                '  "subcommands": {\n'
+                '    "scan": ["--repo", "--strict"],\n'
+                '    "report": ["--out"]\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            root_flags, sub_flags = afa.extract_argparse_flag_spec(shim)
+            self.assertEqual(
+                root_flags, {"--help", "--version", "--cli-schema", "--format"}
+            )
+            self.assertEqual(
+                sub_flags,
+                {"scan": {"--repo", "--strict"}, "report": {"--out"}},
+            )
+            self.assertEqual(
+                afa.extract_argparse_flags(shim),
+                {"--help", "--version", "--cli-schema", "--format", "--repo", "--strict", "--out"},
+            )
+            self.assertEqual(
+                afa.find_doc_only_flags_in_text(
+                    "`native_shim.py scan --repo . --format json --out foo.json` "
+                    "`native_shim.py report --out bar.json --version`",
+                    [shim],
+                ),
+                ["native_shim.py:--out"],
+            )
+
+    def test_AFA_21_cli_schema_invalid_or_reparse_falls_back_to_ast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "fallback_cli.py"
+            cli.write_text(
+                "import argparse\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--from-ast')\n",
+                encoding="utf-8",
+            )
+            schema = root / "fallback_cli.cli-schema.json"
+
+            # 不正 JSON / バージョン不一致 / name 不一致は AST へ安全フォールバック
+            bad_schemas = [
+                "{broken",
+                '{"schema_version": 2, "name": "fallback_cli", "root_flags": ["--from-schema"], "subcommands": {}}',
+                '{"schema_version": 1, "name": "other_cli", "root_flags": ["--from-schema"], "subcommands": {}}',
+                '{"schema_version": 1, "name": "fallback_cli", "root_flags": ["bad-flag"], "subcommands": {}}',
+            ]
+            for raw in bad_schemas:
+                schema.write_text(raw, encoding="utf-8")
+                self.assertIsNone(afa.load_cli_schema_flag_spec(cli))
+                self.assertEqual(afa.extract_argparse_flags(cli), {"--from-ast"})
+                rflags, smap = afa.extract_argparse_flag_spec(cli)
+                self.assertEqual(rflags, {"--from-ast"})
+                self.assertEqual(smap, {})
+
+            # 正常スキーマであってもスキーマファイルがリパース扱いなら無視して AST へフォールバック
+            schema.write_text(
+                '{"schema_version": 1, "name": "fallback_cli", "root_flags": ["--from-schema"], "subcommands": {}}',
+                encoding="utf-8",
+            )
+            orig_reparse = afa._is_reparse_or_symlink
+
+            def fake_reparse(path: Path) -> bool:
+                if path == schema:
+                    return True
+                return orig_reparse(path)
+
+            with mock.patch.object(afa, "_is_reparse_or_symlink", side_effect=fake_reparse):
+                self.assertIsNone(afa.load_cli_schema_flag_spec(cli))
+                self.assertEqual(afa.extract_argparse_flags(cli), {"--from-ast"})
+
+    def test_AFA_22_real_teamwork_iteration_guard_schema_loads(self) -> None:
+        guard_py = Path(__file__).resolve().parents[3] / "scripts" / "teamwork_iteration_guard.py"
+        spec = afa.load_cli_schema_flag_spec(guard_py)
+        self.assertIsNotNone(spec)
+        assert spec is not None
+        root_flags, sub_map = spec
+        self.assertIn("--soft-max-rounds", root_flags)
+        self.assertIn("--hard-max-rounds", root_flags)
+        self.assertIn("--max-invocations", root_flags)
+        self.assertIn("--cli-schema", root_flags)
+        self.assertEqual(sub_map, {})
+
 
 if __name__ == "__main__":
     unittest.main()

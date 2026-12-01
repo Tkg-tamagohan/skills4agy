@@ -24,14 +24,14 @@ Phase 2 で共有するネイティブロジック（秘密マスク、JSONL 走
 | `shared/decision1_runtime/decision_common.py` | 165 | 全 4 プラグイン | API 補助ライブラリ | Python 維持 |
 | `shared/decision1_runtime/decision_hygiene.py` | 209 | 全 4 プラグイン | 共通衛生ライブラリ | Python 維持（規則をネイティブとパリティ同期） |
 | `shared/decision1_runtime/run_decisions.py` | 1,044 | 全 4 プラグイン | API 待ち支配 | Python 維持 |
-| `shared/audit_runtime/argparse_flag_audit.py` | 673 | `agy-core`、`agy-quality-gate` | 低頻度監査ライブラリ | Python 維持（静的スキーマ読込を追加） |
+| `shared/audit_runtime/argparse_flag_audit.py` | 758 | `agy-core`、`agy-quality-gate` | 低頻度監査ライブラリ | Python 維持（静的スキーマ読込実装済み） |
 
-### プラグイン固有スクリプト（既存 25 本と新設予定 1 本）
+### プラグイン固有スクリプト（既存 25 本と新設 1 本）
 
 | プラグイン | スクリプトパス | 行数 | 負荷分類 | 実測中央値 | Phase 2 判定 |
 | --- | --- | ---: | --- | --- | --- |
 | `agy-quality-gate` | `scripts/pretool_guard.py` | 6,303 | 高頻度フック（`PreToolUse`） | 133.5 ms（直接）／152.5–157.8 ms（`cmd /c`） | 条件付き保留（先に遅延 import 最適化と `FU-001` 確定） |
-| `agy-quality-gate` | `scripts/teamwork_iteration_guard.py`（Phase 1.5 新設） | 新設 | 高頻度フック（`PreInvocation`） | 未計測 | 条件付き候補（差し替え可能仕様で Python 実装） |
+| `agy-quality-gate` | `scripts/teamwork_iteration_guard.py`（Phase 1.5 新設） | 1,049 | 高頻度フック（`PreInvocation`） | 47.7 ms（直接）／61.5 ms（`cmd /c` 通常）、73.5 ms（`cmd /c --dry-run`）、77.3 ms（`cmd /c` 18 件走査） | Python 維持候補（G1 基準 100 ms 未満を達成、差し替え可能仕様を維持） |
 | `agy-core` | `skills/session-context-audit/scripts/audit_context_metrics.py` | 2,302 | 重量ローカル走査 | 5.0–7.7 s（`--no-full-lookup`）／6.0 s 温、33.0 s 冷（full） | 最有力候補（最小 PoC 対象） |
 | `agy-core` | `skills/session-log-search/scripts/search_session_logs.py` | 1,779 | 重量ローカル走査 | 3.0–3.1 s 温、8.0 s 冷（`rg`）／3.8–4.3 s（`--no-rg`） | 有力候補（次点） |
 | `agy-quality-gate` | `skills/repo-drift-audit/scripts/preflight_drift.py`（`drift_repo.py`、`drift_format.py` 含む） | 2,675 計 | 重量ローカル走査 | 2.28–2.36 s（110 ファイル規模） | 条件付き候補（AST 突合部は Python 維持かスキーマ化） |
@@ -65,7 +65,22 @@ Phase 2 で共有するネイティブロジック（秘密マスク、JSONL 走
   "name": "teamwork_iteration_guard",
   "version": "0.8.2",
   "kind": "hook",
-  "root_flags": ["--cli-schema", "--conversation-id", "--dry-run", "--help", "--max-rounds", "--state-dir", "--teamwork", "--transcript", "--version"],
+  "root_flags": [
+    "--artifact-dir",
+    "--brain-root",
+    "--cli-schema",
+    "--conversation-id",
+    "--dry-run",
+    "--hard-max-rounds",
+    "--help",
+    "--invocation-num",
+    "--max-invocations",
+    "--soft-max-rounds",
+    "--state-dir",
+    "--teamwork",
+    "--transcript",
+    "--version"
+  ],
   "subcommands": {}
 }
 ```
@@ -141,8 +156,8 @@ Hook 実行中の暗黙ネットワーク通信は禁止し、取得は明示コ
 ## 実行計画チェックリスト
 
 - [x] 4 プラグイン全スクリプトの棚卸し、ホットパスおよび重量走査系の実測、CLI 仕様と Phase 2 Go / No-Go 基準の確定（`ADR-CLI-01`、`ADR-BIN-01`、本書）
-- [ ] **Phase 1.5 実装**：`plugins/agy-quality-gate/scripts/teamwork_iteration_guard.py`、`.cli-schema.json`、`test_teamwork_iteration_guard.py`、`hooks.json` 更新、`plugin.json` バージョン更新、および `argparse_flag_audit.py` の `.cli-schema.json` 優先読込対応（必要に応じて `shared/` 同期）を実施する
-- [ ] **Phase 1.5 ローカル検証（PR 未作成）**：`sync_shared_runtime.py --check`、`check_plugin.py --version-base origin/main`、`check_hygiene.py`、`run_all_tests.py`、および `PreInvocation` 応答時間の実測を通過させる
+- [x] **Phase 1.5 実装**：`plugins/agy-quality-gate/scripts/teamwork_iteration_guard.py`、`.cli-schema.json`、`test_teamwork_iteration_guard.py`、`hooks.json` 更新、`plugin.json` バージョン更新、および `argparse_flag_audit.py` の `.cli-schema.json` 優先読込対応（必要に応じて `shared/` 同期）を実施する
+- [x] **Phase 1.5 ローカル検証（PR 未作成）**：`sync_shared_runtime.py --check`、`check_plugin.py --version-base origin/main`、`check_hygiene.py`、`run_all_tests.py`、および `PreInvocation` 応答時間の実測を通過させる
 - [ ] **PR 前 Phase 2 判断 (1)**：`pretool_guard.py` の遅延 import 最適化（`run_decisions` と `argparse` の遅延化等）の効果を検証する
 - [ ] **PR 前 Phase 2 判断 (2)**：`docs/deferred-followups.md` の `FU-001`（`is_teamwork=True` 経路のフェイルクローズ化）の方針を整理する
 - [ ] **PR 前 Phase 2 判断 (3)**：`audit_context_metrics` Rust 最小 PoC の Go / No-Go 判断（実施可否および実施時の実測評価）を行い、PR 構成（Phase 1.5 単独 PR か統合か）を決定する
