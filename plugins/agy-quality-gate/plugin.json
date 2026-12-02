@@ -1,7 +1,7 @@
 {
   "name": "agy-quality-gate",
   "displayName": "AGY Quality Gate",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "description": "PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設計、PreToolUse・PreInvocation 安全ガードレール",
   "suggestedPrompts": [
     "現在の git diff に対して不変条件検査と PR 前境界監査を実行してください",

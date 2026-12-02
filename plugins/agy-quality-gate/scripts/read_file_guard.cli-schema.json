@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "read_file_guard",
+  "version": "0.1.0",
+  "kind": "hook",
+  "root_flags": [
+    "--cli-schema",
+    "--dry-run",
+    "--end-line",
+    "--help",
+    "--max-blind-lines",
+    "--max-range-span",
+    "--mode",
+    "--path",
+    "--start-line",
+    "--version"
+  ],
+  "subcommands": {}
+}
