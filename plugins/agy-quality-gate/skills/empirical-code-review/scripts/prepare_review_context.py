@@ -289,7 +289,10 @@ def capture_worktree_snapshot(
     repo_root: Path,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[list[str], dict[str, tuple[int | None, str | None]], str]:
-    """作業ツリーの状態（status 一覧、変更/未追跡ファイルのモードと SHA-256、インデックス差分ハッシュ）を採取する。"""
+    """作業ツリーの状態（status 一覧、変更/未追跡ファイルのモードと指紋、インデックス差分ハッシュ）を採取する。
+
+    .env や秘密鍵などの機密パスは内容を読み込まず stat メタデータのみで変化を検知する。
+    """
     status_lines = git_status_porcelain(repo_root, timeout=timeout)
     file_digests: dict[str, tuple[int | None, str | None]] = {}
 
@@ -304,7 +307,11 @@ def capture_worktree_snapshot(
                 file_digests[rel] = (None, None)
         elif full_path.is_file():
             try:
-                mode = full_path.stat().st_mode
+                st = full_path.stat()
+                if decision_hygiene.classify_secret_path(rel) is not None:
+                    # 機密ファイルは内容を一切読まずメタデータ指紋のみで変化を検知する
+                    file_digests[rel] = (st.st_mode, f"stat:{st.st_size}:{st.st_mtime_ns}")
+                    continue
                 h = hashlib.sha256()
                 with full_path.open("rb") as fh:
                     while True:
@@ -312,7 +319,7 @@ def capture_worktree_snapshot(
                         if not chunk:
                             break
                         h.update(chunk)
-                file_digests[rel] = (mode, h.hexdigest())
+                file_digests[rel] = (st.st_mode, h.hexdigest())
             except OSError:
                 file_digests[rel] = (None, None)
         else:
@@ -383,10 +390,99 @@ def parse_name_status(output: str) -> tuple[list[str], list[RenameEntry], list[R
     return all_paths, pure_renames, modified_renames
 
 
+def _unquote_git_path(raw: str) -> str:
+    """Git の C-style 引用パス（8 進エスケープを含む）を UTF-8 文字列へ復号する。"""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        inner = text[1:-1]
+        buf = bytearray()
+        i = 0
+        n = len(inner)
+        escape_map = {
+            "a": 0x07,
+            "b": 0x08,
+            "f": 0x0C,
+            "n": 0x0A,
+            "r": 0x0D,
+            "t": 0x09,
+            "v": 0x0B,
+            "\\": 0x5C,
+            '"': 0x22,
+        }
+        while i < n:
+            ch = inner[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = inner[i + 1]
+                if nxt in "01234567":
+                    oct_digits = nxt
+                    j = i + 2
+                    while j < n and len(oct_digits) < 3 and inner[j] in "01234567":
+                        oct_digits += inner[j]
+                        j += 1
+                    buf.append(int(oct_digits, 8) & 0xFF)
+                    i = j
+                    continue
+                if nxt in escape_map:
+                    buf.append(escape_map[nxt])
+                    i += 2
+                    continue
+                buf.extend(nxt.encode("utf-8"))
+                i += 2
+                continue
+            buf.extend(ch.encode("utf-8"))
+            i += 1
+        text = buf.decode("utf-8", errors="replace")
+    return _normalize_rel_path(text)
+
+
+def _parse_diff_git_header(raw_line: str) -> tuple[str | None, str | None]:
+    """diff --git 行（引用付きパスを含む）から (old_path, new_path) を抽出する。"""
+    if not raw_line.startswith("diff --git "):
+        return None, None
+    rest = raw_line[len("diff --git ") :]
+    tokens: list[str] = []
+    i = 0
+    n = len(rest)
+    while i < n and len(tokens) < 2:
+        while i < n and rest[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        if rest[i] == '"':
+            j = i + 1
+            while j < n:
+                if rest[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if rest[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            tokens.append(rest[i:j])
+            i = j
+        else:
+            j = rest.find(" ", i)
+            if j == -1:
+                tokens.append(rest[i:])
+                i = n
+            else:
+                tokens.append(rest[i:j])
+                i = j
+    if len(tokens) != 2:
+        return None, None
+    old_p = _unquote_git_path(tokens[0])
+    new_p = _unquote_git_path(tokens[1])
+    if old_p.startswith("a/"):
+        old_p = old_p[2:]
+    if new_p.startswith("b/"):
+        new_p = new_p[2:]
+    return old_p, new_p
+
+
 def parse_diff_metadata(
     diff_text: str,
 ) -> tuple[list[RenameEntry], list[RenameEntry], set[str]]:
-    """unified diff ヘッダから純粋移動・移動+変更・バイナリファイルを抽出する（--pr モード用）。"""
+    """unified diff ヘッダから純粋移動・移動+変更（モード変更含む）・バイナリファイルを抽出する（--pr モード用）。"""
     pure_renames: list[RenameEntry] = []
     modified_renames: list[RenameEntry] = []
     binaries: set[str] = set()
@@ -396,19 +492,22 @@ def parse_diff_metadata(
     rename_from: str | None = None
     rename_to: str | None = None
     similarity: int | None = None
+    old_mode: str | None = None
+    new_mode: str | None = None
     has_hunk = False
     is_binary = False
 
     def flush() -> None:
-        nonlocal current_old, current_new, rename_from, rename_to, similarity, has_hunk, is_binary
+        nonlocal current_old, current_new, rename_from, rename_to, similarity, old_mode, new_mode, has_hunk, is_binary
         if current_new is None:
             return
         if is_binary:
             binaries.add(current_new)
         if rename_from is not None and rename_to is not None:
             sim = similarity if similarity is not None else (100 if not has_hunk else 0)
+            mode_changed = old_mode is not None and new_mode is not None and old_mode != new_mode
             entry = RenameEntry(old_path=rename_from, new_path=rename_to, similarity=sim)
-            if sim >= 100 and not has_hunk:
+            if sim >= 100 and not has_hunk and not mode_changed:
                 pure_renames.append(entry)
             else:
                 modified_renames.append(entry)
@@ -416,21 +515,25 @@ def parse_diff_metadata(
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
             flush()
-            match = DIFF_GIT_HEADER_RE.match(raw_line)
-            current_old = _normalize_rel_path(match.group(1)) if match else None
-            current_new = _normalize_rel_path(match.group(2)) if match else None
+            current_old, current_new = _parse_diff_git_header(raw_line)
             rename_from = None
             rename_to = None
             similarity = None
+            old_mode = None
+            new_mode = None
             has_hunk = False
             is_binary = False
             continue
         if current_new is None:
             continue
         if raw_line.startswith("rename from "):
-            rename_from = _normalize_rel_path(raw_line[len("rename from ") :])
+            rename_from = _unquote_git_path(raw_line[len("rename from ") :])
         elif raw_line.startswith("rename to "):
-            rename_to = _normalize_rel_path(raw_line[len("rename to ") :])
+            rename_to = _unquote_git_path(raw_line[len("rename to ") :])
+        elif raw_line.startswith("old mode "):
+            old_mode = raw_line[len("old mode ") :].strip()
+        elif raw_line.startswith("new mode "):
+            new_mode = raw_line[len("new mode ") :].strip()
         elif raw_line.startswith("similarity index "):
             m = re.search(r"(\d+)%", raw_line)
             if m:
@@ -567,16 +670,17 @@ def scan_unified_diff_additions(
 
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
-            match = DIFF_GIT_HEADER_RE.match(raw_line)
-            current_file = _normalize_rel_path(match.group(2)) if match else None
+            _old_p, new_p = _parse_diff_git_header(raw_line)
+            current_file = new_p
             current_line = 0
             continue
         if raw_line.startswith("+++ "):
-            plus_match = DIFF_PLUS_HEADER_RE.match(raw_line)
-            if plus_match:
-                current_file = _normalize_rel_path(plus_match.group(1))
-            elif raw_line.strip() == "+++ /dev/null":
+            plus_rest = raw_line[4:].strip()
+            if plus_rest == "/dev/null":
                 current_file = None
+            else:
+                decoded = _unquote_git_path(plus_rest)
+                current_file = decoded[2:] if decoded.startswith("b/") else decoded
             continue
         if raw_line.startswith("@@ "):
             hunk_match = HUNK_HEADER_RE.match(raw_line)
@@ -675,10 +779,10 @@ def detect_check_candidates(
 
     if (repo_root / "tsconfig.json").is_file():
         if which_fn("tsc"):
-            candidates.append(("TypeScript 型チェック", ["tsc", "--noEmit", "--incremental", "false"], True))
+            candidates.append(("TypeScript 型チェック", ["tsc", "--noEmit", "--incremental"], True))
         else:
             candidates.append(
-                ("TypeScript 型チェック", ["npx", "--no-install", "tsc", "--noEmit", "--incremental", "false"], True)
+                ("TypeScript 型チェック", ["npx", "--no-install", "tsc", "--noEmit", "--incremental"], True)
             )
 
     if (repo_root / "Cargo.toml").is_file():
@@ -732,6 +836,22 @@ def _summarize_output(stdout: str, stderr: str) -> str:
     return first_lines
 
 
+CARGO_OFFLINE_ENV_ERROR_RE = re.compile(
+    r"as --offline was passed|in offline mode|needs to be updated but --locked was passed|"
+    r"failed to load source for dependency|no matching package named|failed to get `[^`]+` as a dependency",
+    re.IGNORECASE,
+)
+RUSTC_ERROR_CODE_RE = re.compile(r"\berror\[E\d{4}\]")
+
+
+def _is_cargo_offline_unavailable(stdout: str, stderr: str) -> bool:
+    """Cargo がコンパイル前のオフライン依存未取得・ロック不整合で停止したかを判定する。"""
+    combined = f"{stdout}\n{stderr}"
+    if RUSTC_ERROR_CODE_RE.search(combined):
+        return False
+    return bool(CARGO_OFFLINE_ENV_ERROR_RE.search(combined))
+
+
 def execute_checks(
     repo_root: Path,
     candidates: list[tuple[str, list[str], bool]],
@@ -768,11 +888,16 @@ def execute_checks(
                     )
                 )
                 continue
+            cmd_to_run = list(command)
             cmd_env = os.environ.copy()
-            if command[0] == "cargo":
+            if cmd_to_run[0] == "cargo":
                 cmd_env["CARGO_TARGET_DIR"] = str(Path(isolated_dir) / "cargo-target")
+            elif ("tsc" in cmd_to_run[:3]) and ("--tsBuildInfoFile" not in cmd_to_run):
+                cmd_to_run.extend(
+                    ["--tsBuildInfoFile", str(Path(isolated_dir) / "tsconfig.tsbuildinfo")]
+                )
             try:
-                proc = runner(command, cwd=repo_root, timeout=timeout, env=cmd_env)
+                proc = runner(cmd_to_run, cwd=repo_root, timeout=timeout, env=cmd_env)
             except subprocess.TimeoutExpired:
                 results.append(
                     CheckResult(
@@ -796,8 +921,15 @@ def execute_checks(
                 )
                 continue
 
-            status = "PASS" if proc.returncode == 0 else "FAIL"
-            summary = "通過" if status == "PASS" else _summarize_output(proc.stdout, proc.stderr)
+            if proc.returncode == 0:
+                status = "PASS"
+                summary = "通過"
+            elif cmd_to_run[0] == "cargo" and _is_cargo_offline_unavailable(proc.stdout, proc.stderr):
+                status = "SKIP"
+                summary = "オフライン環境で Rust 依存未取得またはロック未同期のためスキップ"
+            else:
+                status = "FAIL"
+                summary = _summarize_output(proc.stdout, proc.stderr)
             results.append(
                 CheckResult(
                     name=name,
@@ -968,6 +1100,7 @@ def build_review_context(
         raise ReviewContextError(f"未対応のモードです: {mode}")
 
     all_changed = sorted(set(paths) | set(untracked_files))
+    all_changed_with_renames = sorted(set(all_changed) | {r.new_path for r in pure_renames})
 
     # モードに応じた linguist-generated 属性参照先の決定
     if mode == "working-tree":
@@ -995,13 +1128,13 @@ def build_review_context(
 
     excluded_all = generated_set | lockfile_set | binary_set
     substantive_files = [p for p in all_changed if p not in excluded_all]
-    changed_manifests = [p for p in all_changed if is_manifest(p)]
+    changed_manifests = [p for p in all_changed_with_renames if is_manifest(p)]
 
-    governance_docs = discover_governance_docs(repo_root, all_changed)
+    governance_docs = discover_governance_docs(repo_root, all_changed_with_renames)
 
     # 機密ファイルパス自体の変更検出（実値は読まない）
     secret_findings: list[SecretFinding] = []
-    for p in all_changed:
+    for p in all_changed_with_renames:
         path_kind = decision_hygiene.classify_secret_path(p)
         if path_kind is not None:
             label = "機密 .env ファイルパス" if path_kind == "env" else "機密鍵・認証情報ファイルパス"

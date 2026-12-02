@@ -56,7 +56,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/empirica
 
 リポジトリに既存の検証手段があり、副作用なく短時間で実行できる場合だけ check-only で実測結果を取得する。
 
-1. ホワイトリスト範囲（`tsc --noEmit --incremental false`、`cargo check --all-targets --locked --offline`、`go vet ./...`、`ruff check --no-fix --no-cache .`）を実行する場合は、`prepare_review_context.py` に `--run-checks` と必要に応じ `--timeout <sec>` を付与する（`mypy` は設定経由のプラグイン実行リスクを避けるため自動実行せず `SKIP` とし、`--pr` や `--base` で対象コミットと作業ツリーが一致しない場合も `SKIP` とする）。
+1. ホワイトリスト範囲（`tsc --noEmit --incremental`〔ビルド情報は一時ディレクトリ隔離〕、`cargo check --all-targets --locked --offline`、`go vet ./...`、`ruff check --no-fix --no-cache .`）を実行する場合は、`prepare_review_context.py` に `--run-checks` と必要に応じ `--timeout <sec>` を付与する（`mypy` は設定経由のプラグイン実行リスクを避けるため自動実行せず `SKIP` とし、`--pr` や `--base` で対象コミットと作業ツリーが一致しない場合も `SKIP` とする）。
 2. 追加で変更モジュール関連の単体テストを実行する場合は、副作用と外部通信のない範囲に絞り、実行前後で `git status --porcelain` を比較して作業ツリーが変化していないことを確認する。
 3. 環境未構築、依存未導入、副作用リスク、長時間実行が見込まれる項目は無理に実行せず `SKIP` と理由を記録する。
 4. `working_tree_dirty_after_checks` が `true` になった場合は非破壊制約の侵害疑いとして即座に警告を記録し、追加実行を止める。

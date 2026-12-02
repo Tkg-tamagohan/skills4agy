@@ -579,6 +579,163 @@ class TestPrepareReviewContext(unittest.TestCase):
                 "https://github.com/org/repo/pull/45",
             )
 
+    def test_ecr_16_mode_change_rename_classified_as_modified(self) -> None:
+        """ECR-16: モード変更を伴う類似度 100% リネームは pure_renames ではなく modified_renames に分類する。"""
+        diff_text = "\n".join(
+            [
+                "diff --git a/deploy.sh b/release.sh",
+                "old mode 100755",
+                "new mode 100644",
+                "similarity index 100%",
+                "rename from deploy.sh",
+                "rename to release.sh",
+            ]
+        )
+        pure, modified, _bins = prc.parse_diff_metadata(diff_text)
+        self.assertEqual(pure, [])
+        self.assertEqual(len(modified), 1)
+        self.assertEqual((modified[0].old_path, modified[0].new_path), ("deploy.sh", "release.sh"))
+
+    def test_ecr_17_pure_rename_to_manifest_recorded_in_changed_manifests(self) -> None:
+        """ECR-17: 純粋リネーム先が依存マニフェストに該当する場合 changed_manifests へ記録する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "requirements-dev.txt").write_text("pytest==8.0.0\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/req-rename")
+            _git(repo, "mv", "requirements-dev.txt", "requirements.txt")
+            _git(repo, "commit", "-m", "rename manifest")
+
+            ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+            self.assertEqual(len(ctx.pure_renames), 1)
+            self.assertIn("requirements.txt", ctx.changed_manifests)
+
+    def test_ecr_18_quoted_non_ascii_paths_in_pr_diff(self) -> None:
+        """ECR-18: Git C-style 引用パス（日本語名）のバイナリ・リネームを復号して分類する。"""
+        # "ロゴ.png" の UTF-8 8進エスケープ表現
+        quoted_logo = r'"a/\343\203\255\343\202\264.png"'
+        quoted_logo_b = r'"b/\343\203\255\343\202\264.png"'
+        diff_text = "\n".join(
+            [
+                f"diff --git {quoted_logo} {quoted_logo_b}",
+                f"Binary files {quoted_logo} and {quoted_logo_b} differ",
+                r'diff --git "a/\346\227\247.py" "b/\346\226\260.py"',
+                "similarity index 100%",
+                r'rename from "\346\227\247.py"',
+                r'rename to "\346\226\260.py"',
+            ]
+        )
+        pure, modified, bins = prc.parse_diff_metadata(diff_text)
+        self.assertIn("ロゴ.png", bins)
+        self.assertEqual(modified, [])
+        self.assertEqual(len(pure), 1)
+        self.assertEqual((pure[0].old_path, pure[0].new_path), ("旧.py", "新.py"))
+
+    def test_ecr_19_tsc_uses_isolated_tsbuildinfo_file(self) -> None:
+        """ECR-19: tsc 実行時に --incremental と隔離 --tsBuildInfoFile が付与される。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "tsconfig.json").write_text('{"compilerOptions":{"composite":true}}\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            captured_cmds: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                captured_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            candidates = prc.detect_check_candidates(repo, which_fn=lambda _c: "/usr/bin/tsc")
+            results, dirty, _ = prc.execute_checks(
+                repo,
+                candidates,
+                which_fn=lambda _c: "/usr/bin/tsc",
+                runner=fake_runner,
+            )
+            self.assertFalse(dirty)
+            self.assertEqual(results[0].status, "PASS")
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertIn("--incremental", captured_cmds[0])
+            self.assertNotIn("false", captured_cmds[0])
+            self.assertIn("--tsBuildInfoFile", captured_cmds[0])
+
+    def test_ecr_20_cargo_offline_unavailable_skips_while_compile_error_fails(self) -> None:
+        """ECR-20: Cargo のオフライン依存未取得は SKIP、rustc コンパイルエラーは FAIL となる。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            def offline_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    "",
+                    "error: no matching package named `serde` found\nperhaps you meant to run without --offline (as --offline was passed)",
+                )
+
+            skip_results, _, _ = prc.execute_checks(
+                repo,
+                [("Rust コンパイル確認", ["cargo", "check", "--all-targets", "--locked", "--offline"], True)],
+                which_fn=lambda _c: "/usr/bin/cargo",
+                runner=offline_runner,
+            )
+            self.assertEqual(skip_results[0].status, "SKIP")
+
+            def compile_fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    "",
+                    "error[E0308]: mismatched types",
+                )
+
+            fail_results, _, _ = prc.execute_checks(
+                repo,
+                [("Rust コンパイル確認", ["cargo", "check", "--all-targets", "--locked", "--offline"], True)],
+                which_fn=lambda _c: "/usr/bin/cargo",
+                runner=compile_fail_runner,
+            )
+            self.assertEqual(fail_results[0].status, "FAIL")
+
+    def test_ecr_21_snapshot_does_not_open_secret_files(self) -> None:
+        """ECR-21: capture_worktree_snapshot が未追跡の .env / 秘密鍵ファイルを開いて内容を読まない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            (repo / ".env").write_text("SECRET=dummy\n", encoding="utf-8")
+            (repo / "id_rsa").write_text("dummy key\n", encoding="utf-8")
+
+            original_open = Path.open
+            opened_names: list[str] = []
+
+            def spy_open(self_path: Path, *args: object, **kwargs: object) -> object:
+                opened_names.append(self_path.name)
+                return original_open(self_path, *args, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch.object(Path, "open", autospec=True, side_effect=spy_open):
+                ctx = prc.build_review_context(
+                    repo_root=repo,
+                    mode="working-tree",
+                    target="HEAD",
+                    run_checks=True,
+                    check_candidates_override=[("Noop", [sys.executable, "-c", "pass"], True)],
+                    which_fn=lambda _c: sys.executable,
+                )
+
+            self.assertNotIn(".env", opened_names)
+            self.assertNotIn("id_rsa", opened_names)
+            self.assertFalse(ctx.working_tree_dirty_after_checks)
+
 
 if __name__ == "__main__":
     unittest.main()
