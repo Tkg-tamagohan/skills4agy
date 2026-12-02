@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "teamwork_iteration_guard",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "kind": "hook",
   "root_flags": [
     "--artifact-dir",

@@ -50,7 +50,7 @@ from check_plugin import (  # noqa: E402
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[5]
 TEMPLATES_DIR = Path(__file__).resolve().parents[1]
-PLUGIN_NAMES = ("agy-core", "agy-quality-gate", "agy-spec-writing", "agy-web-cloud")
+PLUGIN_NAMES = ("agy-core", "agy-pr-review", "agy-quality-gate", "agy-spec-writing", "agy-web-cloud")
 BUMP_ORDER = ("patch", "minor")
 
 

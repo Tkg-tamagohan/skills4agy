@@ -1,11 +1,11 @@
 ---
 name: plugin-authoring
-description: skills4agy の 4 プラグインへのルールやスキル追加、変更、置き場所判断、version 更新、共有ランタイム同期、構造と衛生の検査、全テスト実行、および週次 SKILL 監査の手順。共有カスタマイズを編集または点検するときに使用する。コンテキスト制御ルール改訂前後の計測は session-context-audit に委ねる。
+description: skills4agy の 5 プラグインへのルールやスキル追加、変更、置き場所判断、version 更新、共有ランタイム同期、構造と衛生の検査、全テスト実行、および週次 SKILL 監査の手順。共有カスタマイズを編集または点検するときに使用する。コンテキスト制御ルール改訂前後の計測は session-context-audit に委ねる。
 ---
 
 # skills4agy へのルールとスキルの追加と変更
 
-`skills4agy` の 4 プラグイン（`agy-core`、`agy-quality-gate`、`agy-spec-writing`、`agy-web-cloud`）にルールやスキルを追加または変更するときは、モノレポ直下の `AGENTS.md` が定めるディレクトリ分離構成に従い、本番稼働先（`~/.gemini/config/skills4agy`）を直接編集せず PR 作業用クローンで以下の手順を進める。
+`skills4agy` の 5 プラグイン（`agy-core`、`agy-pr-review`、`agy-quality-gate`、`agy-spec-writing`、`agy-web-cloud`）にルールやスキルを追加または変更するときは、モノレポ直下の `AGENTS.md` が定めるディレクトリ分離構成に従い、本番稼働先（`~/.gemini/config/skills4agy`）を直接編集せず PR 作業用クローンで以下の手順を進める。
 ゴールは、追加した内容が他のファイルと重複せず、適切なプラグインで読み込まれるべき状況でだけ読み込まれる状態にすることである。
 
 置き場所と粒度の判断基準は同じディレクトリの `guidelines.md` に、ファイルの型は `rule-template.md` と `skill-template.md` にある。

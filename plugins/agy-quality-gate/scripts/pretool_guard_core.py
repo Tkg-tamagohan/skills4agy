@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.8.4"
+CLI_VERSION = "0.9.0"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -126,10 +126,10 @@ TRUSTED_PLUGIN_SCRIPTS = frozenset(
         "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
         "plugins/agy-core/skills/plugin-authoring/scripts/sync_shared_runtime.py",
         "plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py",
-        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py",
-        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py",
-        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py",
-        "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py",
+        "plugins/agy-pr-review/skills/pr-review-triage/scripts/check_devin_review.py",
+        "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_guardrails.py",
+        "plugins/agy-pr-review/skills/pr-review-triage/scripts/triage_decision1.py",
+        "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py",
         "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_lint.py",
         "plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/slop_diff.py",
         "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py",
@@ -185,7 +185,7 @@ PLUGIN_AUTHORING_ROOT_SCRIPTS = frozenset(
     }
 )
 NON_PROTECTED_EXACT_PREFIX_OPTS: dict[str, frozenset[str]] = {
-    "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py": frozenset({"--pr"}),
+    "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py": frozenset({"--pr"}),
 }
 TRUSTED_PLUGIN_TEST_SCRIPT_RE = re.compile(
     r"^plugins/[a-z0-9-]+/(?:skills/[a-z0-9-]+/)?scripts/test_[a-z0-9_]+\.py$"
@@ -4340,7 +4340,7 @@ def _is_trusted_plugin_script(
             return False
 
     output_opts = {"--output"}
-    if rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py":
+    if rel_posix == "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py":
         output_opts = {"--output", "--save-pr-json"}
     input_opts = {
         "--input",
@@ -4368,7 +4368,7 @@ def _is_trusted_plugin_script(
         | dir_opts
         | (
             {"--files"}
-            if rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py"
+            if rel_posix == "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py"
             else set()
         )
         | ({"--paths"} if is_drift_screen else set())
@@ -4461,7 +4461,7 @@ def _is_trusted_plugin_script(
         opt_val: str | None = None
         if "=" in arg and arg.startswith("--"):
             opt_name, opt_val = arg.split("=", 1)
-        elif arg == "--files" and rel_posix == "plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py":
+        elif arg == "--files" and rel_posix == "plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py":
             j = i + 1
             while j < n and not script_args[j].startswith("-"):
                 if not _is_safe_non_secret_existing_file(script_args[j], cwd=effective_script_cwd):

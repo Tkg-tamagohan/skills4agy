@@ -22,6 +22,7 @@ SYNC_MANIFEST: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...]], ...] = (
         ("decision_hygiene.py", "decision_common.py", "run_decisions.py"),
         (
             "plugins/agy-core/scripts/decision1",
+            "plugins/agy-pr-review/scripts/decision1",
             "plugins/agy-quality-gate/scripts/decision1",
             "plugins/agy-spec-writing/scripts/decision1",
             "plugins/agy-web-cloud/scripts/decision1",

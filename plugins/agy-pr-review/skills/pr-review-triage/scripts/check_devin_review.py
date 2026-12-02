@@ -29,7 +29,7 @@ import decision_hygiene  # noqa: E402
 
 DEFAULT_API_BASE_URL = "https://api.devin.ai"
 DEFAULT_TIMEOUT = 20.0
-USER_AGENT = "agy-quality-gate-pr-review-triage/1.0"
+USER_AGENT = "agy-pr-review-pr-review-triage/1.0"
 
 EXIT_OK = 0
 EXIT_INPUT_OR_CONFIG_ERROR = 2
