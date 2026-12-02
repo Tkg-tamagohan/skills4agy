@@ -1,7 +1,7 @@
 {
   "name": "agy-core",
   "displayName": "AGY Core",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "description": "Antigravity 全セッション共通の基盤ルール、セッション管理、Devin CLI 委任、Decision 1 API、プラグイン保守スキル",
   "suggestedPrompts": [
     "今の作業を次セッションへ引き継ぐメモと再開プロンプトを作成してください",

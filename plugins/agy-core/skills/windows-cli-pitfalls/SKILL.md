@@ -95,7 +95,8 @@ Python スクリプトの標準入力へ UTF-8 テキストを渡すときはパ
 また、`gh pr create` などで PowerShell やシェルの引数にバッククォートを含む文字列を直接渡すと展開されて本文が欠落する。
 PR や Issue の本文は一時ファイルに書き出して `--body-file` で渡し、GraphQL ミューテーションは Python から `subprocess.run` で呼び、`json.dumps` で本文を JSON 文字列化して渡す。
 `git commit -F <temp_file>` や `gh pr comment --body-file <temp_file>` へ渡す日本語一時ファイルはリポジトリ外（`$env:TEMP` や `<Artifact Directory Path>/scratch/`）へ UTF-8（BOM なし）で作成し、実行後に削除する。
-PowerShell 5.1 の `Set-Content -Encoding UTF8` と `Out-File -Encoding UTF8` は先頭へ BOM（`\ufeff`）を付与するため使わず、Python の `encoding="utf-8"` または `[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))` で書き出す。
+PowerShell 5.1 の `Set-Content -Encoding UTF8` と `Out-File -Encoding UTF8` は先頭へ BOM（`\ufeff`）を付与するため使わず、さらに `>` と `>>` のリダイレクトは既定で UTF-16 LE（BOM 付き）を書き出して後続の UTF-8 読込を壊す。
+ファイルへ書き出すときはこれらを使わず、Python 側で `encoding="utf-8"` 指定のファイル出力を行うか、`[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))` で BOM なし UTF-8 として書き出す。
 PowerShell 5.1 の二重引用文字列 `"..."` やヒアストリング `@"..."@` は、一時ファイル書き出し時でも Markdown のバッククォート（`` `a ``、`` `b ``、`` `f ``、`` `n ``、`` `r ``、`` `t ``、`` `v ``、`` `0 ``）を ASCII 制御文字へ展開し、PR 本文や JSON 返信を破壊する。
 Markdown 本文や JSON を生成するときは `write_file`、単一引用ヒアストリング `@'...'@`、または Python を使い、二重引用符や `@"..."@` を通さない（詳細なコード例は `references/ps51-examples.md` を参照する）。
 
@@ -152,6 +153,7 @@ Git Bash と Windows プロセスを併用する場合、Git Bash では `$TEMP`
 - PowerShell で `.ps1` ラッパーが実行ポリシーで拒否されるコマンドは `.cmd`（例: `pnpm.cmd`）を明示する。
 - 文字化けや `Bad unicode escape` はシェル引数やパイプの文字コードを疑い、`--body-file` や `git commit -F` にはリポジトリ外へ作成した BOM なし UTF-8 一時ファイルを渡して実行後に削除し、GraphQL ミューテーションは Python の `subprocess.run` へ逃がす。
 - Markdown のバッククォートを含む PR 本文や JSON は PowerShell の `"..."` や `@"..."@` で生成せず、`write_file`、`@'...'@`、または Python で BOM なし UTF-8 へ書き出す。
+- PowerShell 5.1 の `>` や `>>` リダイレクトは既定で UTF-16 LE（BOM 付き）を書き出すため使わず、JSON やテキストのファイル保存は Python 側での書き出し、または `[System.IO.File]::WriteAllText` で BOM なし UTF-8 にする。
 - 短いワンライナーは外側を二重引用、内側を単一引用にし、シングルクォート内に二重引用符を含む `--jq` 式や `$`、`\"`、バックスラッシュを含む処理は `scratch/*.py` へ保存して `json.loads` 等で処理する。
 - Python 由来の decode と encode のエラーは `$env:PYTHONUTF8="1"` と `$env:PYTHONIOENCODING="utf-8"` で環境側を直す（共有スクリプト自体に環境依存の差分を入れない）。
 - 状態変更コマンド（`git commit` 等）と読み取り確認コマンドや一般の制御構文は 1 回の `run_command` に連結せず別呼び出しに分け、確認判定とコマンド許可の粒度を保つ（ワークツリーへのローカル `Set-Location`、`origin` の非保護ブランチを明示した通常 `git push origin <branch>`、`if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` の定型連結は `pretool_guard.py` の第 1 段ホワイトリスト対象）。
