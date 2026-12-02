@@ -42,12 +42,14 @@ strip = "symbols"
 ## PGO（Profile-Guided Optimization）の適用概要
 
 ホットパスの分岐予測やインライン化判断を実ワークロードへ合わせたい場合に PGO を検討する。
+標準の Rustup 構成には `llvm-profdata` が含まれないため、事前に `rustup component add llvm-tools-preview` で追加し、計測ごとに空の専用ディレクトリ（例：`/tmp/pgo-run/raw`）を使って前回データや統合済みファイルの混入を防ぐ。
 手順は 4 段階で構成する。
 
-1. `RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data"` を付けて `--release` ビルドする。
-2. 代表的なワークロードを実行し、プロファイルデータ（`.profraw`）を収集する。
-3. `llvm-profdata merge -o /tmp/pgo-data/merged.profdata /tmp/pgo-data` でデータを統合する。
-4. `RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata"` を付けて `--release` で再ビルドし、ベースラインと比較計測する。
+1. 空の収集ディレクトリを用意し、`RUSTFLAGS="-Cprofile-generate=/tmp/pgo-run/raw"` を付けて `--release` ビルドする。
+2. 代表的なワークロードを実行し、収集ディレクトリ配下へ生プロファイル（`.profraw`）を出力する。
+3. `rustc --print sysroot` 配下の `lib/rustlib/<ホストトリプル>/bin/llvm-profdata` を使い、統合結果を収集ディレクトリの外へ出力する（例：`$(rustc --print sysroot)/lib/rustlib/<ホストトリプル>/bin/llvm-profdata merge -o /tmp/pgo-run/merged.profdata /tmp/pgo-run/raw`）。
+   - Rustup の `llvm-tools-preview` は PATH へ自動登録されないためフルパスで呼び出し、外部 LLVM の `llvm-profdata` を使う場合は使用中の Rust ツールチェーンとプロファイル形式の互換性を確認する。
+4. `RUSTFLAGS="-Cprofile-use=/tmp/pgo-run/merged.profdata"` を付けて `--release` で再ビルドし、ベースラインと比較計測する。
 
 ## ワークスペース分割による再コンパイル範囲縮小
 
