@@ -48,9 +48,11 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-
   --format json
 ```
 
-2. 特定セッションの消費過多を掘り下げるときは、`top_offenders` に出た ID を `--session-id` へ渡して単一診断する。
+2. 特定セッションの消費過多を掘り下げるときは、`top_offenders` に出た 8 桁プレフィックスではなく `~/.gemini/antigravity/brain/<uuid>` の完全 UUID を `--session-id` へ渡して単一診断する。
    - `transcript_full.jsonl` の遅延参照を省いて高速化したい場合だけ `--no-full-lookup` を併用する。
-   - サブエージェント側の消費内訳を確認するときは `--scope subagent` を実行し、`by_subagent_type` 表で組み込み `DeepCoder*` 系ワーカーと `research` や Swarm ワーカーの比率を切り分ける。
+   - サブエージェント側の消費内訳を確認するときは `--scope subagent` を実行し、`by_subagent_type` 表で組み込み `DeepCoder*`、`teamwork*`、Swarm `worker`、`research` の比率を切り分ける。
+     組み込み `teamwork` 親ワークフローは PowerShell の `Select-Object -First` による状態監視で `pipe_truncate_violations` を押し上げるため、実行ワーカー群と分けて解釈する。
+   - PowerShell 5.1 で `--format json` の出力をファイルへ保存するときは、`>` リダイレクト（UTF-16 LE BOM 出力）を使わず、Python 側または `[System.IO.File]::WriteAllText` で BOM なし UTF-8 として保存する（詳細は `windows-cli-pitfalls` を参照）。
 
 3. タスク種別の交絡バイアスを除いた比較や文脈不足の兆候を見たいときは、先に `--dry-run` でチャンク数と推定文字数を確かめてから `--classify-decision1` を実行する。
    - 1 チャンクは `--chunk-size`（範囲 `1`〜`200`、既定 `100`）と `160,000` 文字上限、および総ペイロード文字数上限 `280,000`（256K トークン上限対策）で分割され、既定の `--max-chunks` は `10`、出力トークンは `0` である。
@@ -107,6 +109,7 @@ Before/After の多軸比較やモデル別フィルタを操作して確認し�
 
 - **判断基準**：初回編集前コンテキストやピークの P50 が下がり、同時に `turns_to_first_edit` の悪化や `edit_error_rate`、`redundant_reread_rate`、`context_starvation` の急増がない状態を有効とみなす。
 - **交絡対策**：モデル構成比や作業内容の偏りを無視して単一数値だけで結論付けず、編集あり限定、主要モデル別、`by_task_type`、および `[low-n]` 注記を並べて判断する。
+- **Decision 1 の揺らぎ検証**：`--classify-decision1` の一括実行ではチャンク境界の違いによる数件の判定揺らぎが生じ得るため、重要指標は After 単独および Before 単独の実行結果とも照合して揺らぎ幅を併記する。
 
 ## 原則
 
