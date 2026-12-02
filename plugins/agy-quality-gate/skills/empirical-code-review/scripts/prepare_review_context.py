@@ -3,19 +3,22 @@
 
 変更差分の取得、-M による純粋リネーム分離、linguist-generated・ロック・バイナリ除外、
 規約文書探索、差分追加行のシークレット検出（実値マスク）と危険 API ヒント抽出、
-check-only 検証コマンド候補検出およびオプトイン実行（前後 git status 検証付き）を行う。
+check-only 検証コマンド候補検出およびオプトイン実行（前後スナップショット検証付き）を行う。
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable
 
 _DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
@@ -94,6 +97,9 @@ DANGEROUS_API_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 DIFF_GIT_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 DIFF_PLUS_HEADER_RE = re.compile(r"^\+\+\+ b/(.+)$")
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+PR_NUMBER_RE = re.compile(r"^\d+$")
+PR_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+/?$")
+BASE_REF_FORBIDDEN_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 
 
 class ReviewContextError(RuntimeError):
@@ -102,7 +108,7 @@ class ReviewContextError(RuntimeError):
 
 @dataclass
 class RenameEntry:
-    """-M で検出されたリネームまたは移動ファイル。"""
+    """-M または diff ヘッダで検出されたリネームまたは移動ファイル。"""
 
     old_path: str
     new_path: str
@@ -175,6 +181,7 @@ def _run_cmd(
     *,
     cwd: Path,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """UTF-8 デコード付きで外部コマンドを実行する。"""
     return subprocess.run(
@@ -185,6 +192,7 @@ def _run_cmd(
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=env,
         check=False,
     )
 
@@ -206,6 +214,52 @@ def has_head_commit(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> 
     return res.returncode == 0
 
 
+def resolve_head_sha(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> str | None:
+    """ローカル HEAD のコミット SHA を返す（未コミットリポは None）。"""
+    res = _run_cmd(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_root, timeout=timeout)
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha if sha else None
+
+
+def commit_exists(repo_root: Path, rev: str, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> bool:
+    """指定コミットがローカルリポジトリに存在するか判定する。"""
+    if not rev or rev.startswith("-"):
+        return False
+    res = _run_cmd(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}"],
+        cwd=repo_root,
+        timeout=timeout,
+    )
+    return res.returncode == 0
+
+
+def validate_base_ref(repo_root: Path, base_ref: str, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> str:
+    """--base 参照値を検証し、オプション注入を防いだうえでコミット SHA へ解決する。"""
+    cleaned = base_ref.strip()
+    if not cleaned or cleaned.startswith("-") or BASE_REF_FORBIDDEN_RE.search(cleaned) or ".." in cleaned:
+        raise ReviewContextError(f"不正な --base 参照です: {base_ref!r}")
+    res = _run_cmd(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{cleaned}^{{commit}}"],
+        cwd=repo_root,
+        timeout=timeout,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        raise ReviewContextError(f"--base 参照をコミットとして解決できません: {base_ref!r}")
+    return res.stdout.strip()
+
+
+def validate_pr_ref(pr_ref: str) -> str:
+    """--pr 指定値が正の整数または GitHub PR URL であることを検証し、gh オプション注入を防ぐ。"""
+    cleaned = pr_ref.strip()
+    if PR_NUMBER_RE.match(cleaned) or PR_URL_RE.match(cleaned):
+        return cleaned
+    raise ReviewContextError(
+        f"不正な --pr 指定です（PR 番号または GitHub PR URL のみ許可）: {pr_ref!r}"
+    )
+
+
 def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> list[str]:
     """git status --porcelain=v1 の行一覧を返す。"""
     res = _run_cmd(
@@ -216,6 +270,84 @@ def git_status_porcelain(repo_root: Path, timeout: int = DEFAULT_TIMEOUT_SECONDS
     if res.returncode != 0:
         raise ReviewContextError(f"git status の実行に失敗しました: {res.stderr.strip()}")
     return [line.rstrip("\r\n") for line in res.stdout.splitlines() if line.strip()]
+
+
+def _extract_porcelain_paths(status_lines: list[str]) -> list[str]:
+    """git status --porcelain=v1 の行一覧から対象ファイルパスを抽出する。"""
+    paths: list[str] = []
+    for line in status_lines:
+        if len(line) < 4:
+            continue
+        payload = line[3:]
+        if " -> " in payload:
+            payload = payload.split(" -> ", 1)[1]
+        paths.append(_normalize_rel_path(payload))
+    return sorted(set(paths))
+
+
+def capture_worktree_snapshot(
+    repo_root: Path,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[list[str], dict[str, tuple[int | None, str | None]], str]:
+    """作業ツリーの状態（status 一覧、変更/未追跡ファイルのモードと SHA-256、インデックス差分ハッシュ）を採取する。"""
+    status_lines = git_status_porcelain(repo_root, timeout=timeout)
+    file_digests: dict[str, tuple[int | None, str | None]] = {}
+
+    for rel in _extract_porcelain_paths(status_lines):
+        full_path = repo_root / rel
+        if full_path.is_symlink():
+            try:
+                link_target = os.readlink(full_path)
+                digest = hashlib.sha256(link_target.encode("utf-8", errors="replace")).hexdigest()
+                file_digests[rel] = (full_path.lstat().st_mode, digest)
+            except OSError:
+                file_digests[rel] = (None, None)
+        elif full_path.is_file():
+            try:
+                mode = full_path.stat().st_mode
+                h = hashlib.sha256()
+                with full_path.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                file_digests[rel] = (mode, h.hexdigest())
+            except OSError:
+                file_digests[rel] = (None, None)
+        else:
+            file_digests[rel] = (None, None)
+
+    cached_proc = _run_cmd(
+        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--raw", "--no-abbrev"],
+        cwd=repo_root,
+        timeout=timeout,
+    )
+    index_digest = hashlib.sha256(cached_proc.stdout.encode("utf-8", errors="replace")).hexdigest()
+    return status_lines, file_digests, index_digest
+
+
+def diff_worktree_snapshots(
+    before: tuple[list[str], dict[str, tuple[int | None, str | None]], str],
+    after: tuple[list[str], dict[str, tuple[int | None, str | None]], str],
+) -> tuple[bool, list[str]]:
+    """実行前後の作業ツリースナップショットを比較し、変化有無と変化項目一覧を返す。"""
+    before_status, before_digests, before_index = before
+    after_status, after_digests, after_index = after
+
+    diffs: set[str] = set()
+    if before_status != after_status:
+        diffs.update(set(before_status) ^ set(after_status))
+
+    all_paths = set(before_digests.keys()) | set(after_digests.keys())
+    for rel in all_paths:
+        if before_digests.get(rel) != after_digests.get(rel):
+            diffs.add(f"content-changed: {rel}")
+
+    if before_index != after_index:
+        diffs.add("index-changed")
+
+    return bool(diffs), sorted(diffs)
 
 
 def parse_name_status(output: str) -> tuple[list[str], list[RenameEntry], list[RenameEntry]]:
@@ -251,6 +383,67 @@ def parse_name_status(output: str) -> tuple[list[str], list[RenameEntry], list[R
     return all_paths, pure_renames, modified_renames
 
 
+def parse_diff_metadata(
+    diff_text: str,
+) -> tuple[list[RenameEntry], list[RenameEntry], set[str]]:
+    """unified diff ヘッダから純粋移動・移動+変更・バイナリファイルを抽出する（--pr モード用）。"""
+    pure_renames: list[RenameEntry] = []
+    modified_renames: list[RenameEntry] = []
+    binaries: set[str] = set()
+
+    current_old: str | None = None
+    current_new: str | None = None
+    rename_from: str | None = None
+    rename_to: str | None = None
+    similarity: int | None = None
+    has_hunk = False
+    is_binary = False
+
+    def flush() -> None:
+        nonlocal current_old, current_new, rename_from, rename_to, similarity, has_hunk, is_binary
+        if current_new is None:
+            return
+        if is_binary:
+            binaries.add(current_new)
+        if rename_from is not None and rename_to is not None:
+            sim = similarity if similarity is not None else (100 if not has_hunk else 0)
+            entry = RenameEntry(old_path=rename_from, new_path=rename_to, similarity=sim)
+            if sim >= 100 and not has_hunk:
+                pure_renames.append(entry)
+            else:
+                modified_renames.append(entry)
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("diff --git "):
+            flush()
+            match = DIFF_GIT_HEADER_RE.match(raw_line)
+            current_old = _normalize_rel_path(match.group(1)) if match else None
+            current_new = _normalize_rel_path(match.group(2)) if match else None
+            rename_from = None
+            rename_to = None
+            similarity = None
+            has_hunk = False
+            is_binary = False
+            continue
+        if current_new is None:
+            continue
+        if raw_line.startswith("rename from "):
+            rename_from = _normalize_rel_path(raw_line[len("rename from ") :])
+        elif raw_line.startswith("rename to "):
+            rename_to = _normalize_rel_path(raw_line[len("rename to ") :])
+        elif raw_line.startswith("similarity index "):
+            m = re.search(r"(\d+)%", raw_line)
+            if m:
+                similarity = int(m.group(1))
+        elif raw_line.startswith("Binary files ") or raw_line == "GIT binary patch":
+            is_binary = True
+        elif raw_line.startswith("@@ "):
+            has_hunk = True
+
+    flush()
+    return pure_renames, modified_renames, binaries
+
+
 def parse_numstat_binaries(output: str) -> set[str]:
     """git diff --numstat -M の出力からバイナリファイル集合を抽出する。"""
     binaries: set[str] = set()
@@ -263,7 +456,6 @@ def parse_numstat_binaries(output: str) -> set[str]:
             continue
         if parts[0] == "-" and parts[1] == "-":
             path_part = parts[-1]
-            # リネーム表記 "{a => b}" や "old => new" の場合は移動先を抽出
             if " => " in path_part:
                 if "{" in path_part and "}" in path_part:
                     path_part = re.sub(r"\{[^{}]*? => ([^{}]*?)\}", r"\1", path_part)
@@ -276,30 +468,39 @@ def parse_numstat_binaries(output: str) -> set[str]:
 def check_linguist_generated(
     repo_root: Path,
     paths: list[str],
+    *,
+    source_rev: str | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
-) -> set[str]:
-    """git check-attr linguist-generated で生成ファイル集合を判定する。"""
+) -> tuple[set[str], str | None]:
+    """git check-attr linguist-generated で生成ファイル集合を判定する。
+
+    source_rev 指定時はコミット済みツリー（--source <rev>）の属性を参照する。
+    """
     if not paths:
-        return set()
+        return set(), None
     generated: set[str] = set()
     batch_size = 100
     for i in range(0, len(paths), batch_size):
         batch = paths[i : i + batch_size]
-        res = _run_cmd(
-            ["git", "-c", "core.quotePath=false", "check-attr", "linguist-generated", "--", *batch],
-            cwd=repo_root,
-            timeout=timeout,
-        )
+        cmd = ["git", "-c", "core.quotePath=false", "check-attr"]
+        if source_rev:
+            cmd.extend(["--source", source_rev])
+        cmd.extend(["linguist-generated", "--", *batch])
+        res = _run_cmd(cmd, cwd=repo_root, timeout=timeout)
         if res.returncode != 0:
+            if source_rev:
+                return (
+                    set(),
+                    f"git check-attr --source {source_rev} の実行に失敗したため linguist-generated 判定をスキップしました。",
+                )
             continue
         for line in res.stdout.splitlines():
-            # 形式: "<path>: linguist-generated: <value>"
             if ": linguist-generated: " not in line:
                 continue
             path_part, value = line.rsplit(": linguist-generated: ", 1)
             if value.strip().lower() in {"set", "true"}:
                 generated.add(_normalize_rel_path(path_part))
-    return generated
+    return generated, None
 
 
 def is_lockfile(path_str: str) -> bool:
@@ -419,13 +620,16 @@ def scan_untracked_files(
     *,
     max_hints: int = MAX_DANGEROUS_HINTS,
 ) -> tuple[list[SecretFinding], list[DangerousApiHint], bool]:
-    """未追跡テキストファイルを走査し、シークレット候補と危険 API ヒントを返す。"""
+    """未追跡テキストファイルを走査し、シークレット候補と危険 API ヒントを返す（機密パスは内容を読まない）。"""
     secret_findings: list[SecretFinding] = []
     dangerous_hints: list[DangerousApiHint] = []
     hints_truncated = False
 
     for rel in untracked_files:
         if rel in excluded_paths:
+            continue
+        # .env や秘密鍵など機密パスは内容を読み込まない（パス検出は上位で実施済み）
+        if decision_hygiene.classify_secret_path(rel) is not None:
             continue
         full_path = repo_root / rel
         if not full_path.is_file():
@@ -462,21 +666,28 @@ def detect_check_candidates(
     repo_root: Path,
     *,
     which_fn: Callable[[str], str | None] = shutil.which,
-) -> list[tuple[str, list[str]]]:
-    """リポジトリのマニフェスト構成からホワイトリスト範囲の check-only 検証コマンド候補を検出する。"""
-    candidates: list[tuple[str, list[str]]] = []
+) -> list[tuple[str, list[str], bool]]:
+    """リポジトリのマニフェスト構成からホワイトリスト範囲の check-only 検証コマンド候補を検出する。
+
+    戻り値タプル: (検証名, コマンド配列, --run-checks 時の自動実行許可フラグ)
+    """
+    candidates: list[tuple[str, list[str], bool]] = []
 
     if (repo_root / "tsconfig.json").is_file():
         if which_fn("tsc"):
-            candidates.append(("TypeScript 型チェック", ["tsc", "--noEmit"]))
+            candidates.append(("TypeScript 型チェック", ["tsc", "--noEmit", "--incremental", "false"], True))
         else:
-            candidates.append(("TypeScript 型チェック", ["npx", "--no-install", "tsc", "--noEmit"]))
+            candidates.append(
+                ("TypeScript 型チェック", ["npx", "--no-install", "tsc", "--noEmit", "--incremental", "false"], True)
+            )
 
     if (repo_root / "Cargo.toml").is_file():
-        candidates.append(("Rust コンパイル確認", ["cargo", "check", "--all-targets"]))
+        candidates.append(
+            ("Rust コンパイル確認", ["cargo", "check", "--all-targets", "--locked", "--offline"], True)
+        )
 
     if (repo_root / "go.mod").is_file():
-        candidates.append(("Go 静的解析", ["go", "vet", "./..."]))
+        candidates.append(("Go 静的解析", ["go", "vet", "./..."], True))
 
     pyproject_path = repo_root / "pyproject.toml"
     pyproject_text = ""
@@ -492,7 +703,7 @@ def detect_check_candidates(
         or "[tool.ruff" in pyproject_text
     )
     if has_ruff_cfg:
-        candidates.append(("Ruff 静的解析", ["ruff", "check", "."]))
+        candidates.append(("Ruff 静的解析", ["ruff", "check", "--no-fix", "--no-cache", "."], True))
 
     has_mypy_cfg = (
         (repo_root / "mypy.ini").is_file()
@@ -500,7 +711,8 @@ def detect_check_candidates(
         or "[tool.mypy" in pyproject_text
     )
     if has_mypy_cfg:
-        candidates.append(("Mypy 型チェック", ["mypy", "."]))
+        # mypy は設定ファイルの plugins 指定経由で対象リポジトリの任意 Python コードを実行し得るため自動実行しない
+        candidates.append(("Mypy 型チェック", ["mypy", "."], False))
 
     return candidates
 
@@ -522,68 +734,82 @@ def _summarize_output(stdout: str, stderr: str) -> str:
 
 def execute_checks(
     repo_root: Path,
-    candidates: list[tuple[str, list[str]]],
+    candidates: list[tuple[str, list[str], bool]],
     *,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
     which_fn: Callable[[str], str | None] = shutil.which,
     runner: Callable[..., subprocess.CompletedProcess[str]] = _run_cmd,
 ) -> tuple[list[CheckResult], bool, list[str]]:
-    """ホワイトリスト候補をタイムアウト付きで実行し、実行前後の git status --porcelain 一致を検証する。"""
-    before_status = git_status_porcelain(repo_root, timeout=timeout)
+    """ホワイトリスト候補をタイムアウト付きで実行し、実行前後の作業ツリースナップショット一致を検証する。"""
+    before_snapshot = capture_worktree_snapshot(repo_root, timeout=timeout)
     results: list[CheckResult] = []
 
-    for name, command in candidates:
-        if not which_fn(command[0]):
-            results.append(
-                CheckResult(
-                    name=name,
-                    command=command,
-                    status="SKIP",
-                    exit_code=None,
-                    summary=f"コマンド未導入: {command[0]}",
+    with tempfile.TemporaryDirectory(prefix="ecr-check-isolated-") as isolated_dir:
+        for name, command, auto_runnable in candidates:
+            if not auto_runnable:
+                results.append(
+                    CheckResult(
+                        name=name,
+                        command=command,
+                        status="SKIP",
+                        exit_code=None,
+                        summary="未信頼設定のプラグイン実行リスクを回避するため自動実行対象外",
+                    )
                 )
-            )
-            continue
-        try:
-            proc = runner(command, cwd=repo_root, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            results.append(
-                CheckResult(
-                    name=name,
-                    command=command,
-                    status="SKIP",
-                    exit_code=None,
-                    summary=f"タイムアウト ({timeout}s)",
+                continue
+            if not which_fn(command[0]):
+                results.append(
+                    CheckResult(
+                        name=name,
+                        command=command,
+                        status="SKIP",
+                        exit_code=None,
+                        summary=f"コマンド未導入: {command[0]}",
+                    )
                 )
-            )
-            continue
-        except OSError as exc:
-            results.append(
-                CheckResult(
-                    name=name,
-                    command=command,
-                    status="SKIP",
-                    exit_code=None,
-                    summary=f"実行不可: {exc}",
+                continue
+            cmd_env = os.environ.copy()
+            if command[0] == "cargo":
+                cmd_env["CARGO_TARGET_DIR"] = str(Path(isolated_dir) / "cargo-target")
+            try:
+                proc = runner(command, cwd=repo_root, timeout=timeout, env=cmd_env)
+            except subprocess.TimeoutExpired:
+                results.append(
+                    CheckResult(
+                        name=name,
+                        command=command,
+                        status="SKIP",
+                        exit_code=None,
+                        summary=f"タイムアウト ({timeout}s)",
+                    )
                 )
-            )
-            continue
+                continue
+            except OSError as exc:
+                results.append(
+                    CheckResult(
+                        name=name,
+                        command=command,
+                        status="SKIP",
+                        exit_code=None,
+                        summary=f"実行不可: {exc}",
+                    )
+                )
+                continue
 
-        status = "PASS" if proc.returncode == 0 else "FAIL"
-        summary = "通過" if status == "PASS" else _summarize_output(proc.stdout, proc.stderr)
-        results.append(
-            CheckResult(
-                name=name,
-                command=command,
-                status=status,
-                exit_code=proc.returncode,
-                summary=summary,
+            status = "PASS" if proc.returncode == 0 else "FAIL"
+            summary = "通過" if status == "PASS" else _summarize_output(proc.stdout, proc.stderr)
+            results.append(
+                CheckResult(
+                    name=name,
+                    command=command,
+                    status=status,
+                    exit_code=proc.returncode,
+                    summary=summary,
+                )
             )
-        )
 
-    after_status = git_status_porcelain(repo_root, timeout=timeout)
-    dirty = before_status != after_status
-    diff_entries = sorted(set(after_status) ^ set(before_status)) if dirty else []
+    after_snapshot = capture_worktree_snapshot(repo_root, timeout=timeout)
+    dirty, diff_entries = diff_worktree_snapshots(before_snapshot, after_snapshot)
     return results, dirty, diff_entries
 
 
@@ -593,25 +819,26 @@ def _collect_base_diff(
     timeout: int,
 ) -> tuple[list[str], list[RenameEntry], list[RenameEntry], set[str], str]:
     """--base <ref> モードの差分データを収集する。"""
-    diff_range = f"{base_ref}...HEAD"
+    base_sha = validate_base_ref(repo_root, base_ref, timeout=timeout)
+    diff_range = f"{base_sha}...HEAD"
     ns = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "--name-status", "-M", diff_range],
+        ["git", "-c", "core.quotePath=false", "diff", "--name-status", "-M", diff_range, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
     if ns.returncode != 0:
-        raise ReviewContextError(f"git diff ({diff_range}) の取得に失敗しました: {ns.stderr.strip()}")
+        raise ReviewContextError(f"git diff ({base_ref}...HEAD) の取得に失敗しました: {ns.stderr.strip()}")
     paths, pure_renames, modified_renames = parse_name_status(ns.stdout)
 
     numstat = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "--numstat", "-M", diff_range],
+        ["git", "-c", "core.quotePath=false", "diff", "--numstat", "-M", diff_range, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
     binaries = parse_numstat_binaries(numstat.stdout) if numstat.returncode == 0 else set()
 
     diff_proc = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "-M", "-U0", diff_range],
+        ["git", "-c", "core.quotePath=false", "diff", "-M", "-U0", diff_range, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
@@ -639,7 +866,7 @@ def _collect_working_tree_diff(
         base_args = ["--cached"]
 
     ns = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "--name-status", "-M", *base_args],
+        ["git", "-c", "core.quotePath=false", "diff", "--name-status", "-M", *base_args, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
@@ -648,14 +875,14 @@ def _collect_working_tree_diff(
     paths, pure_renames, modified_renames = parse_name_status(ns.stdout)
 
     numstat = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "--numstat", "-M", *base_args],
+        ["git", "-c", "core.quotePath=false", "diff", "--numstat", "-M", *base_args, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
     binaries = parse_numstat_binaries(numstat.stdout) if numstat.returncode == 0 else set()
 
     diff_proc = _run_cmd(
-        ["git", "-c", "core.quotePath=false", "diff", "-M", "-U0", *base_args],
+        ["git", "-c", "core.quotePath=false", "diff", "-M", "-U0", *base_args, "--"],
         cwd=repo_root,
         timeout=timeout,
     )
@@ -669,12 +896,16 @@ def _collect_pr_diff(
     repo_root: Path,
     pr_ref: str,
     timeout: int,
-) -> tuple[list[str], str]:
-    """--pr <num-or-url> モードで gh CLI 経由の Read-Only 差分を取得する。"""
-    if not shutil.which("gh"):
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = _run_cmd,
+    which_fn: Callable[[str], str | None] = shutil.which,
+) -> tuple[list[str], list[RenameEntry], list[RenameEntry], set[str], str, str | None]:
+    """--pr <num-or-url> モードで gh CLI 経由の Read-Only 差分とメタデータを取得する。"""
+    validated_pr = validate_pr_ref(pr_ref)
+    if not which_fn("gh"):
         raise ReviewContextError("--pr の利用には gh CLI が必要です。")
-    view_proc = _run_cmd(
-        ["gh", "pr", "view", pr_ref, "--json", "files"],
+    view_proc = runner(
+        ["gh", "pr", "view", "--json", "files,headRefOid", "--", validated_pr],
         cwd=repo_root,
         timeout=timeout,
     )
@@ -689,10 +920,16 @@ def _collect_pr_diff(
         for item in payload.get("files", [])
         if isinstance(item, dict) and item.get("path")
     ]
-    diff_proc = _run_cmd(["gh", "pr", "diff", pr_ref], cwd=repo_root, timeout=timeout)
+    head_ref_oid = str(payload.get("headRefOid") or "").strip() or None
+
+    diff_proc = runner(["gh", "pr", "diff", "--", validated_pr], cwd=repo_root, timeout=timeout)
     if diff_proc.returncode != 0:
         raise ReviewContextError(f"gh pr diff の取得に失敗しました: {diff_proc.stderr.strip()}")
-    return paths, diff_proc.stdout
+
+    pure_renames, modified_renames, binaries = parse_diff_metadata(diff_proc.stdout)
+    pure_new_paths = {r.new_path for r in pure_renames}
+    filtered_paths = [p for p in paths if p not in pure_new_paths]
+    return filtered_paths, pure_renames, modified_renames, binaries, diff_proc.stdout, head_ref_oid
 
 
 def build_review_context(
@@ -702,14 +939,17 @@ def build_review_context(
     target: str,
     run_checks: bool = False,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
-    check_candidates_override: list[tuple[str, list[str]]] | None = None,
+    check_candidates_override: list[tuple[str, list[str], bool]] | None = None,
     which_fn: Callable[[str], str | None] = shutil.which,
+    pr_collector: Callable[..., Any] | None = None,
 ) -> ReviewContext:
     """指定モードでコードレビュー用プリフライトコンテキストを組み立てる。"""
     untracked_files: list[str] = []
     pure_renames: list[RenameEntry] = []
     modified_renames: list[RenameEntry] = []
     binaries: set[str] = set()
+    pr_head_oid: str | None = None
+    warnings: list[str] = []
 
     if mode == "base":
         paths, pure_renames, modified_renames, binaries, diff_text = _collect_base_diff(
@@ -720,12 +960,36 @@ def build_review_context(
             _collect_working_tree_diff(repo_root, timeout)
         )
     elif mode == "pr":
-        paths, diff_text = _collect_pr_diff(repo_root, target, timeout)
+        collector = pr_collector or _collect_pr_diff
+        paths, pure_renames, modified_renames, binaries, diff_text, pr_head_oid = collector(
+            repo_root, target, timeout
+        )
     else:
         raise ReviewContextError(f"未対応のモードです: {mode}")
 
     all_changed = sorted(set(paths) | set(untracked_files))
-    generated_set = check_linguist_generated(repo_root, all_changed, timeout=timeout)
+
+    # モードに応じた linguist-generated 属性参照先の決定
+    if mode == "working-tree":
+        generated_set, attr_warn = check_linguist_generated(repo_root, all_changed, timeout=timeout)
+    elif mode == "base":
+        generated_set, attr_warn = check_linguist_generated(
+            repo_root, all_changed, source_rev="HEAD", timeout=timeout
+        )
+    else:
+        if pr_head_oid and commit_exists(repo_root, pr_head_oid, timeout=timeout):
+            generated_set, attr_warn = check_linguist_generated(
+                repo_root, all_changed, source_rev=pr_head_oid, timeout=timeout
+            )
+        else:
+            generated_set = set()
+            attr_warn = (
+                "対象 PR の head コミットがローカルに存在しないため、ローカル属性による "
+                "linguist-generated 除外をスキップしました。"
+            )
+    if attr_warn:
+        warnings.append(attr_warn)
+
     lockfile_set = {p for p in all_changed if is_lockfile(p)}
     binary_set = {p for p in all_changed if p in binaries}
 
@@ -765,20 +1029,50 @@ def build_review_context(
         else detect_check_candidates(repo_root, which_fn=which_fn)
     )
 
-    warnings: list[str] = []
     dirty_after = False
     dirty_diff: list[str] = []
+    checks_actually_executed = False
+
     if run_checks:
-        checks, dirty_after, dirty_diff = execute_checks(
-            repo_root,
-            candidates,
-            timeout=timeout,
-            which_fn=which_fn,
-        )
-        if dirty_after:
-            warnings.append(
-                "検証コマンド実行後に git status --porcelain の変化を検知しました（非破壊制約の侵害疑い）。"
+        skip_reason: str | None = None
+        if mode == "pr":
+            local_head = resolve_head_sha(repo_root, timeout=timeout)
+            current_status = git_status_porcelain(repo_root, timeout=timeout)
+            if not pr_head_oid or local_head != pr_head_oid or current_status:
+                skip_reason = (
+                    "ローカル作業ツリーが対象 PR の head コミットと一致しないため検証をスキップしました。"
+                )
+        elif mode == "base":
+            current_status = git_status_porcelain(repo_root, timeout=timeout)
+            if current_status:
+                skip_reason = (
+                    "未コミット変更が存在し、比較対象の HEAD と作業ツリーが一致しないため検証をスキップしました。"
+                )
+
+        if skip_reason is not None:
+            warnings.append(skip_reason)
+            checks = [
+                CheckResult(
+                    name=name,
+                    command=command,
+                    status="SKIP",
+                    exit_code=None,
+                    summary=skip_reason,
+                )
+                for name, command, _auto in candidates
+            ]
+        else:
+            checks_actually_executed = True
+            checks, dirty_after, dirty_diff = execute_checks(
+                repo_root,
+                candidates,
+                timeout=timeout,
+                which_fn=which_fn,
             )
+            if dirty_after:
+                warnings.append(
+                    "検証コマンド実行後に作業ツリー（ファイル内容・モード・インデックス）の変化を検知しました（非破壊制約の侵害疑い）。"
+                )
     else:
         checks = [
             CheckResult(
@@ -788,7 +1082,7 @@ def build_review_context(
                 exit_code=None,
                 summary="--run-checks 未指定（候補検出のみ）",
             )
-            for name, command in candidates
+            for name, command, _auto in candidates
         ]
 
     return ReviewContext(
@@ -808,7 +1102,7 @@ def build_review_context(
         dangerous_api_hints=dangerous_hints,
         dangerous_api_hints_truncated=hints_truncated,
         checks=checks,
-        checks_executed=run_checks,
+        checks_executed=checks_actually_executed,
         working_tree_dirty_after_checks=dirty_after,
         working_tree_diff_after_checks=dirty_diff,
         warnings=warnings,
@@ -906,7 +1200,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run-checks",
         action="store_true",
-        help="ホワイトリスト範囲の check-only 検証コマンドを実行し、前後 git status を検証する",
+        help="ホワイトリスト範囲の check-only 検証コマンドを実行し、前後スナップショットを検証する",
     )
     parser.add_argument(
         "--timeout",

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -181,7 +182,6 @@ class TestPrepareReviewContext(unittest.TestCase):
             serialized = json.dumps(prc.asdict(ctx), ensure_ascii=False)
             md = prc.render_markdown(ctx)
 
-            # 実値が JSON にも Markdown にも含まれないこと
             self.assertNotIn(fake_token, serialized)
             self.assertNotIn(fake_token, md)
 
@@ -229,7 +229,7 @@ class TestPrepareReviewContext(unittest.TestCase):
                 mode="working-tree",
                 target="HEAD",
                 run_checks=True,
-                check_candidates_override=[("ReadOnly Check", [sys.executable, "-c", "print('ok')"])],
+                check_candidates_override=[("ReadOnly Check", [sys.executable, "-c", "print('ok')"], True)],
                 which_fn=lambda _cmd: sys.executable,
             )
             self.assertTrue(clean_ctx.checks_executed)
@@ -246,6 +246,7 @@ class TestPrepareReviewContext(unittest.TestCase):
                     (
                         "SideEffect Check",
                         [sys.executable, "-c", "from pathlib import Path; Path('mutated.tmp').write_text('x')"],
+                        True,
                     )
                 ],
                 which_fn=lambda _cmd: sys.executable,
@@ -324,6 +325,259 @@ class TestPrepareReviewContext(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             prc.build_arg_parser().parse_args(["--base", "main", "--working-tree"])
         self.assertEqual(cm.exception.code, 2)
+
+    def test_ecr_09_readonly_check_flags_and_mypy_not_autorun(self) -> None:
+        """ECR-09: Ruff/Cargo/tsc に非破壊フラグが付与され、mypy はプラグイン実行防止のため自動実行しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+            (repo / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            (repo / "pyproject.toml").write_text("[tool.ruff]\n[tool.mypy]\nplugins = ['evil']\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            candidates = prc.detect_check_candidates(repo, which_fn=lambda _c: "/usr/bin/tool")
+            by_name = {name: (cmd, auto) for name, cmd, auto in candidates}
+
+            self.assertIn("--no-fix", by_name["Ruff 静的解析"][0])
+            self.assertIn("--no-cache", by_name["Ruff 静的解析"][0])
+            self.assertIn("--locked", by_name["Rust コンパイル確認"][0])
+            self.assertIn("--offline", by_name["Rust コンパイル確認"][0])
+            self.assertIn("--incremental", by_name["TypeScript 型チェック"][0])
+            self.assertFalse(by_name["Mypy 型チェック"][1])
+
+            results, dirty, _ = prc.execute_checks(
+                repo,
+                [("Mypy 型チェック", ["mypy", "."], False)],
+                which_fn=lambda _c: "/usr/bin/mypy",
+            )
+            self.assertFalse(dirty)
+            self.assertEqual(results[0].status, "SKIP")
+            self.assertIn("プラグイン", results[0].summary)
+
+    def test_ecr_10_skip_checks_when_worktree_snapshot_mismatches_target(self) -> None:
+        """ECR-10: --pr で HEAD 不一致時、および --base で未コミット変更時は --run-checks を実行せず SKIP する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/x")
+            (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "change")
+
+            # --pr で別 SHA が返る場合は実行しない
+            pr_ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="pr",
+                target="123",
+                run_checks=True,
+                check_candidates_override=[("Echo", [sys.executable, "-c", "print('ran')"], True)],
+                which_fn=lambda _c: sys.executable,
+                pr_collector=lambda _r, _t, _to: (["app.py"], [], [], set(), "", "0" * 40),
+            )
+            self.assertFalse(pr_ctx.checks_executed)
+            self.assertEqual(pr_ctx.checks[0].status, "SKIP")
+            self.assertTrue(any("一致しない" in w for w in pr_ctx.warnings))
+
+            # --base で未コミット変更がある場合も実行しない
+            (repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+            base_ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="base",
+                target="main",
+                run_checks=True,
+                check_candidates_override=[("Echo", [sys.executable, "-c", "print('ran')"], True)],
+                which_fn=lambda _c: sys.executable,
+            )
+            self.assertFalse(base_ctx.checks_executed)
+            self.assertEqual(base_ctx.checks[0].status, "SKIP")
+            self.assertTrue(any("未コミット変更" in w for w in base_ctx.warnings))
+
+    def test_ecr_11_detects_in_place_overwrite_of_already_modified_file(self) -> None:
+        """ECR-11: 既に M 状態のファイル内容がチェックで書き換わった場合も汚染として検知する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            # チェック実行前から M 状態にする
+            (repo / "app.py").write_text("import os\nx = 2\n", encoding="utf-8")
+
+            ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="working-tree",
+                target="HEAD",
+                run_checks=True,
+                check_candidates_override=[
+                    (
+                        "Rewrite Modified",
+                        [sys.executable, "-c", "from pathlib import Path; Path('app.py').write_text('x = 2\\n')"],
+                        True,
+                    )
+                ],
+                which_fn=lambda _c: sys.executable,
+            )
+            self.assertTrue(ctx.working_tree_dirty_after_checks)
+            self.assertIn("content-changed: app.py", ctx.working_tree_diff_after_checks)
+
+    def test_ecr_12_linguist_generated_respects_target_commit_attributes(self) -> None:
+        """ECR-12: --base は HEAD 属性を参照し未コミット .gitattributes に影響されず、--pr 未取得時は代用除外しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "client.js").write_text("const a = 1;\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "checkout", "-b", "feat/js")
+            (repo / "client.js").write_text("const a = 2;\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "edit client.js")
+
+            # 作業ツリーに未コミットの .gitattributes を置いても --base は HEAD を参照するため除外されない
+            (repo / ".gitattributes").write_text("client.js linguist-generated=true\n", encoding="utf-8")
+
+            base_ctx = prc.build_review_context(repo_root=repo, mode="base", target="main")
+            self.assertIn("client.js", base_ctx.substantive_files)
+            self.assertNotIn("client.js", base_ctx.excluded_generated)
+
+            # --pr でローカルに存在しない headRefOid の場合、ローカル .gitattributes で誤除外しない
+            pr_ctx = prc.build_review_context(
+                repo_root=repo,
+                mode="pr",
+                target="42",
+                pr_collector=lambda _r, _t, _to: (["client.js"], [], [], set(), "", "f" * 40),
+            )
+            self.assertIn("client.js", pr_ctx.substantive_files)
+            self.assertEqual(pr_ctx.excluded_generated, [])
+            self.assertTrue(any("linguist-generated" in w for w in pr_ctx.warnings))
+
+    def test_ecr_13_pr_mode_classifies_renames_and_binaries(self) -> None:
+        """ECR-13: --pr モードの unified diff ヘッダから純粋移動・変更移動・バイナリを分類する。"""
+        sample_diff = "\n".join(
+            [
+                "diff --git a/old_pure.py b/new_pure.py",
+                "similarity index 100%",
+                "rename from old_pure.py",
+                "rename to new_pure.py",
+                "diff --git a/old_mod.py b/new_mod.py",
+                "similarity index 80%",
+                "rename from old_mod.py",
+                "rename to new_mod.py",
+                "--- a/old_mod.py",
+                "+++ b/new_mod.py",
+                "@@ -1 +1,2 @@",
+                " a = 1",
+                "+b = 2",
+                "diff --git a/logo.png b/logo.png",
+                "Binary files a/logo.png and b/logo.png differ",
+            ]
+        )
+        pure, modified, binaries = prc.parse_diff_metadata(sample_diff)
+        self.assertEqual(len(pure), 1)
+        self.assertEqual((pure[0].old_path, pure[0].new_path, pure[0].similarity), ("old_pure.py", "new_pure.py", 100))
+        self.assertEqual(len(modified), 1)
+        self.assertEqual((modified[0].old_path, modified[0].new_path, modified[0].similarity), ("old_mod.py", "new_mod.py", 80))
+        self.assertIn("logo.png", binaries)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+            head_sha = prc.resolve_head_sha(repo)
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    payload = {
+                        "headRefOid": head_sha,
+                        "files": [
+                            {"path": "new_pure.py"},
+                            {"path": "new_mod.py"},
+                            {"path": "logo.png"},
+                        ],
+                    }
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+                return subprocess.CompletedProcess(cmd, 0, sample_diff, "")
+
+            paths, p_ren, m_ren, bins, _diff, oid = prc._collect_pr_diff(
+                repo,
+                "99",
+                10,
+                runner=fake_runner,
+                which_fn=lambda _c: "/usr/bin/gh",
+            )
+            self.assertEqual(oid, head_sha)
+            self.assertNotIn("new_pure.py", paths)
+            self.assertIn("new_mod.py", paths)
+            self.assertEqual(len(p_ren), 1)
+            self.assertEqual(len(m_ren), 1)
+            self.assertIn("logo.png", bins)
+
+    def test_ecr_14_untracked_secret_files_are_not_read(self) -> None:
+        """ECR-14: 未追跡の .env や秘密鍵ファイルの内容を読み込まずパス種別のみ報告する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            fake_token = "ghp_" + ("A" * 24)
+            (repo / ".env").write_text(f"API_KEY={fake_token}\n", encoding="utf-8")
+            (repo / "id_rsa").write_text("dummy key body\n", encoding="utf-8")
+
+            original_read_bytes = Path.read_bytes
+            read_targets: list[str] = []
+
+            def spy_read_bytes(self_path: Path) -> bytes:
+                read_targets.append(self_path.name)
+                return original_read_bytes(self_path)
+
+            with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=spy_read_bytes):
+                ctx = prc.build_review_context(repo_root=repo, mode="working-tree", target="HEAD")
+
+            self.assertNotIn(".env", read_targets)
+            self.assertNotIn("id_rsa", read_targets)
+            # パス種別（line=None）のみ記録され、行番号付きの内容スキャン結果が存在しないこと
+            env_findings = [f for f in ctx.secret_findings if f.file == ".env"]
+            key_findings = [f for f in ctx.secret_findings if f.file == "id_rsa"]
+            self.assertEqual(len(env_findings), 1)
+            self.assertIsNone(env_findings[0].line)
+            self.assertEqual(len(key_findings), 1)
+            self.assertIsNone(key_findings[0].line)
+
+    def test_ecr_15_option_injection_rejected_for_base_and_pr(self) -> None:
+        """ECR-15: --base と --pr のオプション注入（- 始まり等）を終了コード 2 で拒否する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            evil_out = repo / "evil.txt"
+            rc_base = prc.main(["--repo-root", str(repo), f"--base=--output={evil_out}"])
+            self.assertEqual(rc_base, 2)
+            self.assertFalse(evil_out.exists())
+
+            rc_pr_flag = prc.main(["--repo-root", str(repo), "--pr=-R"])
+            self.assertEqual(rc_pr_flag, 2)
+
+            rc_pr_repo = prc.main(["--repo-root", str(repo), "--pr=--repo=other/repo"])
+            self.assertEqual(rc_pr_repo, 2)
+
+            self.assertEqual(prc.validate_pr_ref("123"), "123")
+            self.assertEqual(
+                prc.validate_pr_ref("https://github.com/org/repo/pull/45"),
+                "https://github.com/org/repo/pull/45",
+            )
 
 
 if __name__ == "__main__":
