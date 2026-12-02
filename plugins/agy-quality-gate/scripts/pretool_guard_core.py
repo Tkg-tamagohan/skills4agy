@@ -6134,9 +6134,7 @@ POWERSHELL_UTF16_REDIRECT_EXTS: tuple[str, ...] = (
 POWERSHELL_UTF16_NULL_TARGETS: frozenset[str] = frozenset(
     {"nul", "nul:", "/dev/null", "$null", "out-null"}
 )
-POWERSHELL_SYNTAX_HINT_RE = re.compile(
-    r"(?i)(?:^|[\s;|&(])(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b|\$env:[A-Za-z_]"
-)
+POWERSHELL_SYNTAX_HINT_RE = re.compile(r"(?i)\$env:[A-Za-z_]")
 POWERSHELL_UTF16_REDIRECT_REASON = (
     "PowerShell 5.1 の `>` リダイレクトは UTF-16 LE (BOM 付き) で出力され"
     "後続の UTF-8 読込で失敗します。`--output` オプションまたは Python の "
@@ -6149,12 +6147,12 @@ def _detect_powershell_utf16_redirect(
     *,
     posix_shell: bool,
     has_posix_heredoc: bool = False,
-) -> str | None:
-    """PowerShell 5.1 の UTF-16 LE リダイレクト罠（> / >> でテキスト・構造化ファイルへ書出）を検知する。"""
+) -> tuple[str | None, bool]:
+    """PowerShell 5.1 の UTF-16 LE リダイレクト罠を検知し、(reason, ambiguous) を返す。"""
     if has_posix_heredoc or ">" not in command:
-        return None
+        return (None, False)
     if posix_shell and not POWERSHELL_SYNTAX_HINT_RE.search(command):
-        return None
+        return (None, False)
 
     n = len(command)
     i = 0
@@ -6180,9 +6178,6 @@ def _detect_powershell_utf16_redirect(
                 i += 2
                 continue
             if ch == '"':
-                # Windows 側で \" が現れた場合は POSIX/Win 間で引用境界が曖昧なため Stage 2 へ委ねる
-                if not posix_shell and i > 0 and command[i - 1] == "\\":
-                    return None
                 in_double = False
             i += 1
             continue
@@ -6211,15 +6206,16 @@ def _detect_powershell_utf16_redirect(
         if ch == ">":
             prev = command[i - 1] if i > 0 else ""
             prev2 = command[i - 2] if i > 1 else ""
-            # 矢印演算子や比較記号、または stderr/他ストリーム向けリダイレクト (2>, *>, 3> 等) を除外
-            is_non_stdout_fd = prev in "23456*" and (
+            # 矢印演算子や比較記号、または stderr/他ストリーム専用リダイレクト (2>-6>) を除外
+            # （1> と全ストリーム *> / *>> は stdout を含むため検知対象）
+            is_non_stdout_fd = prev in "23456" and (
                 i == 1 or prev2 in " \t\r\n;|&("
             )
             is_operator_part = prev in "-=<>"
             j = i + 1
             if j < n and command[j] == ">":
                 j += 1
-            # ストリーム統合リダイレクト (>&2, 2>&1 等) を除外
+            # ストリーム統合リダイレクト (>&2, 2>&1, *>&1 等) を除外
             if j < n and command[j] == "&":
                 i = j + 1
                 continue
@@ -6254,7 +6250,10 @@ def _detect_powershell_utf16_redirect(
                         break
                     j += 1
                 if not closed:
-                    return None
+                    return (
+                        POWERSHELL_UTF16_REDIRECT_REASON if matched_target is not None else None,
+                        True,
+                    )
                 target = command[start:j].strip()
                 j += 1
             else:
@@ -6278,12 +6277,10 @@ def _detect_powershell_utf16_redirect(
 
         i += 1
 
-    # 未閉鎖クォートを含む曖昧コマンドは安全側（Stage 2 精査）へ委ねる
-    if in_single or in_double:
-        return None
+    ambiguous = in_single or in_double
     if matched_target is not None:
-        return POWERSHELL_UTF16_REDIRECT_REASON
-    return None
+        return (POWERSHELL_UTF16_REDIRECT_REASON, ambiguous)
+    return (None, ambiguous)
 
 
 def evaluate_stage1(
@@ -6410,13 +6407,15 @@ def evaluate_stage1(
                 "force_ask",
                 f"Requires explicit confirmation: dynamic execution or obfuscated syntax detected in /teamwork ({dynamic_reason}).",
             )
-        ps_redirect_reason = _detect_powershell_utf16_redirect(
+        ps_redirect_reason, ps_redirect_ambiguous = _detect_powershell_utf16_redirect(
             push_scan_text,
             posix_shell=posix_shell,
             has_posix_heredoc=bool(heredoc_opener_lines),
         )
         if ps_redirect_reason is not None:
             return ("ask", ps_redirect_reason)
+        if ps_redirect_ambiguous:
+            return None
         return (
             "allow",
             "Allowed in active /teamwork subagent session (safety blacklists passed).",
@@ -6433,13 +6432,6 @@ def evaluate_stage1(
                     "Allowed by local whitelist (safe feature-branch git push and read-only commands).",
                 )
             return ("allow", "Allowed by local read-only and unit-test whitelist.")
-        ps_redirect_reason = _detect_powershell_utf16_redirect(
-            stripped_for_scan if use_stripped else command,
-            posix_shell=posix_shell,
-            has_posix_heredoc=bool(heredoc_opener_lines),
-        )
-        if ps_redirect_reason is not None:
-            return ("ask", ps_redirect_reason)
 
     return None
 
@@ -6776,6 +6768,19 @@ def main(
         timeout=args.timeout,
         opener=opener,
     )
+    # 通常モードでは Stage 2 の force_ask / deny をバイパス・格下げしないよう、
+    # allow / ask の場合のみ PowerShell 5.1 UTF-16 LE リダイレクト警告へ差し替える
+    if decision in ("allow", "ask"):
+        stripped_cmd, herestrings, heredoc_openers = _strip_verbatim_herestrings_with_meta(
+            command_line
+        )
+        ps_redirect_reason, _ = _detect_powershell_utf16_redirect(
+            stripped_cmd if herestrings else command_line,
+            posix_shell=is_posix_shell,
+            has_posix_heredoc=bool(heredoc_openers),
+        )
+        if ps_redirect_reason is not None:
+            decision, reason = "ask", ps_redirect_reason
     print(json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False))
     return 0
 
