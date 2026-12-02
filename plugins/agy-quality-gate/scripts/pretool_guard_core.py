@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.9.1"
+CLI_VERSION = "0.9.2"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,

@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 CLI_NAME = "teamwork_iteration_guard"
-CLI_VERSION = "0.9.1"
+CLI_VERSION = "0.9.2"
 CLI_KIND = "hook"
 
 DEFAULT_SOFT_MAX_ROUNDS = 2
