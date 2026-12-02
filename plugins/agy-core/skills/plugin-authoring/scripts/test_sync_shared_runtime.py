@@ -57,7 +57,7 @@ class TestSyncSharedRuntime(unittest.TestCase):
         root = self.make_temp_repo(use_crlf=True)
         rc_write, out_write = self.run_cli("--root", str(root), "--write")
         self.assertEqual(rc_write, 0, out_write)
-        self.assertIn("[OK] synced 14 file(s)", out_write)
+        self.assertIn("[OK] synced 17 file(s)", out_write)
 
         for _, filenames, targets in sync_shared_runtime.SYNC_MANIFEST:
             for target_rel in targets:
@@ -70,7 +70,7 @@ class TestSyncSharedRuntime(unittest.TestCase):
 
         rc_check, out_check = self.run_cli("--root", str(root), "--check")
         self.assertEqual(rc_check, 0, out_check)
-        self.assertIn("[PASS] shared runtime sync verified (14 target file(s)).", out_check)
+        self.assertIn("[PASS] shared runtime sync verified (17 target file(s)).", out_check)
 
     def test_ssr_02_one_byte_modification_causes_check_failure_with_path_and_hash(self) -> None:
         """SSR-02: 同期済みファイルの 1 バイト改変を --check が検出し、パスと 12 桁ハッシュを出力する。"""
@@ -163,7 +163,7 @@ class TestSyncSharedRuntime(unittest.TestCase):
 
         rc_check, out_check = self.run_cli("--root", str(root), "--check")
         self.assertEqual(rc_check, 0, out_check)
-        self.assertIn("[PASS] shared runtime sync verified (14 target file(s)).", out_check)
+        self.assertIn("[PASS] shared runtime sync verified (17 target file(s)).", out_check)
 
 
 if __name__ == "__main__":

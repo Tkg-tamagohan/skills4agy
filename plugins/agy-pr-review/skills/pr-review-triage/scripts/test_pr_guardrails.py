@@ -15,7 +15,13 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-_INVARIANT_GATE_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "invariant-gate" / "scripts"
+_INVARIANT_GATE_SCRIPTS_DIR = (
+    Path(__file__).resolve().parents[4]
+    / "agy-quality-gate"
+    / "skills"
+    / "invariant-gate"
+    / "scripts"
+)
 if str(_INVARIANT_GATE_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_INVARIANT_GATE_SCRIPTS_DIR))
 

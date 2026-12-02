@@ -1,6 +1,6 @@
 # skills4agy
 
-Antigravity セッション向けに機能別の 4 プラグイン（`agy-core`、`agy-quality-gate`、`agy-spec-writing`、`agy-web-cloud`）を提供するモノレポです。
+Antigravity セッション向けに機能別の 5 プラグイン（`agy-core`、`agy-pr-review`、`agy-quality-gate`、`agy-spec-writing`、`agy-web-cloud`）を提供するモノレポです。
 
 ## 収録内容
 
@@ -13,7 +13,7 @@ Antigravity セッション向けに機能別の 4 プラグイン（`agy-core`�
 | ルール | 読み込まれる状況 |
 | --- | --- |
 | `external-agent-devin` | Antigravity から外部の Devin CLI を呼び出す際の無料モデル限定と読み取り専用制約 |
-| `register-to-skills4agy` | 再利用可能なルールやスキルを新規作成し、4 プラグインへ振り分けて保存、共有する |
+| `register-to-skills4agy` | 再利用可能なルールやスキルを新規作成し、5 プラグインへ振り分けて保存、共有する |
 | `scope-and-iteration-guard` | 複数段階の開発や改修に着手するとき、自律実行プロンプトを作成するとき、または検証や修正が 2 ラウンド以上に反復するとき |
 | `scoped-secret-provisioning` | ユーザーにシークレットや API トークン、パスワードの登録や発行を依頼する |
 | `session-phase-split` | 要件定義、設計、実装、テストなどの開発フェーズが切り替わる、または作業が長期化する |
@@ -26,15 +26,26 @@ Antigravity セッション向けに機能別の 4 プラグイン（`agy-core`�
 | --- | --- |
 | `devin-cli-delegate` | Antigravity の各実行基盤から Devin CLI（ローカル非対話）へ軽量タスクを委任し統合する手順 |
 | `gemini-decisions-api` | Gemini Decision 1（Decisions API）による一括確率判定の実装手順とバッチ検証 CLI |
-| `plugin-authoring` | `skills4agy` の 4 プラグインにルールやスキルを追加、変更、共有ランタイム同期、構造検査、および週次 SKILL 監査を実行する手順 |
+| `plugin-authoring` | `skills4agy` の 5 プラグインにルールやスキルを追加、変更、共有ランタイム同期、構造検査、および週次 SKILL 監査を実行する手順 |
 | `session-context-audit` | 過去セッションの transcript.jsonl を横断解析し、コンテキスト消費、キャッシュヒット率、ルール遵守、品質代理指標の前後比較と Decision 1 タスク層別診断を行う手順と CLI |
 | `session-handoff` | 現在のセッションを軽量に区切り、Decision 1 による重要ステップ事前選別 CLI を使い、引き継ぎメモと再開プロンプトで次セッションへ渡す手順 |
 | `session-log-search` | 過去の会話ログとアーティファクトを外部依存なしで語句検索し、決定や失敗の前後ターンを予算内で時系列に復元する手順 |
 | `windows-cli-pitfalls` | Windows 環境（PowerShell と Git Bash）での文字コード、環境変数、引用、gh CLI の罠と回避策 |
 
+### agy-pr-review
+
+PR レビュー指摘トリアージと Devin Review 状態確認をまとめたプラグインです。
+`agy-quality-gate` とは独立して Antigravity App 上でオンオフできるため、Devin Review の利用上限に応じて `pr-review-triage` だけを無効化できます。
+
+#### スキル
+
+| スキル | 内容 |
+| --- | --- |
+| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decision 1 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認と再トリガ CLI、および事後検証の手順 |
+
 ### agy-quality-gate
 
-PR 前不変条件検査、境界監査、レビュー指摘トリアージ、ドリフト監査、CI と配布設計、`PreToolUse`・`PreInvocation` 安全ガードレールをまとめたプラグインです。
+PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設計、`PreToolUse`・`PreInvocation` 安全ガードレールをまとめたプラグインです。
 
 #### ルール
 
@@ -51,7 +62,6 @@ PR 前不変条件検査、境界監査、レビュー指摘トリアージ、�
 | `codebase-contract-extract` | 未知ディレクトリの公開シンボル、不変条件、副作用を根拠引用付きで単発抽出する軽量契約調査手順と BFS スコープ探索 CLI |
 | `github-actions-ci` | GitHub Actions で必須チェックを壊さないジョブスキップ、権限とロック固定、リリース前後検証、定期監査を設計または監査する手順 |
 | `invariant-gate` | 任意の Git リポジトリの git diff とルール文書を Gemini Decision 1 で突合し不変条件の違反候補を抽出する汎用検査スキルと CLI |
-| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decision 1 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認と再トリガ CLI、および事後検証の手順 |
 | `repo-drift-audit` | リポジトリの文書、スキル、テストとコードの乖離や重複を Decision 1 一次スクリーニングと 2 段サブエージェントで監査する手順 |
 | `rust-release-distribution` | Rust アプリの安全なリリース配布、Ed25519 署名検証、2 段階鍵ローテーション、フェイルクローズ自己更新、Windows パッケージング罠、リリースランブックの設計手順 |
 | `systems-pre-pr-audit` | 常駐システムと複数モジュール境界における有界性、停止順、時間軸、原子性、認可とタイムアウトの PR 前監査 |
@@ -93,7 +103,7 @@ Web UI の簡潔な文言基準、MV3 Chrome 拡張の実 UI テスト、Cloudfl
 
 ### 本番配備
 
-本番用クローンを `~/.gemini/config/skills4agy`（`main` ブランチ固定）へ配置し、`~/.gemini/config/plugins.json` の `entries` に以下を登録すると、`plugins/` 直下の 4 プラグインが個別に認識されます。
+本番用クローンを `~/.gemini/config/skills4agy`（`main` ブランチ固定）へ配置し、`~/.gemini/config/plugins.json` の `entries` に以下を登録すると、`plugins/` 直下の 5 プラグインが個別に認識されます。
 
 ```json
 {

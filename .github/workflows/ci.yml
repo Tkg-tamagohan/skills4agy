@@ -51,6 +51,7 @@ jobs:
 
           ALL_PLUGINS = (
               "agy-core",
+              "agy-pr-review",
               "agy-quality-gate",
               "agy-spec-writing",
               "agy-web-cloud",
@@ -171,7 +172,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
         run: |
           if [ -n "$CHANGED_PLUGINS" ] && [ -n "$BASE_SHA" ]; then
-            python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base "$BASE_SHA" --changed-plugins "$CHANGED_PLUGINS"
+            python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py --version-base "$BASE_SHA" --changed-plugins "$CHANGED_PLUGINS" --allow-new-plugin
           else
             python plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py
           fi

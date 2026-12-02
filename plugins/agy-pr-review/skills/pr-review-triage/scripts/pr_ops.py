@@ -24,7 +24,12 @@ from typing import Any, Callable
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 _INVARIANT_SCRIPT = (
-    Path(__file__).resolve().parents[2] / "invariant-gate" / "scripts" / "check_invariants_decision1.py"
+    Path(__file__).resolve().parents[4]
+    / "agy-quality-gate"
+    / "skills"
+    / "invariant-gate"
+    / "scripts"
+    / "check_invariants_decision1.py"
 )
 _DEVIN_REVIEW_SCRIPT = _SCRIPTS_DIR / "check_devin_review.py"
 
@@ -1308,6 +1313,12 @@ def _build_combined_worktree_diff(
 
 
 def handle_invariant_check(args: argparse.Namespace, *, runner: CommandRunner) -> int:
+    if not _INVARIANT_SCRIPT.is_file():
+        raise PrOpsError(
+            "invariant_script_missing",
+            "invariant-gate スクリプトが見つかりません: "
+            f"{_INVARIANT_SCRIPT}。agy-quality-gate プラグインが利用可能か確認してください。",
+        )
     cwd = _resolve_cwd(args.cwd)
     guardrail_authors = _validate_guardrail_authors(getattr(args, "guardrail_author", None))
     for extra_rule in args.rules or []:

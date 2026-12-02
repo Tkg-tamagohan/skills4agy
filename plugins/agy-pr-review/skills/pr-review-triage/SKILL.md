@@ -1,6 +1,6 @@
 ---
 name: pr-review-triage
-description: PR レビュー指摘と GraphQL スレッドを実コードや設計例外と反証確認付きで照合し、トリアージ、再発防止策回収、返信、Resolve、push 後の Devin Review 完了判定まで進める手順。PR 指摘整理や未 Resolve 解消を行うときに使用する。仕様判断は対象スキルが利用可能な場合は requirements-definition、境界監査は systems-pre-pr-audit、差分検査は invariant-gate に委ねる。
+description: PR レビュー指摘と GraphQL スレッドを実コードや設計例外と反証確認付きで照合し、トリアージ、再発防止策回収、返信、Resolve、push 後の Devin Review 完了判定まで進める手順。PR 指摘整理や未 Resolve 解消を行うときに使用する。仕様判断は requirements-definition、境界監査は systems-pre-pr-audit、差分検査は invariant-gate に委ねる（いずれも対象スキルが利用可能な場合）。
 ---
 
 # PR レビュー指摘のトリアージとスレッド整理
@@ -12,9 +12,9 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 
 - **仕様判断と要協議の提示**：仕様方針、棄却採否、自動 Resolve 可否の確認形式は、対象スキルが利用可能な場合は `requirements-definition` に委ねる。
 - **別セッション移行と誤着工防止**：別セッション向け計画の承認扱いと移行手順は、対象ルールが利用可能な場合は `session-phase-split` に委ねる。
-- **常駐システムの境界監査**：実装および PR 更新前の境界条件点検は `systems-pre-pr-audit` に委ね、トリアージと修正計画の段階（Stage 1 と Stage 2）では実施しない。
-- **実装差分の不変条件検査**：実装差分とルール Markdown の機械突合および二次精査手順は `invariant-gate` に委ね、本スキルは PR 内再発防止策の抽出とルール Markdown 生成までを担う。
-- **テスト規約と Windows CLI**：テスト同期要件はルール `test-conventions` に委ね、文字化け検査と PowerShell/`gh` の引用や UTF-8 扱いは対象ルール・スキル（`verify-file-writes`、`windows-cli-pitfalls`）が利用可能な場合はそちらに委ねる。
+- **常駐システムの境界監査**：対象スキルが利用可能な場合は、実装および PR 更新前の境界条件点検を `systems-pre-pr-audit` に委ね、トリアージと修正計画の段階（Stage 1 と Stage 2）では実施しない。
+- **実装差分の不変条件検査**：対象スキルが利用可能な場合は、実装差分とルール Markdown の機械突合および二次精査手順を `invariant-gate` に委ね、本スキルは PR 内再発防止策の抽出とルール Markdown 生成までを担う。
+- **テスト規約と Windows CLI**：テスト同期要件は対象ルールが利用可能な場合は `test-conventions` に委ね、文字化け検査と PowerShell/`gh` の引用や UTF-8 扱いは対象ルール・スキル（`verify-file-writes`、`windows-cli-pitfalls`）が利用可能な場合はそちらに委ねる。
 - **Devin API シークレット登録**：`DEVIN_API_KEY` と `DEVIN_ORG_ID` の新規発行および環境変数登録の案内は、対象ルールが利用可能な場合は `scoped-secret-provisioning` に委ねる。
 
 ## Stage 1：実物照合と反証トリアージ
@@ -32,12 +32,12 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" status --save-pr-json "$env:TEMP/pr.json" --output "$env:TEMP/pr-status.json"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_guardrails.py" extract --input "$env:TEMP/pr.json" --format summary
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" status --save-pr-json "$env:TEMP/pr.json" --output "$env:TEMP/pr-status.json"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_guardrails.py" extract --input "$env:TEMP/pr.json" --format summary
 # 事前検証（API キー不要、ペイロード構造と秘密情報検査のみ）
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --dry-run
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --dry-run
 # 本実行（GEMINI_API_KEY 設定済み、--dry-run を外して一次プリラベルを取得して保存）
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --output "$env:TEMP/triage-prelabel.json"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/triage_decision1.py" --input "$env:TEMP/pr-status.json" --pr-json "$env:TEMP/pr.json" --cwd . --output "$env:TEMP/triage-prelabel.json"
 ```
 
 3. 未解消に見える指摘は修正方針を立てる前に次の 3 点で反証側から妥当性と副作用を点検する。
@@ -57,7 +57,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-revie
 6. 各指摘の再現有無または反証根拠が揃った時点で Stage 1 の調査を打ち切り、結果と計画を先に提示する。
    - 確認対象は指摘が直接参照する関数、呼び出し元、対応する既存テスト、存在する `REVIEW.md` や決定記録の該当節に限定し、無関係な周辺ファイルや別クレートの連鎖的な精読を行わない。
    - 新規指摘が 1 件から数件のときは、一次照合の直後に現在地と要点を短く途中報告し、周辺リスクの追加探索へそのまま移行しない。
-   - 調査中に気付いた近接リスクや改善候補は、その場で精査を広げず「依頼範囲外の候補」として箇条書きで添え、実装セッション（`/boost` や `/swarm`）または PR 更新前の `systems-pre-pr-audit` へ委ねる。
+   - 調査中に気付いた近接リスクや改善候補は、その場で精査を広げず「依頼範囲外の候補」として箇条書きで添え、実装セッション（`/boost` や `/swarm`）または PR 更新前の境界監査（対象スキルが利用可能な場合は `systems-pre-pr-audit`）へ委ねる。
 
 ## Stage 2：複数セッションとワーカーの分別計画および並行協調
 
@@ -68,14 +68,14 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-revie
    - 先行未確定の間は担当外のファイルを触らず、非依存タスクだけを先に進めて待機するフォールバック手順を明記する。
 4. Swarm ワーカーのブリーフには、各ワーカーの作業内容に応じて読むべき共通ルールとスキルの絶対パス（利用可能なもの）を明示する。
    - Windows 上で `git`、`gh`、PowerShell を使う全ワーカーへ、対象スキルが利用可能な場合は `windows-cli-pitfalls` を渡す。
-   - 日本語を含む編集を行うワーカーへは対象ルールが利用可能な場合に `verify-file-writes` を、テスト担当へは `test-conventions` を渡す。
+   - 日本語を含む編集を行うワーカーへは対象ルールが利用可能な場合に `verify-file-writes` を、テスト担当へは対象ルールが利用可能な場合は `test-conventions` を渡す。
 5. 他セッションからの完了連絡後に統合検証を行う際は、前回検証時刻と変更対象ファイルの最終更新時刻（`LastWriteTime`）または `git diff` 内容を比較し、更新があれば前回検証以降のデルタを精査したうえで全標準検証コマンドを再実行する。
 6. 実装完了後かつ PR 更新前に、有効な PR 内再発防止策が 1 件以上あるときは、`pr_ops.py invariant-check`（必要時は `--guardrail-author <login>` を併用）を実行して新差分が過去の再発防止策を破っていないか一次検査する。
-   - 同コマンドは PR コメント内の有効項目を内部の一時ルール Markdown へ自動書き出しし、未コミット作業ツリー差分がある場合は `merge-base` からの統合差分も含めて `invariant-gate` を実行する（コミット済み差分のみ検査する場合は `--committed-only` を付ける）。
+   - 同コマンドは PR コメント内の有効項目を内部の一時ルール Markdown へ自動書き出しし、未コミット作業ツリー差分がある場合は `merge-base` からの統合差分も含めて、対象スクリプトが利用可能な場合に `invariant-gate` を実行する（コミット済み差分のみ検査する場合は `--committed-only` を付ける）。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" invariant-check --base origin/main --strict-guardrails
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" invariant-check --base origin/main --strict-guardrails
 ```
 
 ## Stage 3：コミット、push、スレッド返信と Resolve、事後検証
@@ -85,15 +85,15 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-revie
 2. ユーザーから反映指示を受けたら、次の順序で実行する（`git push --force` と既定ブランチへの直接 push は行わない）。
    1. 入力テキスト（コミットメッセージ、返信計画 JSON、サマリコメント、PR 本文等）は PowerShell の `"..."` や `@"..."@` を経由せず `write_file` で `$env:TEMP` または `scratch/` 配下へ BOM なし UTF-8 で書き出す（全コマンドで秘密情報、BOM、`U+FFFD`、および想定外 ASCII 制御文字と単独 CR の検査を強制）。
    2. コード変更がある場合は `pr_ops.py commit-push --files <対象ファイル...> --message-file <msg.txt>` で明示ファイルのみ `git add`、コミット、`git push origin <branch>` を実行し、新コミット SHA を確定させる。
-      - コミット対象ファイルも秘密情報検査（`BEARER_TOKEN_RE` を含む）の対象であり、テストコード内の擬似トークンを静的リテラルで書くと `secret_detected` で遮断されるため、ルール `test-conventions` に従い実行時の文字列結合で組み立てる。
+      - コミット対象ファイルも秘密情報検査（`BEARER_TOKEN_RE` を含む）の対象であり、テストコード内の擬似トークンを静的リテラルで書くと `secret_detected` で遮断されるため、対象ルールが利用可能な場合は `test-conventions` に従い実行時の文字列結合で組み立てる。
    3. `pr_ops.py apply-triage --plan <plan.json> --commit-sha <head_sha>`（コード変更なし時も `--commit-sha <headRefOid>` を指定し、全件解消強制時は `--require-zero-unresolved`、投稿者限定時は `--guardrail-author <login>` を併用）で確定 SHA 差し替え済みの日本語スレッド返信、`resolveReviewThread`、`pr_guardrails.py` 検証済みマーカーブロック付きの日本語サマリコメント投稿（`gh pr comment --body-file`）、および GraphQL 再取得、strict 復元、`U+FFFD` 検証までを一括実行する。
    4. PR マージ後もリポジトリ全体で守るべき恒久化候補がある場合、または AI レビュアーが同じ設計例外箇所へ誤検知を繰り返す場合は、リポジトリ内ファイルを勝手に編集せず、Stage 3 の完了報告で反映先案（`AGENTS.md`、`.agents/rules/`、`.agents/invariants.json`、`REVIEW.md` の意図的な設計例外節など）を提案のみ提示する。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" commit-push --files path/to/file.py --message-file "$env:TEMP/commit-msg.txt"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" apply-triage --plan "$env:TEMP/triage-plan.json" --commit-sha "<head_sha>" --dry-run
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" apply-triage --plan "$env:TEMP/triage-plan.json" --commit-sha "<head_sha>"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" commit-push --files path/to/file.py --message-file "$env:TEMP/commit-msg.txt"
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" apply-triage --plan "$env:TEMP/triage-plan.json" --commit-sha "<head_sha>" --dry-run
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" apply-triage --plan "$env:TEMP/triage-plan.json" --commit-sha "<head_sha>"
 ```
 
 3. 反映完了後、`apply-triage` の `verification` 出力と合わせて以下を確認し、結果を表で報告する。
@@ -110,10 +110,10 @@ PR 改善ループ（`/goal` 等）でコミットを push した直後は、Git
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" status --check-devin
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" status --check-devin
 # 自動起動待ち後も not_found のとき、またはユーザー明示指示時のみ（運用上限として同一 commit_sha あたり最大 1 回、事前 GET が not_found / stale_commit 時のみ POST するベストエフォートガード）
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/pr_ops.py" status --trigger-devin
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/pr-review-triage/scripts/check_devin_review.py" --pr-url "https://github.com/<owner>/<repo>/pull/<num>" --commit-sha "<head_sha>" --dry-run
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" status --trigger-devin
+python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/check_devin_review.py" --pr-url "https://github.com/<owner>/<repo>/pull/<num>" --commit-sha "<head_sha>" --dry-run
 ```
 
 出力 JSON の `decision` フィールドに基づき、次のとおり分岐する。

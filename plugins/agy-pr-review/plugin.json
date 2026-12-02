@@ -1,0 +1,11 @@
+{
+  "name": "agy-pr-review",
+  "displayName": "AGY PR Review",
+  "version": "0.1.0",
+  "description": "PR レビュー指摘トリアージ、GitHub スレッド返信と Resolve、Devin Review 状態確認と再トリガ",
+  "suggestedPrompts": [
+    "この PR の未解決レビュー指摘を実コードと照合してトリアージしてください",
+    "PR レビュースレッドへの返信と Resolve 計画を作成してください",
+    "push 後の Devin Review 完了状態を確認してください"
+  ]
+}

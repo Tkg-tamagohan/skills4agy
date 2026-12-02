@@ -1041,7 +1041,7 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             )
 
     def test_multi_plugin_monorepo_inventory_hooks_and_usage_origin(self) -> None:
-        """4プラグイン構成でのインベントリ収集、hooks.json、および新旧パス分類を検証する。"""
+        """複数プラグイン構成でのインベントリ収集、hooks.json、および新旧パス分類を検証する。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"

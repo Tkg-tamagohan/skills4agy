@@ -300,6 +300,40 @@ class TestPrOpsStatus(unittest.TestCase):
 
 
 class TestPrOpsInvariantCheck(unittest.TestCase):
+    def test_inv_01_invariant_script_path_targets_quality_gate(self) -> None:
+        """INV-01: invariant-check の参照先が agy-quality-gate 内の実在スクリプトへ解決される。"""
+        repo_root = Path(__file__).resolve().parents[5]
+        expected = (
+            repo_root
+            / "plugins"
+            / "agy-quality-gate"
+            / "skills"
+            / "invariant-gate"
+            / "scripts"
+            / "check_invariants_decision1.py"
+        ).resolve()
+        self.assertEqual(pr_ops._INVARIANT_SCRIPT, expected)
+        self.assertTrue(pr_ops._INVARIANT_SCRIPT.is_file())
+
+    def test_inv_02_invariant_script_missing_returns_explicit_error(self) -> None:
+        """INV-02: invariant-gate スクリプト未存在時に終了コード 2 と明示エラーを返す。"""
+        def forbidden_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            raise AssertionError(f"runner must not be called: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing" / "check_invariants_decision1.py"
+            with mock.patch.object(pr_ops, "_INVARIANT_SCRIPT", missing):
+                code, stdout, stderr = _run_cli_capture(
+                    ["invariant-check", "--cwd", tmp, "--dry-run"],
+                    runner=forbidden_runner,
+                )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("invariant_script_missing", stderr)
+        self.assertIn("invariant-gate スクリプトが見つかりません", stderr)
+        self.assertIn(str(missing), stderr)
+
     def test_invariant_check_writes_rules_md_and_propagates_exit_code(self) -> None:
         observed_rules_text = ""
         observed_cmd: list[str] = []
