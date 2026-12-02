@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""audit_context_metrics.py のユニットテスト（SCA-01〜SCA-18）。"""
+"""audit_context_metrics.py のユニットテスト（SCA-01〜SCA-23）。"""
 
 from __future__ import annotations
 
@@ -1365,7 +1365,16 @@ class TestAuditContextMetrics(unittest.TestCase):
             rep_off = json.loads(out_off.getvalue())
             self.assertEqual(
                 set(rep_off.keys()),
-                {"meta", "overall", "by_subagent_type", "comparison", "decision1", "top_offenders"},
+                {
+                    "meta",
+                    "overall",
+                    "by_subagent_type",
+                    "phases",
+                    "token_share_summary",
+                    "comparison",
+                    "decision1",
+                    "top_offenders",
+                },
             )
             self.assertEqual(rep_off["decision1"], {})
 
@@ -1415,6 +1424,330 @@ class TestAuditContextMetrics(unittest.TestCase):
             self.assertEqual(summary["uncertain_counts"]["task_type"], 0)
             self.assertEqual(cls_map["bis-2"]["task_type"], "research_or_plan")
             self.assertEqual(cls_map["bis-3"]["task_type"], "research_or_plan")
+
+    def test_SCA_19_fu004_session_id_prefix_resolution(self) -> None:
+        """SCA-19: FU-004 --session-id の完全一致優先、8 文字以上一意前方一致、複数候補エラー、8 文字未満非該当を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            cid_a = "93d4a0da-1111-4000-8000-000000000001"
+            cid_b1 = "aabbccdd-1111-4000-8000-000000000002"
+            cid_b2 = "aabbccdd-2222-4000-8000-000000000003"
+            for cid in (cid_a, cid_b1, cid_b2):
+                _write_session(
+                    app_dir,
+                    cid,
+                    [_user_step(0, f"req {cid}"), _planner_step(1, inp=100, cac=200, content="ok")],
+                )
+
+            # 1) 8 桁前方一致（大文字混在でも一意解決し meta.resolved_session_id へ完全 UUID を記録）
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = mod.main(["--app-data-dir", str(app_dir), "--session-id", "93D4A0DA", "--format", "json"])
+            self.assertEqual(rc, 0)
+            rep = json.loads(out.getvalue())
+            self.assertEqual(rep["meta"]["included_sessions"], 1)
+            self.assertEqual(rep["meta"]["resolved_session_id"], cid_a)
+
+            # 2) 複数候補に一致する前方一致は stderr へ候補を出して終了コード 2
+            out_amb = io.StringIO()
+            err_amb = io.StringIO()
+            with contextlib.redirect_stdout(out_amb), contextlib.redirect_stderr(err_amb):
+                rc_amb = mod.main(["--app-data-dir", str(app_dir), "--session-id", "aabbccdd", "--format", "json"])
+            self.assertEqual(rc_amb, 2)
+            self.assertIn(cid_b1, err_amb.getvalue())
+            self.assertIn(cid_b2, err_amb.getvalue())
+
+            # 3) 8 文字未満の非完全一致は空結果（終了コード 0）
+            out_short = io.StringIO()
+            with contextlib.redirect_stdout(out_short):
+                rc_short = mod.main(["--app-data-dir", str(app_dir), "--session-id", "93d4a0d", "--format", "json"])
+            self.assertEqual(rc_short, 0)
+            rep_short = json.loads(out_short.getvalue())
+            self.assertEqual(rep_short["meta"]["included_sessions"], 0)
+            self.assertIsNone(rep_short["meta"]["resolved_session_id"])
+
+            # 4) 完全一致は最優先
+            out_exact = io.StringIO()
+            with contextlib.redirect_stdout(out_exact):
+                rc_exact = mod.main(["--app-data-dir", str(app_dir), "--session-id", cid_b1, "--format", "json"])
+            self.assertEqual(rc_exact, 0)
+            rep_exact = json.loads(out_exact.getvalue())
+            self.assertEqual(rep_exact["meta"]["included_sessions"], 1)
+            self.assertEqual(rep_exact["meta"]["resolved_session_id"], cid_b1)
+
+    def test_SCA_20_fu004_output_atomic_utf8_and_reparse_reject(self) -> None:
+        """SCA-20: FU-004 --output の親ディレクトリ作成、BOM なし UTF-8 LF 原子的書込、およびリパースポイント拒否を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            _write_session(
+                app_dir,
+                "11112222-3333-4444-5555-666666666666",
+                [_user_step(0, "日本語テスト"), _planner_step(1, inp=100, cac=300, content="完了")],
+            )
+            out_file = app_dir / "nested" / "dir" / "report.json"
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--format",
+                        "json",
+                        "--output",
+                        str(out_file),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(stdout_buf.getvalue(), "")
+            self.assertIn("report.json", stderr_buf.getvalue())
+            raw_bytes = out_file.read_bytes()
+            self.assertFalse(raw_bytes.startswith(b"\xef\xbb\xbf"))
+            self.assertNotIn(b"\r\n", raw_bytes)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+            self.assertEqual(parsed["meta"]["included_sessions"], 1)
+
+            # リパースポイント / シンボリックリンクを含む出力先は終了コード 2 で拒否
+            orig_checker = mod._has_reparse_in_path_from_anchor
+            try:
+                mod._has_reparse_in_path_from_anchor = lambda _p: True  # type: ignore[assignment]
+                err_link = io.StringIO()
+                with contextlib.redirect_stderr(err_link):
+                    rc_link = mod.main(
+                        [
+                            "--app-data-dir",
+                            str(app_dir),
+                            "--format",
+                            "json",
+                            "--output",
+                            str(app_dir / "blocked.json"),
+                        ]
+                    )
+                self.assertEqual(rc_link, 2)
+                self.assertIn("出力先エラー", err_link.getvalue())
+            finally:
+                mod._has_reparse_in_path_from_anchor = orig_checker  # type: ignore[assignment]
+
+    def test_SCA_21_teamwork_noise_and_rg_no_match_separation(self) -> None:
+        """SCA-21: /teamwork 内部ファイル編集エラー、teamwork パイプ違反、および rg exit 1（0 件ヒット）の分離集計を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            # 親セッション（通常作業 + 内部状態ファイル編集エラー + rg 0 件ヒット + rg 実エラー）
+            parent_id = "22223333-4444-5555-6666-777777777777"
+            tw_id = "33334444-5555-6666-7777-888888888881"
+            wk_id = "33334444-5555-6666-7777-888888888882"
+            _write_session(
+                app_dir,
+                parent_id,
+                [
+                    _user_step(0, "fix bug"),
+                    _planner_step(
+                        1,
+                        inp=100,
+                        cac=100,
+                        tool_calls=[
+                            {"name": "edit_file", "args": {"Path": "/repo/BRIEFING.md"}},
+                            {"name": "edit_file", "args": {"Path": "/repo/progress.md"}},
+                            {"name": "edit_file", "args": {"Path": "/repo/src/app.py"}},
+                            {"name": "edit_file", "args": {"Path": "/repo/src/util.py"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'notfound|missing' src/"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'foo' missing.py"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'unterminated"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'foo' src/; python failing.py"}},
+                            {"name": "run_command", "args": {"CommandLine": "pytest -q"}},
+                        ],
+                    ),
+                    _generic_step(2, status="ERROR", content="Target not found"),  # BRIEFING.md (internal err)
+                    _generic_step(3, status="DONE", content="OK"),  # progress.md (internal ok)
+                    _generic_step(4, status="ERROR", content="Target not found"),  # app.py (work err)
+                    _generic_step(5, status="DONE", content="OK"),  # util.py (work ok)
+                    _generic_step(6, status="DONE", content="Command exited with code 1.\n"),  # rg no match (quoted |)
+                    _generic_step(7, status="DONE", content="Command exited with code 1.\nrg: missing.py: No such file or directory\n"),  # rg real err
+                    _generic_step(8, status="DONE", content="Command exited with code 1.\nParserError: The string is missing the terminator\nCategoryInfo: ParserError\n"),  # PS ParserError
+                    _generic_step(9, status="DONE", content="Command exited with code 1.\n"),  # compound rg; python err
+                    _generic_step(10, status="DONE", content="Command exited with code 1.\n1 failed\n"),  # pytest real err
+                ],
+                subagent_ids=[tw_id, wk_id],
+                subagent_types={tw_id: "teamwork", wk_id: "worker"},
+            )
+            # サブエージェント 1: 組み込み teamwork（パイプ違反 2 件）
+            _write_session(
+                app_dir,
+                tw_id,
+                [
+                    _planner_step(
+                        0,
+                        inp=50,
+                        cac=50,
+                        tool_calls=[
+                            {"name": "run_command", "args": {"CommandLine": "Get-Content log.txt | Select-Object -First 20"}},
+                            {"name": "run_command", "args": {"CommandLine": "cat a.txt | head -n 5"}},
+                        ],
+                    ),
+                    _generic_step(1, status="DONE", content="ok"),
+                    _generic_step(2, status="DONE", content="ok"),
+                ],
+            )
+            # サブエージェント 2: worker（パイプ違反 1 件）
+            _write_session(
+                app_dir,
+                wk_id,
+                [
+                    _planner_step(
+                        0,
+                        inp=60,
+                        cac=40,
+                        tool_calls=[
+                            {"name": "run_command", "args": {"CommandLine": "git log | head -n 10"}},
+                        ],
+                    ),
+                    _generic_step(1, status="DONE", content="ok"),
+                ],
+            )
+
+            # 親セッション単体の分離確認
+            out_p = io.StringIO()
+            with contextlib.redirect_stdout(out_p):
+                rc_p = mod.main(["--app-data-dir", str(app_dir), "--scope", "parent", "--format", "json"])
+            self.assertEqual(rc_p, 0)
+            rep_p = json.loads(out_p.getvalue())
+            agg_p = rep_p["overall"]["aggregates"]
+            self.assertEqual(agg_p["total_internal_edit_file_calls"], 2)
+            self.assertEqual(agg_p["total_internal_edit_errors"], 1)
+            self.assertEqual(agg_p["total_work_edit_file_calls"], 2)
+            self.assertEqual(agg_p["total_work_edit_errors"], 1)
+            self.assertEqual(agg_p["aggregate_work_edit_error_rate"], 0.5)
+            self.assertEqual(agg_p["total_rg_no_match_exits"], 1)
+            self.assertEqual(agg_p["total_work_cmd_errors"], 4)
+            self.assertAlmostEqual(agg_p["aggregate_work_cmd_error_rate"], round(4 / 5, 4))
+
+            # サブエージェント側で teamwork パイプ違反を除外した worker_pipe_truncate_violations を確認
+            out_s = io.StringIO()
+            with contextlib.redirect_stdout(out_s):
+                rc_s = mod.main(["--app-data-dir", str(app_dir), "--scope", "subagent", "--format", "json"])
+            self.assertEqual(rc_s, 0)
+            rep_s = json.loads(out_s.getvalue())
+            self.assertEqual(rep_s["overall"]["aggregates"]["total_pipe_truncate_violations"], 3)
+            self.assertEqual(rep_s["overall"]["aggregates"]["worker_pipe_truncate_violations"], 1)
+            self.assertEqual(rep_s["by_subagent_type"]["teamwork"]["pipe_truncate_violations"], 2)
+            self.assertEqual(rep_s["by_subagent_type"]["teamwork"]["worker_pipe_truncate_violations"], 0)
+            self.assertEqual(rep_s["by_subagent_type"]["worker"]["worker_pipe_truncate_violations"], 1)
+
+    def test_SCA_22_phases_and_token_share_summary(self) -> None:
+        """SCA-22: --phases 多段階比較、順序不正時の終了コード 2、および token_share_summary（ターン帯別・親子別）を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            # Phase B0: 2026-11-22 (1 turn)
+            p1 = "44445555-6666-7777-8888-999999999901"
+            p2 = "44445555-6666-7777-8888-999999999902"
+            sub1 = "44445555-6666-7777-8888-999999999903"
+            _write_session(
+                app_dir,
+                p1,
+                [
+                    _user_step(0, "p1", ts="2026-11-22T00:00:00+09:00"),
+                    _planner_step(1, inp=100, cac=300, out=50, content="ok", ts="2026-11-22T00:00:10+09:00"),
+                ],
+            )
+            # Phase A1: 2026-11-25 (55 turns -> 50-99 bucket)
+            p2_steps = [_user_step(0, "p2", ts="2026-11-25T00:00:00+09:00")]
+            for i in range(1, 56):
+                p2_steps.append(
+                    _planner_step(i, inp=10, cac=90, out=5, content="step", ts="2026-11-25T00:00:10+09:00")
+                )
+            _write_session(
+                app_dir,
+                p2,
+                p2_steps,
+                subagent_ids=[sub1],
+                subagent_types={sub1: "research"},
+            )
+
+            # Subagent in Phase A1
+            _write_session(
+                app_dir,
+                sub1,
+                [_planner_step(0, inp=200, cac=800, out=100, content="sub", ts="2026-11-26T00:00:00+09:00")],
+            )
+
+            phases_arg = "B0=2026-11-21T00:00:00+09:00,A1=2026-11-24T00:00:00+09:00"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--scope",
+                        "all",
+                        "--phases",
+                        phases_arg,
+                        "--format",
+                        "json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out.getvalue())
+            self.assertEqual(list(rep["phases"].keys()), ["B0", "A1"])
+            self.assertEqual(rep["phases"]["B0"]["n"], 1)
+            self.assertEqual(rep["phases"]["A1"]["n"], 2)
+
+            ts = rep["token_share_summary"]
+            self.assertEqual(ts["by_turn_bucket"]["1-49"]["n"], 2)
+            self.assertEqual(ts["by_turn_bucket"]["50-99"]["n"], 1)
+            self.assertEqual(ts["by_turn_bucket"]["100-199"]["n"], 0)
+            self.assertEqual(ts["by_turn_bucket"]["200+"]["n"], 0)
+            self.assertIn("parent_group", ts["by_session_group"])
+            self.assertIn("subagent_group", ts["by_session_group"])
+            self.assertEqual(ts["by_session_group"]["parent_group"]["n"], 2)
+            self.assertEqual(ts["by_session_group"]["subagent_group"]["n"], 1)
+
+            # --scope parent では by_session_group は空
+            out_par = io.StringIO()
+            with contextlib.redirect_stdout(out_par):
+                rc_par = mod.main(["--app-data-dir", str(app_dir), "--scope", "parent", "--format", "json"])
+            self.assertEqual(rc_par, 0)
+            rep_par = json.loads(out_par.getvalue())
+            self.assertEqual(rep_par["token_share_summary"]["by_session_group"], {})
+
+            # 昇順違反は終了コード 2
+            err_bad = io.StringIO()
+            with contextlib.redirect_stderr(err_bad):
+                rc_bad = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--phases",
+                        "A1=2026-11-24T00:00:00+09:00,B0=2026-11-21T00:00:00+09:00",
+                    ]
+                )
+            self.assertEqual(rc_bad, 2)
+
+    def test_SCA_23_version_and_cli_schema_contract(self) -> None:
+        """SCA-23: --version、--cli-schema のライブ出力と静的 .cli-schema.json、および argparse 定義の完全一致を検証する。"""
+        out_ver = io.StringIO()
+        with contextlib.redirect_stdout(out_ver):
+            rc_ver = mod.main(["--version"])
+        self.assertEqual(rc_ver, 0)
+        self.assertIn(mod.CLI_VERSION, out_ver.getvalue())
+
+        out_schema = io.StringIO()
+        with contextlib.redirect_stdout(out_schema):
+            rc_schema = mod.main(["--cli-schema"])
+        self.assertEqual(rc_schema, 0)
+        live_schema = json.loads(out_schema.getvalue())
+
+        schema_path = Path(mod.__file__).with_suffix(".cli-schema.json")
+        self.assertTrue(schema_path.is_file(), f"missing schema file: {schema_path}")
+        static_schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertEqual(live_schema, static_schema)
+
+        parser = mod.build_arg_parser()
+        parser_flags: set[str] = set()
+        for action in parser._actions:
+            for opt in action.option_strings:
+                if opt.startswith("--"):
+                    parser_flags.add(opt)
+        self.assertEqual(set(static_schema["root_flags"]), parser_flags)
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 - `plugins/agy-spec-writing/skills/japanese-tech-writing/references/lists/*.txt`（静的語彙リスト）
 - `plugins/agy-spec-writing/skills/japanese-tech-writing/references/slop-catalog.md`、`calques.md`（禁止表現のサンプル集）
 - `plugins/agy-core/skills/plugin-authoring/rule-template.md`、`skill-template.md`（新規作成用テンプレート）
-- `plugins/**/test_*.py` および `shared/**/test_*.py` 内のダミー秘密値、コンフリクトマーカー、`U+FFFD` のテストデータ（テスト自体のロジック不備や OS 依存バグは指摘してよい）
+- `plugins/**/test_*.py` 内のダミー秘密値、コンフリクトマーカー、`U+FFFD` のテストデータ（テスト自体のロジック不備や OS 依存バグは指摘してよい）
 
 ### 意図的な設計例外
 

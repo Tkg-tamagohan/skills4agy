@@ -177,6 +177,21 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                 },
                 {
                     "type": "GENERIC",
+                    "created_at": "2026-11-24T10:00:57Z",
+                    "content": "Showing lines 1-10 of 10\n1: ok\n",
+                },
+                {
+                    "type": "GENERIC",
+                    "created_at": "2026-11-24T10:00:58Z",
+                    "content": "Showing lines 1-10 of 10\n1: ok\n",
+                },
+                {
+                    "type": "GENERIC",
+                    "created_at": "2026-11-24T10:00:59Z",
+                    "content": "Showing lines 1-10 of 10\n1: ok\n",
+                },
+                {
+                    "type": "GENERIC",
                     "created_at": "2026-11-24T10:01:00Z",
                     "content": asw.PRETOOL_FALLBACK_MARKER,
                 },
@@ -1315,6 +1330,272 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             self.assertEqual(gda["maintenance_touches_28d"], 1)
             self.assertEqual(by_name["spec-cold-review"]["script_runs_7d"], 1)
             self.assertEqual(by_name["concise-ui-copy"]["script_runs_7d"], 1)
+
+    def test_ASW_02_flat_hook_events_parsing(self) -> None:
+        """ASW-02: analyze_coupling_and_hooks が PreInvocation 等のフラットイベント配列を解析できることを検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_dir = root / "plugins" / "agy-quality-gate"
+            _write_text(
+                p_dir / "plugin.json",
+                json.dumps({"name": "agy-quality-gate", "version": "0.1.0"}),
+            )
+            _write_text(
+                p_dir / "hooks.json",
+                json.dumps(
+                    {
+                        "teamwork-iteration-guard": {
+                            "enabled": True,
+                            "PreInvocation": [
+                                {
+                                    "type": "command",
+                                    "command": "python scripts/teamwork_iteration_guard.py",
+                                    "timeout": 5,
+                                }
+                            ],
+                        },
+                        "lifecycle-multi": {
+                            "enabled": False,
+                            "SessionStart": [
+                                {"type": "command", "command": "python scripts/start.py", "timeout": 3}
+                            ],
+                            "Stop": [
+                                {"type": "command", "command": "python scripts/stop.py", "timeout": 4}
+                            ],
+                        },
+                    }
+                ),
+            )
+            res = asw.analyze_coupling_and_hooks(
+                root,
+                [],
+                pretool_fallback_7d=0,
+                pretool_fallback_28d=0,
+            )
+            by_name = {h["name"]: h for h in res["hooks"]}
+            tw = by_name["teamwork-iteration-guard"]
+            self.assertEqual(tw["events"], ["PreInvocation"])
+            self.assertEqual(tw["commands"], ["python scripts/teamwork_iteration_guard.py"])
+            self.assertEqual(tw["timeouts"], [5])
+            lm = by_name["lifecycle-multi"]
+            self.assertEqual(lm["events"], ["SessionStart", "Stop"])
+            self.assertEqual(lm["commands"], ["python scripts/start.py", "python scripts/stop.py"])
+            self.assertEqual(lm["timeouts"], [3, 4])
+
+    def test_ASW_03_dangling_references_false_positive_suppression(self) -> None:
+        """ASW-03: プラグイン名・コード変数・外部モデル固有名を誤検知せず、真のリンク切れのみ検出することを検証する。"""
+        skill = asw.SkillInventory(
+            name="demo-skill",
+            desc_chars=50,
+            body_lines=10,
+            description="委譲は `agy-core` と `swe-2-max` と `cloudflare-one` を参照し、変数 `line_idx` と `ghost-removed-skill` へ委ねる。",
+            boundary_text="詳細は `removed-legacy-skill` に委ねる。`line_idx` を参照。",
+        )
+        res = asw.analyze_boundaries_and_conflicts(
+            [skill],
+            [],
+            plugin_names={"agy-core", "agy-quality-gate"},
+        )
+        targets = {d["target"] for d in res["dangling_references"]}
+        self.assertEqual(targets, {"ghost-removed-skill", "removed-legacy-skill"})
+
+    def test_ASW_04_pretool_fallback_top_commands_and_secret_masking(self) -> None:
+        """ASW-04: pretool_fallback_top_commands の正規化・順位集計・秘密マスクを検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "prod"
+            app = root / "app"
+            _build_fixture_repo(repo)
+            _build_fixture_repo(prod)
+
+            fake_tok = "ghp_" + ("Z" * 24)
+            tx_path = app / "brain" / "sess-fb-1" / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_text(
+                tx_path,
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "2026-11-26T10:00:00Z",
+                                "tool_calls": [
+                                    {"name": "run_command", "args": {"CommandLine": "git -C repo status -sb"}},
+                                    {"name": "run_command", "args": {"CommandLine": f"$env:TOKEN='{fake_tok}'; python -B scripts/check_plugin.py --all"}},
+                                    {"name": "run_command", "args": {"CommandLine": "git status"}},
+                                    {"name": "run_command", "args": {"CommandLine": "cargo test --workspace"}},
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:01Z",
+                                "content": f"hook: {asw.PRETOOL_FALLBACK_MARKER}",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:02Z",
+                                "content": f"hook: {asw.PRETOOL_FALLBACK_MARKER}",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:03Z",
+                                "content": f"hook: {asw.PRETOOL_FALLBACK_MARKER}",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-10T10:00:04Z",
+                                "content": f"hook: {asw.PRETOOL_FALLBACK_MARKER}",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+            )
+
+            rep = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=asw.parse_iso_datetime("2026-11-27T12:00:00Z"),
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+            ch = rep["coupling_and_hooks"]
+            self.assertEqual(ch["pretool_fallback_28d"], 4)
+            self.assertEqual(ch["pretool_fallback_7d"], 3)
+            top_cmds = ch["pretool_fallback_top_commands"]
+            self.assertEqual(
+                top_cmds,
+                [
+                    {"command": "git status", "count_28d": 2, "count_7d": 2},
+                    {"command": "cargo test", "count_28d": 1, "count_7d": 0},
+                    {"command": "python check_plugin.py", "count_28d": 1, "count_7d": 1},
+                ],
+            )
+            serialized = json.dumps(rep, ensure_ascii=False)
+            self.assertNotIn(fake_tok, serialized)
+
+    def test_ASW_05_pretool_fallback_ignores_source_reads_and_grep_diff(self) -> None:
+        """ASW-05: read_file のソース表示・rg/git diff 出力のマーカーを誤検知せず、直前 run_command へ誤紐付けしないことを検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "prod"
+            app = root / "app"
+            _build_fixture_repo(repo)
+            _build_fixture_repo(prod)
+
+            tx_path = app / "brain" / "sess-fp-1" / ".system_generated" / "logs" / "transcript.jsonl"
+            _write_text(
+                tx_path,
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "created_at": "2026-11-26T10:00:00Z",
+                                "tool_calls": [
+                                    {"name": "run_command", "args": {"CommandLine": "Get-ChildItem -Name"}},
+                                    {"name": "read_file", "args": {"Path": "plugins/agy-quality-gate/scripts/pretool_guard_core.py"}},
+                                    {"name": "run_command", "args": {"CommandLine": "rg -n FALLBACK_REASON plugins/"}},
+                                    {"name": "run_command", "args": {"CommandLine": "git diff"}},
+                                    {"name": "run_command", "args": {"CommandLine": "cat docs/spec.md"}},
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:01Z",
+                                "content": "Command exited with code 0.\nREADME.md\n",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:02Z",
+                                "content": (
+                                    "Showing lines 1-40 of 200\n"
+                                    f'29: FALLBACK_REASON = "{asw.PRETOOL_FALLBACK_MARKER}"\n'
+                                ),
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:03Z",
+                                "content": (
+                                    "Command exited with code 0.\n\nCommand output:\n"
+                                    f'72:FALLBACK_REASON = "{asw.PRETOOL_FALLBACK_MARKER}"\n'
+                                ),
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:04Z",
+                                "content": (
+                                    "Command exited with code 0.\n\nCommand output:\n"
+                                    f'+FALLBACK_REASON = "{asw.PRETOOL_FALLBACK_MARKER}"\n'
+                                ),
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:05Z",
+                                "content": (
+                                    '仕様: `{"decision": "ask", "reason": "'
+                                    + asw.PRETOOL_FALLBACK_MARKER
+                                    + '"}`'
+                                ),
+                            }
+                        ),
+                        # ペアなしの GENERIC で本物のフォールバック（生 JSON 形式）が来た場合は <unattributed> として計上
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "created_at": "2026-11-26T10:00:06Z",
+                                "content": json.dumps(
+                                    {
+                                        "decision": "ask",
+                                        "reason": asw.PRETOOL_FALLBACK_MARKER,
+                                    }
+                                ),
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+            )
+
+            rep = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=asw.parse_iso_datetime("2026-11-27T12:00:00Z"),
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+            ch = rep["coupling_and_hooks"]
+            self.assertEqual(ch["pretool_fallback_7d"], 1)
+            self.assertEqual(ch["pretool_fallback_28d"], 1)
+            self.assertEqual(
+                ch["pretool_fallback_top_commands"],
+                [{"command": "<unattributed>", "count_28d": 1, "count_7d": 1}],
+            )
 
 
 if __name__ == "__main__":
