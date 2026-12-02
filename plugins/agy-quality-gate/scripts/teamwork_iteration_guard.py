@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 CLI_NAME = "teamwork_iteration_guard"
-CLI_VERSION = "0.8.3"
+CLI_VERSION = "0.8.4"
 CLI_KIND = "hook"
 
 DEFAULT_SOFT_MAX_ROUNDS = 2
@@ -736,7 +736,7 @@ def _build_soft_warning_message(
         f"検証ラウンド数が {verification_rounds} 回に達し、軟上限（{soft_max_rounds} 回）を超過しました"
         f"（硬上限: {hard_max_rounds} 回、invocationNum: {invocation_num}/{max_invocations}）。"
         "ADR-SCOPE-01 および scope-and-iteration-guard.md に従い、主軸外の周辺課題や同種問題の個別パッチ反復を打ち切り、"
-        "残課題は「発生元・切り出し理由・一次根拠・原則レベルの対応方針」の形式で docs/deferred-followups.md へ切り出してください。"
+        "残課題は「発生元・切り出し理由・一次根拠・原則レベルの対応方針」の形式で報告し、別管理のドキュメントまたは Issue へ切り出してください。"
         "主軸の必須完了条件に関わる不具合のみに絞って収束させ、硬上限到達前に完了判断へ進んでください。"
     )
 
@@ -756,7 +756,7 @@ def _build_hard_stop_message(
     reason_text = "、".join(reasons)
     return (
         f"Teamwork 反復上限ガードにより実行を停止しました（{reason_text}）。"
-        "主軸外の残課題は docs/deferred-followups.md へ切り出し、"
+        "主軸外の残課題は別管理のドキュメントまたは Issue へ切り出し、"
         "主軸の必須不具合が残る場合はスコープと停止条件を再整理してから再開してください。"
     )
 

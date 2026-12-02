@@ -301,7 +301,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             self.assertEqual(len(res1["injectSteps"]), 1)
             sys_msg = res1["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("ADR-SCOPE-01", sys_msg)
-            self.assertIn("docs/deferred-followups.md", sys_msg)
+            self.assertIn("別管理のドキュメントまたは Issue", sys_msg)
             self.assertIn("3 回", sys_msg)
 
             # 状態ファイルが PLUGIN_DATA 配下に作成されていること
@@ -355,7 +355,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             self.assertEqual(res5["terminationBehavior"], "terminate")
             err_msg = res5["injectSteps"][0]["errorMessage"]["userMessage"]
             self.assertIn("検証ラウンド数 5 > 硬上限 4", err_msg)
-            self.assertIn("docs/deferred-followups.md", err_msg)
+            self.assertIn("別管理のドキュメントまたは Issue", err_msg)
 
             # 硬上限超過後の再呼び出しも抑止せず継続して terminate を返す
             rc6, out6, _ = _run_main([], stdin_text=json.dumps(base_payload), env=env)
