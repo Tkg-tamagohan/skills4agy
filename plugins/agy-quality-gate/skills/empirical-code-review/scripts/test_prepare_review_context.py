@@ -736,6 +736,79 @@ class TestPrepareReviewContext(unittest.TestCase):
             self.assertNotIn("id_rsa", opened_names)
             self.assertFalse(ctx.working_tree_dirty_after_checks)
 
+    def test_ecr_22_cargo_broken_local_path_dependency_reports_fail(self) -> None:
+        """ECR-22: Cargo のローカルパス依存切れは診断を保持して FAIL となり SKIP されない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            def broken_path_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    "",
+                    "error: failed to get `widget` as a dependency of package `demo`\n"
+                    "Caused by:\n"
+                    "  failed to load source for dependency `widget`\n"
+                    "Caused by:\n"
+                    "  failed to read `crates/widget/Cargo.toml`: No such file or directory (os error 2)\n"
+                    "note: --offline was passed",
+                )
+
+            results, _, _ = prc.execute_checks(
+                repo,
+                [("Rust コンパイル確認", ["cargo", "check", "--all-targets", "--locked", "--offline"], True)],
+                which_fn=lambda _c: "/usr/bin/cargo",
+                runner=broken_path_runner,
+            )
+            self.assertEqual(results[0].status, "FAIL")
+            self.assertIn("crates/widget/Cargo.toml", results[0].summary)
+
+    def test_ecr_23_hunk_added_line_starting_with_double_plus_not_misread_as_header(self) -> None:
+        """ECR-23: ハンク内の `++ ` 追加行（diff 上 `+++ `）がファイル名と誤認されず後続行の行番号を保つ。"""
+        diff_text = "\n".join(
+            [
+                "diff --git a/counter.js b/counter.js",
+                "--- a/counter.js",
+                "+++ b/counter.js",
+                "@@ -1,1 +1,3 @@",
+                " let count = 0;",
+                "+++ count;",
+                "+eval('1 + 1');",
+            ]
+        )
+        _secrets, hints, _trunc = prc.scan_unified_diff_additions(diff_text, set())
+        self.assertEqual(len(hints), 1)
+        self.assertEqual(hints[0].file, "counter.js")
+        self.assertEqual(hints[0].line, 3)
+
+    def test_ecr_24_tsc_result_records_isolated_tsbuildinfo_placeholder(self) -> None:
+        """ECR-24: TypeScript 検証結果の command に --tsBuildInfoFile 隔離指定が記録される。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            (repo / "tsconfig.json").write_text('{"compilerOptions":{"composite":true}}\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            candidates = prc.detect_check_candidates(repo, which_fn=lambda _c: "/usr/bin/tsc")
+            results, _, _ = prc.execute_checks(
+                repo,
+                candidates,
+                which_fn=lambda _c: "/usr/bin/tsc",
+                runner=ok_runner,
+            )
+            self.assertEqual(results[0].status, "PASS")
+            self.assertIn("--tsBuildInfoFile", results[0].command)
+            self.assertIn("<temp-dir>/tsconfig.tsbuildinfo", results[0].command)
+            self.assertIn("一時ディレクトリ", results[0].summary)
+
 
 if __name__ == "__main__":
     unittest.main()

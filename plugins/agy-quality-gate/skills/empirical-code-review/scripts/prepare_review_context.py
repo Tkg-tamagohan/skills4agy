@@ -667,14 +667,16 @@ def scan_unified_diff_additions(
 
     current_file: str | None = None
     current_line = 0
+    in_hunk = False
 
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
             _old_p, new_p = _parse_diff_git_header(raw_line)
             current_file = new_p
             current_line = 0
+            in_hunk = False
             continue
-        if raw_line.startswith("+++ "):
+        if not in_hunk and raw_line.startswith("+++ "):
             plus_rest = raw_line[4:].strip()
             if plus_rest == "/dev/null":
                 current_file = None
@@ -686,12 +688,13 @@ def scan_unified_diff_additions(
             hunk_match = HUNK_HEADER_RE.match(raw_line)
             if hunk_match:
                 current_line = int(hunk_match.group(1))
+                in_hunk = True
             continue
 
-        if current_file is None or current_file in excluded_paths:
+        if not in_hunk or current_file is None or current_file in excluded_paths:
             continue
 
-        if raw_line.startswith("+") and not raw_line.startswith("+++"):
+        if raw_line.startswith("+"):
             added_text = raw_line[1:]
             kinds = decision_hygiene.scan_text_for_secrets(added_text, patterns=SECRET_SCAN_PATTERNS)
             if kinds:
@@ -836,20 +839,35 @@ def _summarize_output(stdout: str, stderr: str) -> str:
     return first_lines
 
 
-CARGO_OFFLINE_ENV_ERROR_RE = re.compile(
-    r"as --offline was passed|in offline mode|needs to be updated but --locked was passed|"
-    r"failed to load source for dependency|no matching package named|failed to get `[^`]+` as a dependency",
+CARGO_LOCK_MISMATCH_RE = re.compile(
+    r"needs to be updated but --locked was passed|cannot update the lock file",
+    re.IGNORECASE,
+)
+CARGO_OFFLINE_CACHE_MISS_RE = re.compile(
+    r"(?:no matching package named|not found in cache|not cached locally|"
+    r"failed to select a version for).*?(?:--offline|offline mode)|"
+    r"(?:--offline|offline mode).*?(?:no matching package named|not found in cache|not cached locally)",
+    re.IGNORECASE | re.DOTALL,
+)
+CARGO_LOCAL_PATH_ERROR_RE = re.compile(
+    r"failed to read `|failed to load manifest for dependency|No such file or directory|"
+    r"cannot find the path specified|os error 2\b|os error 3\b",
     re.IGNORECASE,
 )
 RUSTC_ERROR_CODE_RE = re.compile(r"\berror\[E\d{4}\]")
 
 
 def _is_cargo_offline_unavailable(stdout: str, stderr: str) -> bool:
-    """Cargo がコンパイル前のオフライン依存未取得・ロック不整合で停止したかを判定する。"""
+    """Cargo がコンパイル前のレジストリキャッシュ不足・ロック不整合で停止したかを判定する。
+
+    ローカルパス依存の欠損や rustc コンパイルエラーは False（FAIL 扱い）を返す。
+    """
     combined = f"{stdout}\n{stderr}"
     if RUSTC_ERROR_CODE_RE.search(combined):
         return False
-    return bool(CARGO_OFFLINE_ENV_ERROR_RE.search(combined))
+    if CARGO_LOCAL_PATH_ERROR_RE.search(combined):
+        return False
+    return bool(CARGO_LOCK_MISMATCH_RE.search(combined) or CARGO_OFFLINE_CACHE_MISS_RE.search(combined))
 
 
 def execute_checks(
@@ -889,20 +907,26 @@ def execute_checks(
                 )
                 continue
             cmd_to_run = list(command)
+            displayed_command = list(command)
             cmd_env = os.environ.copy()
+            tsc_isolated = False
             if cmd_to_run[0] == "cargo":
                 cmd_env["CARGO_TARGET_DIR"] = str(Path(isolated_dir) / "cargo-target")
             elif ("tsc" in cmd_to_run[:3]) and ("--tsBuildInfoFile" not in cmd_to_run):
                 cmd_to_run.extend(
                     ["--tsBuildInfoFile", str(Path(isolated_dir) / "tsconfig.tsbuildinfo")]
                 )
+                displayed_command.extend(
+                    ["--tsBuildInfoFile", "<temp-dir>/tsconfig.tsbuildinfo"]
+                )
+                tsc_isolated = True
             try:
                 proc = runner(cmd_to_run, cwd=repo_root, timeout=timeout, env=cmd_env)
             except subprocess.TimeoutExpired:
                 results.append(
                     CheckResult(
                         name=name,
-                        command=command,
+                        command=displayed_command,
                         status="SKIP",
                         exit_code=None,
                         summary=f"タイムアウト ({timeout}s)",
@@ -913,7 +937,7 @@ def execute_checks(
                 results.append(
                     CheckResult(
                         name=name,
-                        command=command,
+                        command=displayed_command,
                         status="SKIP",
                         exit_code=None,
                         summary=f"実行不可: {exc}",
@@ -923,17 +947,21 @@ def execute_checks(
 
             if proc.returncode == 0:
                 status = "PASS"
-                summary = "通過"
+                summary = (
+                    "通過（ビルド情報は一時ディレクトリへ隔離。再実行時は一時先を指定またはプリフライト CLI を再実行）"
+                    if tsc_isolated
+                    else "通過"
+                )
             elif cmd_to_run[0] == "cargo" and _is_cargo_offline_unavailable(proc.stdout, proc.stderr):
                 status = "SKIP"
-                summary = "オフライン環境で Rust 依存未取得またはロック未同期のためスキップ"
+                summary = "オフライン環境で Rust 依存キャッシュ未取得またはロック未同期のためスキップ"
             else:
                 status = "FAIL"
                 summary = _summarize_output(proc.stdout, proc.stderr)
             results.append(
                 CheckResult(
                     name=name,
-                    command=command,
+                    command=displayed_command,
                     status=status,
                     exit_code=proc.returncode,
                     summary=summary,
