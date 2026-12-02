@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
 import ast  # noqa: E402
-from collections import defaultdict  # noqa: E402
+from collections import Counter, defaultdict  # noqa: E402
 from dataclasses import dataclass, field  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 import glob  # noqa: E402
@@ -28,9 +28,10 @@ import os  # noqa: E402
 from pathlib import Path  # noqa: E402
 import posixpath  # noqa: E402
 import re  # noqa: E402
+import shlex  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
-from typing import Any, Optional, Sequence  # noqa: E402
+from typing import Any, Iterable, Optional, Sequence  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 AUDIT_RUNTIME_DIR = (
@@ -101,7 +102,10 @@ BUILTIN_SKILL_NAMES: frozenset[str] = frozenset(
 KNOWN_TOOL_OR_MODEL_NAMES: frozenset[str] = frozenset(
     {
         "ask_question",
+        "cloudflare-one",
         "edit_file",
+        "gemini-2-5-flash",
+        "gemini-4-neon",
         "gemini-decision-1",
         "invoke_subagent",
         "manage_subagents",
@@ -109,8 +113,43 @@ KNOWN_TOOL_OR_MODEL_NAMES: frozenset[str] = frozenset(
         "run_command",
         "run_workflow",
         "send_message",
+        "swe-1-5",
+        "swe-2-max",
         "write_file",
     }
+)
+
+MATCHER_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse")
+FLAT_HOOK_EVENTS: tuple[str, ...] = (
+    "SessionStart",
+    "PreInvocation",
+    "PostInvocation",
+    "Stop",
+)
+FALLBACK_SUBCOMMAND_EXES: frozenset[str] = frozenset(
+    {
+        "cargo",
+        "docker",
+        "gh",
+        "git",
+        "kubectl",
+        "npm",
+        "npx",
+        "pip",
+        "pnpm",
+        "uv",
+        "wrangler",
+        "yarn",
+    }
+)
+FALLBACK_CMD_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+FALLBACK_SECRET_RE = re.compile(
+    r"(?i)(?:ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z\-_]{20,}"
+    r"|sk-[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+    r"|Bearer\s+[A-Za-z0-9._\-+/=]{8,})"
+)
+FALLBACK_KV_SECRET_RE = re.compile(
+    r"(?i)(\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*)(?:['\"][^'\"]*['\"]|[^\s'\";&|]+)"
 )
 
 REF_CONTEXT_HINTS: tuple[str, ...] = (
@@ -1126,6 +1165,100 @@ def _inspect_agents_md(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _strip_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _normalize_fallback_command(cmd_str: str) -> str:
+    """フォールバック発生時の直前 run_command を秘密マスク済み先頭コマンド形式へ正規化する。"""
+    if not cmd_str or not cmd_str.strip():
+        return "<unknown>"
+    masked = FALLBACK_SECRET_RE.sub("<REDACTED>", cmd_str)
+    masked = FALLBACK_KV_SECRET_RE.sub(r"\1<REDACTED>", masked)
+    for seg in FALLBACK_CMD_SPLIT_RE.split(masked):
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg, posix=False)
+        except ValueError:
+            tokens = seg.split()
+        idx = 0
+        while idx < len(tokens):
+            tok = _strip_quotes(tokens[idx]).strip()
+            if not tok or POSIX_ENV_ASSIGN_RE.match(tok) or PS_ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            continue
+
+        raw_exe = _strip_quotes(tokens[idx]).strip()
+        if raw_exe in ("&", ".") and idx + 1 < len(tokens):
+            idx += 1
+            raw_exe = _strip_quotes(tokens[idx]).strip()
+        exe_base = raw_exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        for ext in (".exe", ".cmd", ".bat", ".ps1"):
+            if exe_base.endswith(ext):
+                exe_base = exe_base[: -len(ext)]
+                break
+        if not exe_base:
+            continue
+        if exe_base in CD_COMMANDS:
+            continue
+
+        rest = [_strip_quotes(t).strip() for t in tokens[idx + 1 :]]
+        if exe_base in ("python", "python3", "py"):
+            j = 0
+            while j < len(rest):
+                t = rest[j]
+                if not t:
+                    j += 1
+                    continue
+                if t in PYTHON_VALUE_FLAGS:
+                    j += 2
+                    continue
+                if t == "-m" and j + 1 < len(rest):
+                    mod_name = rest[j + 1]
+                    if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", mod_name):
+                        return f"python -m {mod_name}"
+                    return "python -m"
+                if t == "-c":
+                    return "python -c"
+                if t.startswith("-"):
+                    j += 1
+                    continue
+                if t.lower().endswith(".py"):
+                    script_name = t.replace("\\", "/").rsplit("/", 1)[-1]
+                    return f"python {script_name[:48]}"
+                break
+            return "python"
+
+        if exe_base in FALLBACK_SUBCOMMAND_EXES:
+            j = 0
+            while j < len(rest):
+                t = rest[j]
+                if not t:
+                    j += 1
+                    continue
+                if exe_base == "git" and t in ("-C", "-c", "--git-dir", "--work-tree"):
+                    j += 2
+                    continue
+                if t.startswith("-"):
+                    j += 1
+                    continue
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", t):
+                    return f"{exe_base} {t.lower()}"
+                break
+            return exe_base
+
+        return exe_base[:48]
+
+    return "<unknown>"
+
+
 def scan_transcripts(
     *,
     app_data_dir: Path,
@@ -1155,6 +1288,8 @@ def scan_transcripts(
     malformed_lines = 0
     hook_fallback_7d = 0
     hook_fallback_28d = 0
+    fallback_cmd_counts_7d: Counter[str] = Counter()
+    fallback_cmd_counts_28d: Counter[str] = Counter()
 
     if not brain_dir.is_dir():
         return {
@@ -1170,6 +1305,7 @@ def scan_transcripts(
             "rule_usage": rule_usage,
             "pretool_fallback_7d": 0,
             "pretool_fallback_28d": 0,
+            "pretool_fallback_top_commands": [],
         }
 
     transcripts = sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))
@@ -1187,6 +1323,7 @@ def scan_transcripts(
             "rule_usage": rule_usage,
             "pretool_fallback_7d": 0,
             "pretool_fallback_28d": 0,
+            "pretool_fallback_top_commands": [],
         }
 
     for tp in transcripts:
@@ -1204,6 +1341,9 @@ def scan_transcripts(
             continue
 
         with fh:
+            pending_tool_calls: list[tuple[str, str]] = []
+            pending_tc_idx = 0
+            last_run_command = ""
             for raw_line in fh:
                 stripped = raw_line.strip()
                 if not stripped:
@@ -1230,16 +1370,28 @@ def scan_transcripts(
 
                 step_type = obj.get("type")
                 if step_type in ("GENERIC", "SYSTEM_MESSAGE"):
+                    matched_cmd = ""
+                    if step_type == "GENERIC" and pending_tc_idx < len(pending_tool_calls):
+                        matched_name, matched_val = pending_tool_calls[pending_tc_idx]
+                        pending_tc_idx += 1
+                        if matched_name == "run_command":
+                            matched_cmd = matched_val
+                    if not matched_cmd:
+                        matched_cmd = last_run_command
+
                     content = obj.get("content")
                     if (
                         isinstance(content, str)
                         and PRETOOL_FALLBACK_MARKER in content
                         and "test_pretool_guard" not in content
                     ):
+                        norm_fb_cmd = _normalize_fallback_command(matched_cmd)
                         if in_28d:
                             hook_fallback_28d += 1
+                            fallback_cmd_counts_28d[norm_fb_cmd] += 1
                         if in_7d:
                             hook_fallback_7d += 1
+                            fallback_cmd_counts_7d[norm_fb_cmd] += 1
 
                 if step_type != "PLANNER_RESPONSE":
                     continue
@@ -1248,6 +1400,8 @@ def scan_transcripts(
                 if not isinstance(tcs, list):
                     continue
 
+                pending_tool_calls = []
+                pending_tc_idx = 0
                 for tc in tcs:
                     if not isinstance(tc, dict):
                         continue
@@ -1257,7 +1411,17 @@ def scan_transcripts(
                         args = tc.get("arguments")
                     args = decode_tool_arg(args)
                     if not isinstance(args, dict):
+                        pending_tool_calls.append((tool_name, ""))
                         continue
+
+                    if tool_name == "run_command":
+                        raw_cmd_preview = args.get("CommandLine") or args.get("command") or ""
+                        cmd_preview = str(decode_tool_arg(raw_cmd_preview) or "")
+                        pending_tool_calls.append((tool_name, cmd_preview))
+                        if cmd_preview:
+                            last_run_command = cmd_preview
+                    else:
+                        pending_tool_calls.append((tool_name, ""))
 
                     if tool_name in ("read_file", "view_file"):
                         raw_p = (
@@ -1367,6 +1531,17 @@ def scan_transcripts(
                                     in_28d=in_28d,
                                 )
 
+    top_fallback_commands = [
+        {
+            "command": cmd,
+            "count_28d": cnt,
+            "count_7d": fallback_cmd_counts_7d.get(cmd, 0),
+        }
+        for cmd, cnt in sorted(
+            fallback_cmd_counts_28d.items(), key=lambda kv: (-kv[1], kv[0])
+        )[:10]
+    ]
+
     usage_status = "partial_read_errors" if unreadable_transcripts > 0 else "ok"
     return {
         "brain_dir_exists": True,
@@ -1381,6 +1556,7 @@ def scan_transcripts(
         "rule_usage": rule_usage,
         "pretool_fallback_7d": hook_fallback_7d,
         "pretool_fallback_28d": hook_fallback_28d,
+        "pretool_fallback_top_commands": top_fallback_commands,
     }
 
 
@@ -1461,11 +1637,14 @@ def _tokenize_description(text: str) -> set[str]:
 def analyze_boundaries_and_conflicts(
     skills: Sequence[SkillInventory],
     rules: Sequence[RuleInventory],
+    *,
+    plugin_names: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """委譲リンク切れと description 語彙重複ペアを検出する。"""
     known_names = (
         {s.name for s in skills}
         | {r.name for r in rules}
+        | set(plugin_names or ())
         | BUILTIN_SKILL_NAMES
         | KNOWN_TOOL_OR_MODEL_NAMES
     )
@@ -1480,6 +1659,9 @@ def analyze_boundaries_and_conflicts(
             for m in BACKTICK_IDENT_RE.finditer(line):
                 cand = m.group(1)
                 if "-" not in cand and "_" not in cand:
+                    continue
+                if "_" in cand and "-" not in cand:
+                    # snake_case 識別子（line_idx 等のコード変数参照）をリンク切れ候補から除外
                     continue
                 if cand.endswith((".py", ".md", ".json", ".yml", ".yaml", ".txt")):
                     continue
@@ -1547,6 +1729,7 @@ def analyze_coupling_and_hooks(
     *,
     pretool_fallback_7d: int,
     pretool_fallback_28d: int,
+    pretool_fallback_top_commands: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """スキル間の非テストスクリプト import 結合と hooks.json 設定を解析する。"""
     module_owners: dict[str, list[str]] = defaultdict(list)
@@ -1589,9 +1772,11 @@ def analyze_coupling_and_hooks(
                     enabled = bool(hook_cfg.get("enabled", True))
                     timeouts: list[int] = []
                     commands: list[str] = []
-                    for ev in ("PreToolUse", "PostToolUse"):
+                    events: list[str] = []
+                    for ev in MATCHER_HOOK_EVENTS:
                         groups = hook_cfg.get(ev)
-                        if isinstance(groups, list):
+                        if isinstance(groups, list) and groups:
+                            events.append(ev)
                             for grp in groups:
                                 if not isinstance(grp, dict):
                                     continue
@@ -1602,10 +1787,22 @@ def analyze_coupling_and_hooks(
                                         t = h.get("timeout")
                                         if isinstance(t, int) and not isinstance(t, bool):
                                             timeouts.append(t)
+                    for ev in FLAT_HOOK_EVENTS:
+                        handlers = hook_cfg.get(ev)
+                        if isinstance(handlers, list) and handlers:
+                            events.append(ev)
+                            for h in handlers:
+                                if isinstance(h, dict):
+                                    if isinstance(h.get("command"), str):
+                                        commands.append(h["command"])
+                                    t = h.get("timeout")
+                                    if isinstance(t, int) and not isinstance(t, bool):
+                                        timeouts.append(t)
                     hooks_summary.append(
                         {
                             "name": hook_name,
                             "enabled": enabled,
+                            "events": events,
                             "timeouts": timeouts,
                             "commands": commands,
                         }
@@ -1620,6 +1817,7 @@ def analyze_coupling_and_hooks(
         "hooks_error": hooks_error,
         "pretool_fallback_7d": pretool_fallback_7d,
         "pretool_fallback_28d": pretool_fallback_28d,
+        "pretool_fallback_top_commands": list(pretool_fallback_top_commands or ()),
     }
 
 
@@ -2063,12 +2261,18 @@ def build_weekly_report(
         )
     )
 
-    boundaries = analyze_boundaries_and_conflicts(skills, rules)
+    plugin_names = [p.name for p in _iter_plugin_roots_for_inventory(repo_root)]
+    boundaries = analyze_boundaries_and_conflicts(
+        skills,
+        rules,
+        plugin_names=plugin_names,
+    )
     coupling_hooks = analyze_coupling_and_hooks(
         repo_root,
         skills,
         pretool_fallback_7d=tx_data["pretool_fallback_7d"],
         pretool_fallback_28d=tx_data["pretool_fallback_28d"],
+        pretool_fallback_top_commands=tx_data.get("pretool_fallback_top_commands", []),
     )
     hygiene_blind_spots = check_doc_hygiene_blind_spots(repo_root)
     git_sync = check_git_sync(repo_root, prod_root, use_git=use_git)
@@ -2351,13 +2555,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         hooks_txt = "hooks.json あり（定義 0 件）"
     else:
         hooks_txt = "; ".join(
-            f"`{h['name']}` enabled={h['enabled']} timeout={h['timeouts']} cmd={h['commands']}"
+            f"`{h['name']}` enabled={h['enabled']} timeout={h['timeouts']} cmd={h['commands']} events={h.get('events', [])}"
             for h in hooks_list
         )
     lines.append(f"- **`hooks.json` 状態**: {hooks_txt}")
     lines.append(
         f"- **`PreToolUse` フックフォールバック発生**: 7d `{ch['pretool_fallback_7d']}` 件 / 28d `{ch['pretool_fallback_28d']}` 件"
     )
+    top_fb_cmds = ch.get("pretool_fallback_top_commands") or []
+    if top_fb_cmds:
+        lines.append("- **Stage 2 フォールバック上位コマンド（28d）**:")
+        for row in top_fb_cmds:
+            lines.append(
+                f"  - `{row['command']}`: 28d={row['count_28d']} / 7d={row['count_7d']}"
+            )
 
     missing_rev = blind["missing_review_exclusions"]
     missing_slop = blind["missing_slop_ignores"]

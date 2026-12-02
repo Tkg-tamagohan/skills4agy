@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "name": "audit_context_metrics",
+  "version": "0.9.0",
+  "kind": "cli",
+  "root_flags": [
+    "--app-data-dir",
+    "--chunk-size",
+    "--classify-decision1",
+    "--cli-schema",
+    "--cutoff",
+    "--dry-run",
+    "--format",
+    "--help",
+    "--max-chunks",
+    "--min-confidence",
+    "--model",
+    "--no-full-lookup",
+    "--only-with-edits",
+    "--output",
+    "--phases",
+    "--scope",
+    "--session-id",
+    "--since",
+    "--task-type-min-confidence",
+    "--timeout",
+    "--top-offenders",
+    "--until",
+    "--version"
+  ],
+  "subcommands": {}
+}

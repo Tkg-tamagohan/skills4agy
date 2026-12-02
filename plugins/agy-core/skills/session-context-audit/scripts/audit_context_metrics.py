@@ -19,7 +19,9 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import tempfile
 from typing import Any, Callable
 
 _DECISIONS_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
@@ -30,6 +32,54 @@ import decision_hygiene  # noqa: E402
 import run_decisions  # noqa: E402
 
 DEFAULT_APP_DATA_DIR = Path.home() / ".gemini" / "antigravity"
+CLI_NAME = "audit_context_metrics"
+CLI_VERSION = "0.9.0"
+CLI_KIND = "cli"
+CLI_SCHEMA: dict[str, Any] = {
+    "schema_version": 1,
+    "name": CLI_NAME,
+    "version": CLI_VERSION,
+    "kind": CLI_KIND,
+    "root_flags": [
+        "--app-data-dir",
+        "--chunk-size",
+        "--classify-decision1",
+        "--cli-schema",
+        "--cutoff",
+        "--dry-run",
+        "--format",
+        "--help",
+        "--max-chunks",
+        "--min-confidence",
+        "--model",
+        "--no-full-lookup",
+        "--only-with-edits",
+        "--output",
+        "--phases",
+        "--scope",
+        "--session-id",
+        "--since",
+        "--task-type-min-confidence",
+        "--timeout",
+        "--top-offenders",
+        "--until",
+        "--version",
+    ],
+    "subcommands": {},
+}
+TEAMWORK_INTERNAL_FILENAMES: frozenset[str] = frozenset(
+    {"briefing.md", "progress.md", "dispatch.md", "scope.md"}
+)
+SESSION_ID_PREFIX_MIN_LEN = 8
+SESSION_ID_PREFIX_RE = re.compile(r"^[0-9a-fA-F-]+$")
+LEADING_RG_CMD_RE = re.compile(r"^\s*rg(?:\.exe)?(?:\s|$)", re.IGNORECASE)
+RG_ERROR_MSG_RE = re.compile(r"(?im)(?:^|\s)rg:|regex parse error|No such file")
+TURN_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
+    ("1-49", 1, 49),
+    ("50-99", 50, 99),
+    ("100-199", 100, 199),
+    ("200+", 200, None),
+)
 LARGE_LINE_THRESHOLD = 200
 LARGE_CMD_OUTPUT_BYTES = 10_240
 PARALLEL_READ_BURST_MIN = 4
@@ -294,6 +344,12 @@ class SessionMetrics:
     slash_commands: list[str] = field(default_factory=list)
     cmd_categories: list[str] = field(default_factory=list)
     subagent_type: str | None = None
+    internal_edit_file_calls: int = 0
+    internal_edit_errors: int = 0
+    work_edit_file_calls: int = 0
+    work_edit_errors: int = 0
+    rg_no_match_exits: int = 0
+    work_cmd_errors: int = 0
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -321,10 +377,215 @@ class SessionMetrics:
         return self.edit_errors / self.edit_file_calls
 
     @property
+    def work_edit_error_rate(self) -> float | None:
+        if self.work_edit_file_calls <= 0:
+            return None
+        return self.work_edit_errors / self.work_edit_file_calls
+
+    @property
     def cmd_error_rate(self) -> float | None:
         if self.run_command_calls <= 0:
             return None
         return self.cmd_errors / self.run_command_calls
+
+    @property
+    def work_cmd_error_rate(self) -> float | None:
+        if self.run_command_calls <= 0:
+            return None
+        return self.work_cmd_errors / self.run_command_calls
+
+
+class AmbiguousSessionIdError(ValueError):
+    """--session-id の前方一致が複数セッションへ該当した場合の例外。"""
+
+    def __init__(self, prefix: str, candidates: list[str]) -> None:
+        self.prefix = prefix
+        self.candidates = list(candidates)
+        preview = ", ".join(self.candidates[:10])
+        suffix = f" ほか {len(self.candidates) - 10} 件" if len(self.candidates) > 10 else ""
+        super().__init__(
+            f"--session-id '{prefix}' に複数のセッションが前方一致しました（{len(self.candidates)} 件）: {preview}{suffix}"
+        )
+
+
+def resolve_session_id_candidates(
+    all_ids: list[str],
+    session_id: str,
+) -> tuple[str | None, list[str]]:
+    """完全一致優先、非該当時は 8 文字以上の 16 進/ハイフン前方一致を一意解決する。"""
+    exact = [cid for cid in all_ids if cid == session_id]
+    if exact:
+        return exact[0], exact
+
+    if len(session_id) >= SESSION_ID_PREFIX_MIN_LEN and SESSION_ID_PREFIX_RE.fullmatch(session_id):
+        prefix_lower = session_id.lower()
+        matches = sorted(cid for cid in all_ids if cid.lower().startswith(prefix_lower))
+        if len(matches) == 1:
+            return matches[0], matches
+        if len(matches) > 1:
+            raise AmbiguousSessionIdError(session_id, matches)
+
+    return None, []
+
+
+def parse_phases_spec(spec: str) -> list[tuple[str, datetime, str]]:
+    """--phases 指定（label=ISO8601_TZ,...）を解析し、開始時刻昇順を検証する。"""
+    raw = spec.strip()
+    if not raw:
+        raise ValueError("--phases が空です。label=ISO8601_TZ 形式で指定してください。")
+    phases: list[tuple[str, datetime, str]] = []
+    seen_labels: set[str] = set()
+    prev_dt: datetime | None = None
+    for part in raw.split(","):
+        item = part.strip()
+        if not item or "=" not in item:
+            raise ValueError(f"--phases の要素形式が不正です: {item!r}（label=ISO8601_TZ を指定してください）")
+        label, ts_str = item.split("=", 1)
+        label = label.strip()
+        ts_str = ts_str.strip()
+        if not label:
+            raise ValueError(f"--phases のラベルが空です: {item!r}")
+        if label in seen_labels:
+            raise ValueError(f"--phases に重複したラベルがあります: {label!r}")
+        seen_labels.add(label)
+        dt = parse_iso_datetime(ts_str)
+        if prev_dt is not None and dt <= prev_dt:
+            raise ValueError(
+                f"--phases の開始時刻は昇順である必要があります（{label}={ts_str} <= 直前フェーズ）"
+            )
+        prev_dt = dt
+        phases.append((label, dt, ts_str))
+    return phases
+
+
+def _is_reparse_or_symlink(path: str | os.PathLike[str]) -> bool:
+    """シンボリックリンクまたは Windows リパースポイントかを判定する。"""
+    p = os.fspath(path)
+    if os.path.islink(p):
+        return True
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse_flag)
+
+
+def _path_anchor(path_str: str) -> str:
+    """絶対パスのアンカー（例: C:\\ や /）を返す。"""
+    if not path_str:
+        return ""
+    drive, tail = os.path.splitdrive(path_str)
+    if drive:
+        if tail.startswith(("\\", "/")):
+            return drive + os.sep
+        return ""
+    if path_str.startswith(("/", "\\")):
+        return os.sep
+    return ""
+
+
+def _has_reparse_in_tree(root: str, target: str) -> bool:
+    """root から target までの既存ディレクトリ・ファイルにリンク/リパースポイントがないか検査する。"""
+    root_norm = os.path.normcase(root)
+    target_norm = os.path.normcase(target)
+    try:
+        if os.path.commonpath([root_norm, target_norm]) != root_norm:
+            return True
+    except ValueError:
+        return True
+    if os.path.lexists(root) and _is_reparse_or_symlink(root):
+        return True
+    rel = os.path.relpath(target, root)
+    if rel in ("", "."):
+        return False
+    parts = [part for part in re.split(r"[\\/]+", rel) if part and part != "."]
+    cur = root
+    for part in parts:
+        if part == "..":
+            return True
+        cur = os.path.join(cur, part)
+        if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
+def _has_reparse_in_path_from_anchor(path: str | os.PathLike[str]) -> bool:
+    """パス自身およびアンカーからの全祖先にリンク/リパースポイントがないか検査する。"""
+    p = os.path.abspath(os.fspath(path))
+    anchor = _path_anchor(p)
+    if not anchor:
+        return True
+    if os.path.lexists(p) and _is_reparse_or_symlink(p):
+        return True
+    return _has_reparse_in_tree(anchor, p)
+
+
+def write_output_file_atomic(output_path: Path, text: str) -> Path:
+    """リパースポイントを拒否したうえで BOM なし UTF-8（LF 改行）で原子的に書き出す。"""
+    raw_str = os.fspath(output_path)
+    if os.path.lexists(raw_str) and _is_reparse_or_symlink(raw_str):
+        raise ValueError(f"シンボリックリンクまたはリパースポイントへの出力は拒否されました: {output_path}")
+    abs_path = Path(os.path.abspath(raw_str))
+    if _has_reparse_in_path_from_anchor(abs_path):
+        raise ValueError(f"出力先パス鎖にシンボリックリンクまたはリパースポイントが含まれます: {output_path}")
+    if os.path.lexists(abs_path) and os.path.isdir(abs_path):
+        raise ValueError(f"出力先にディレクトリは指定できません: {output_path}")
+
+    parent = abs_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if _has_reparse_in_path_from_anchor(abs_path):
+        raise ValueError(f"出力先パス鎖にシンボリックリンクまたはリパースポイントが含まれます: {output_path}")
+
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=parent,
+            prefix=f".{abs_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fp:
+            tmp_path = fp.name
+            fp.write(text)
+            fp.flush()
+        os.replace(tmp_path, abs_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return abs_path
+
+
+def _is_teamwork_internal_edit(path_value: Any) -> bool:
+    """edit_file の対象パスが組み込み /teamwork 内部状態ファイルかを判定する。"""
+    norm = normalize_file_path(path_value)
+    if not norm:
+        return False
+    basename = norm.rsplit("/", 1)[-1].lower()
+    return basename in TEAMWORK_INTERNAL_FILENAMES
+
+
+def _is_rg_no_match_exit(cmd_str: str, content_str: str, obj: dict[str, Any]) -> bool:
+    """先頭コマンドが rg で終了コード 1 かつエラー文を含まない（0 件ヒット）かを判定する。"""
+    if obj.get("error"):
+        return False
+    if not LEADING_RG_CMD_RE.match(cmd_str):
+        return False
+    m_exit = NONZERO_EXIT_RE.search(content_str)
+    if not m_exit or m_exit.group(1) != "1":
+        return False
+    if RG_ERROR_MSG_RE.search(content_str):
+        return False
+    return True
 
 
 def parse_iso_datetime(value: str) -> datetime:
@@ -745,10 +1006,15 @@ def analyze_session(
     cmd_byte_sizes: dict[int, int] = {}
     pending_full_lookups: dict[int, tuple[int, int]] = {}
     cmd_errors = 0
+    rg_no_match_exits = 0
     pipe_truncate_violations = 0
     pipe_truncate_errors = 0
     edit_file_calls = 0
     edit_errors = 0
+    internal_edit_file_calls = 0
+    internal_edit_errors = 0
+    work_edit_file_calls = 0
+    work_edit_errors = 0
     subagent_spawns = 0
     subagent_types: Counter[str] = Counter()
     checkpoint_count = 0
@@ -895,6 +1161,10 @@ def analyze_session(
 
                         if tc_name == "edit_file":
                             edit_file_calls += 1
+                            if _is_teamwork_internal_edit(tc_args.get("Path")):
+                                internal_edit_file_calls += 1
+                            else:
+                                work_edit_file_calls += 1
                         elif tc_name == "read_file":
                             turn_all_reads += 1
                             if first_read_turn is None:
@@ -1000,6 +1270,8 @@ def analyze_session(
                         pipe_truncate_errors += 1
                     if has_nonzero or obj.get("status") == "ERROR" or bool(obj.get("error")):
                         cmd_errors += 1
+                        if _is_rg_no_match_exit(cmd_str, content_str, obj):
+                            rg_no_match_exits += 1
 
                     fallback_bytes = len(content_str.encode("utf-8"))
                     t_fields = obj.get("truncated_fields")
@@ -1011,6 +1283,10 @@ def analyze_session(
                 elif tc_name in ("edit_file", "write_file"):
                     if tc_name == "edit_file" and (obj.get("status") == "ERROR" or bool(obj.get("error"))):
                         edit_errors += 1
+                        if _is_teamwork_internal_edit(tc_args.get("Path")):
+                            internal_edit_errors += 1
+                        else:
+                            work_edit_errors += 1
                         if not mid_anomaly_raw:
                             mid_anomaly_raw = "edit_file error encountered"
                     if not is_tool_err:
@@ -1115,6 +1391,12 @@ def analyze_session(
         subagent_type=(subagent_type.strip() if subagent_type and subagent_type.strip() else "unknown")
         if is_subagent
         else None,
+        internal_edit_file_calls=internal_edit_file_calls,
+        internal_edit_errors=internal_edit_errors,
+        work_edit_file_calls=work_edit_file_calls,
+        work_edit_errors=work_edit_errors,
+        rg_no_match_exits=rg_no_match_exits,
+        work_cmd_errors=max(0, cmd_errors - rg_no_match_exits),
     )
 
 
@@ -1175,7 +1457,9 @@ def aggregate_cohort(sessions: list[SessionMetrics]) -> dict[str, Any]:
         "redundant_reread_rate": summarize_numeric([1.0 if s.redundant_rereads > 0 else 0.0 for s in sessions]),
         "redundant_rereads": summarize_numeric([s.redundant_rereads for s in sessions]),
         "edit_error_rate": summarize_numeric([s.edit_error_rate for s in sessions]),
+        "work_edit_error_rate": summarize_numeric([s.work_edit_error_rate for s in sessions]),
         "cmd_error_rate": summarize_numeric([s.cmd_error_rate for s in sessions]),
+        "work_cmd_error_rate": summarize_numeric([s.work_cmd_error_rate for s in sessions]),
         "checkpoint_rate": summarize_numeric([1.0 if s.checkpoint_count > 0 else 0.0 for s in sessions]),
     }
 
@@ -1187,7 +1471,16 @@ def aggregate_cohort(sessions: list[SessionMetrics]) -> dict[str, Any]:
     sum_large_cmd = sum(s.large_cmd_outputs for s in sessions)
     sum_edit = sum(s.edit_file_calls for s in sessions)
     sum_edit_err = sum(s.edit_errors for s in sessions)
+    sum_internal_edit = sum(s.internal_edit_file_calls for s in sessions)
+    sum_internal_edit_err = sum(s.internal_edit_errors for s in sessions)
+    sum_work_edit = sum(s.work_edit_file_calls for s in sessions)
+    sum_work_edit_err = sum(s.work_edit_errors for s in sessions)
     sum_cmd_err = sum(s.cmd_errors for s in sessions)
+    sum_rg_no_match = sum(s.rg_no_match_exits for s in sessions)
+    sum_work_cmd_err = sum(s.work_cmd_errors for s in sessions)
+    worker_pipe_violations = sum(
+        s.pipe_truncate_violations for s in sessions if s.subagent_type != "teamwork"
+    )
 
     sub_types: Counter[str] = Counter()
     for s in sessions:
@@ -1198,13 +1491,22 @@ def aggregate_cohort(sessions: list[SessionMetrics]) -> dict[str, Any]:
         "aggregate_blind_large_code_read_rate": round(sum_blind_code / sum_large_code, 4) if sum_large_code > 0 else None,
         "aggregate_large_cmd_output_rate": round(sum_large_cmd / sum_cmd, 4) if sum_cmd > 0 else None,
         "aggregate_edit_error_rate": round(sum_edit_err / sum_edit, 4) if sum_edit > 0 else None,
+        "aggregate_work_edit_error_rate": round(sum_work_edit_err / sum_work_edit, 4) if sum_work_edit > 0 else None,
         "aggregate_cmd_error_rate": round(sum_cmd_err / sum_cmd, 4) if sum_cmd > 0 else None,
+        "aggregate_work_cmd_error_rate": round(sum_work_cmd_err / sum_cmd, 4) if sum_cmd > 0 else None,
         "total_large_code_reads": sum_large_code,
         "total_blind_large_code_reads": sum_blind_code,
         "total_pipe_truncate_violations": sum(s.pipe_truncate_violations for s in sessions),
+        "worker_pipe_truncate_violations": worker_pipe_violations,
         "total_pipe_truncate_errors": sum(s.pipe_truncate_errors for s in sessions),
         "total_lock_blind_reads": sum(s.blind_large_lock_reads for s in sessions),
         "total_oversized_range_reads": sum(s.oversized_range_reads for s in sessions),
+        "total_internal_edit_file_calls": sum_internal_edit,
+        "total_internal_edit_errors": sum_internal_edit_err,
+        "total_work_edit_file_calls": sum_work_edit,
+        "total_work_edit_errors": sum_work_edit_err,
+        "total_rg_no_match_exits": sum_rg_no_match,
+        "total_work_cmd_errors": sum_work_cmd_err,
     }
 
     return {
@@ -1714,6 +2016,7 @@ def aggregate_by_subagent_type(sessions: list[SessionMetrics]) -> dict[str, dict
         tot = in_sum + cache_sum
         peaks = sorted(s.peak_context_tokens for s in grp if s.peak_context_tokens is not None)
         p50_peak = round(_percentile([float(v) for v in peaks], 0.50), 4) if peaks else None
+        pipe_v = sum(s.pipe_truncate_violations for s in grp)
         items.append(
             (
                 t_name,
@@ -1726,12 +2029,116 @@ def aggregate_by_subagent_type(sessions: list[SessionMetrics]) -> dict[str, dict
                     "token_share": (tot / grand_total_tokens) if grand_total_tokens > 0 else None,
                     "weighted_cache_hit_rate": (cache_sum / tot) if tot > 0 else None,
                     "peak_context_tokens_p50": p50_peak,
+                    "pipe_truncate_violations": pipe_v,
+                    "worker_pipe_truncate_violations": 0 if t_name == "teamwork" else pipe_v,
                 },
             )
         )
 
     items.sort(key=lambda kv: (-kv[1]["total_tokens"], kv[0]))
     return dict(items)
+
+
+def compute_phases_summary(
+    sessions: list[SessionMetrics],
+    phases: list[tuple[str, datetime, str]],
+) -> dict[str, dict[str, Any]]:
+    """多段階フェーズ（--phases）ごとの主要 P50 と加重集計率を算出する。"""
+    if not phases:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for idx, (label, start_dt, start_raw) in enumerate(phases):
+        end_dt = phases[idx + 1][1] if idx + 1 < len(phases) else None
+        end_raw = phases[idx + 1][2] if idx + 1 < len(phases) else None
+        grp = [
+            s
+            for s in sessions
+            if s.first_created_at is not None
+            and s.first_created_at >= start_dt
+            and (end_dt is None or s.first_created_at < end_dt)
+        ]
+        agg = aggregate_cohort(grp)
+        m = agg.get("metrics") or {}
+        a = agg.get("aggregates") or {}
+        out[label] = {
+            "start": start_raw,
+            "end": end_raw,
+            "n": agg["n"],
+            "with_edits": agg["with_edits_n"],
+            "low_sample": agg["n"] < LOW_SAMPLE_THRESHOLD,
+            "pre_edit_context_tokens_p50": (m.get("pre_edit_context_tokens") or {}).get("p50"),
+            "peak_context_tokens_p50": (m.get("peak_context_tokens") or {}).get("p50"),
+            "turns_to_first_edit_p50": (m.get("turns_to_first_edit") or {}).get("p50"),
+            "total_planner_turns_p50": (m.get("total_planner_turns") or {}).get("p50"),
+            "weighted_cache_hit_rate": a.get("weighted_cache_hit_rate"),
+            "aggregate_blind_large_code_read_rate": a.get("aggregate_blind_large_code_read_rate"),
+            "aggregate_work_edit_error_rate": a.get("aggregate_work_edit_error_rate"),
+            "aggregate_work_cmd_error_rate": a.get("aggregate_work_cmd_error_rate"),
+        }
+    return out
+
+
+def compute_token_share_summary(
+    sessions: list[SessionMetrics],
+    *,
+    scope: str,
+) -> dict[str, Any]:
+    """ターン帯別および（--scope all 時の）親子グループ別の総トークン占有率サマリを算出する。"""
+    total_n = len(sessions)
+    grand_new_inp = sum(s.total_input_tokens for s in sessions)
+    grand_tot_inp = sum(s.total_input_tokens + s.total_cache_read_tokens for s in sessions)
+    grand_out = sum(s.total_output_tokens for s in sessions)
+    grand_rereads = sum(s.redundant_rereads for s in sessions)
+
+    by_turn_bucket: dict[str, dict[str, Any]] = {}
+    for label, lo, hi in TURN_BUCKETS:
+        grp = [
+            s
+            for s in sessions
+            if s.planner_turns >= lo and (hi is None or s.planner_turns <= hi)
+        ]
+        b_new_inp = sum(s.total_input_tokens for s in grp)
+        b_tot_inp = sum(s.total_input_tokens + s.total_cache_read_tokens for s in grp)
+        b_out = sum(s.total_output_tokens for s in grp)
+        b_rereads = sum(s.redundant_rereads for s in grp)
+        by_turn_bucket[label] = {
+            "n": len(grp),
+            "session_share": round(len(grp) / total_n, 4) if total_n > 0 else None,
+            "new_input_tokens": b_new_inp,
+            "new_input_share": round(b_new_inp / grand_new_inp, 4) if grand_new_inp > 0 else None,
+            "total_input_tokens": b_tot_inp,
+            "total_input_share": round(b_tot_inp / grand_tot_inp, 4) if grand_tot_inp > 0 else None,
+            "output_tokens": b_out,
+            "redundant_rereads": b_rereads,
+            "redundant_reread_share": round(b_rereads / grand_rereads, 4) if grand_rereads > 0 else None,
+        }
+
+    by_session_group: dict[str, dict[str, Any]] = {}
+    if scope == "all":
+        group_defs: tuple[tuple[str, set[str]], ...] = (
+            ("parent_group", {"parent", "swarm_coordinator"}),
+            ("subagent_group", {"subagent", "swarm_worker"}),
+        )
+        for g_name, classes in group_defs:
+            grp = [s for s in sessions if s.session_class in classes]
+            g_new_inp = sum(s.total_input_tokens for s in grp)
+            g_tot_inp = sum(s.total_input_tokens + s.total_cache_read_tokens for s in grp)
+            g_out = sum(s.total_output_tokens for s in grp)
+            by_session_group[g_name] = {
+                "n": len(grp),
+                "session_share": round(len(grp) / total_n, 4) if total_n > 0 else None,
+                "new_input_tokens": g_new_inp,
+                "new_input_share": round(g_new_inp / grand_new_inp, 4) if grand_new_inp > 0 else None,
+                "total_input_tokens": g_tot_inp,
+                "total_input_share": round(g_tot_inp / grand_tot_inp, 4) if grand_tot_inp > 0 else None,
+                "output_tokens": g_out,
+                "output_share": round(g_out / grand_out, 4) if grand_out > 0 else None,
+            }
+
+    return {
+        "by_turn_bucket": by_turn_bucket,
+        "by_session_group": by_session_group,
+    }
 
 
 def build_report_data(
@@ -1745,6 +2152,8 @@ def build_report_data(
     only_with_edits: bool,
     model_prefix: str | None,
     session_id_filter: str | None,
+    resolved_session_id: str | None = None,
+    phases_spec: list[tuple[str, datetime, str]] | None = None,
     top_offenders_n: int,
     all_sessions: list[SessionMetrics],
     included_sessions: list[SessionMetrics],
@@ -1772,6 +2181,8 @@ def build_report_data(
         "only_with_edits": only_with_edits,
         "model_filter": model_prefix,
         "session_id": session_id_filter,
+        "resolved_session_id": resolved_session_id,
+        "phases": [{"label": lbl, "start": raw} for lbl, _, raw in (phases_spec or [])] or None,
         "total_scanned": len(all_sessions),
         "included_sessions": len(included_sessions),
         "class_counts": class_counts,
@@ -1844,6 +2255,8 @@ def build_report_data(
         "meta": meta,
         "overall": overall,
         "by_subagent_type": aggregate_by_subagent_type(included_sessions),
+        "phases": compute_phases_summary(included_sessions, phases_spec or []),
+        "token_share_summary": compute_token_share_summary(included_sessions, scope=scope),
         "comparison": comparison,
         "decision1": decision1_summary,
         "top_offenders": top_offenders,
@@ -1908,7 +2321,11 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- カットオフ基準: `{meta['cutoff']}`（跨ぎセッション={meta['cutoff_spanning_sessions']} 件）"
         )
     if meta["session_id"]:
-        lines.append(f"- 単一セッション指定: `{meta['session_id'][:8]}`")
+        resolved_id = meta.get("resolved_session_id")
+        if resolved_id and resolved_id != meta["session_id"]:
+            lines.append(f"- 単一セッション指定: `{meta['session_id']}` → `{resolved_id}`")
+        else:
+            lines.append(f"- 単一セッション指定: `{meta['session_id'][:8]}`")
 
     metric_specs: list[tuple[str, str, bool]] = [
         ("pre_edit_context_tokens", "初回編集前コンテキスト", False),
@@ -2059,6 +2476,52 @@ def render_markdown(report: dict[str, Any]) -> str:
                 + ", ".join(f"{k}={v}" for k, v in d1["uncertain_counts"].items())
             )
 
+    phases_data = report.get("phases") or {}
+    if phases_data:
+        lines.extend(
+            [
+                "",
+                "## 多段階フェーズ比較（phases）",
+                "| フェーズ | n | 編集あり | 初回編集前 P50 | ピーク P50 | 加重キャッシュ率 | 盲目読込率 | 実作業編集失敗率 |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for p_label, p_val in phases_data.items():
+            tag = " [low-n]" if p_val.get("low_sample") else ""
+            lines.append(
+                f"| `{p_label}`{tag} | {p_val['n']} | {p_val['with_edits']} | {_fmt_num(p_val.get('pre_edit_context_tokens_p50'))} | {_fmt_num(p_val.get('peak_context_tokens_p50'))} | {_fmt_num(p_val.get('weighted_cache_hit_rate'), is_pct=True)} | {_fmt_num(p_val.get('aggregate_blind_large_code_read_rate'), is_pct=True)} | {_fmt_num(p_val.get('aggregate_work_edit_error_rate'), is_pct=True)} |"
+            )
+
+    share_summary = report.get("token_share_summary") or {}
+    turn_buckets = share_summary.get("by_turn_bucket") or {}
+    if turn_buckets and overall.get("n", 0) > 0:
+        lines.extend(
+            [
+                "",
+                "## 総トークン占有率サマリ（token_share_summary）",
+                "| ターン帯 | n | 件数比率 | 新規入力比率 | 総入力比率 | 重複再読合計 |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for b_label, b_val in turn_buckets.items():
+            lines.append(
+                f"| `{b_label}` | {b_val['n']} | {_fmt_num(b_val.get('session_share'), is_pct=True)} | {_fmt_num(b_val.get('new_input_share'), is_pct=True)} | {_fmt_num(b_val.get('total_input_share'), is_pct=True)} | {b_val['redundant_rereads']} |"
+            )
+        group_share = share_summary.get("by_session_group") or {}
+        if group_share:
+            lines.extend(
+                [
+                    "",
+                    "### 親子グループ占有率（by_session_group）",
+                    "| グループ | n | 件数比率 | 新規入力比率 | 総入力比率 | 出力比率 |",
+                    "| --- | --- | --- | --- | --- | --- |",
+                ]
+            )
+            for g_label, g_val in group_share.items():
+                lines.append(
+                    f"| `{g_label}` | {g_val['n']} | {_fmt_num(g_val.get('session_share'), is_pct=True)} | {_fmt_num(g_val.get('new_input_share'), is_pct=True)} | {_fmt_num(g_val.get('total_input_share'), is_pct=True)} | {_fmt_num(g_val.get('output_share'), is_pct=True)} |"
+                )
+
     offenders = report.get("top_offenders") or []
     if offenders:
         lines.extend(
@@ -2095,13 +2558,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="集計対象スコープ（既定: parent）",
     )
     parser.add_argument("--cutoff", default=None, help="Before/After 分割時刻（TZ 付き ISO 8601）")
+    parser.add_argument(
+        "--phases",
+        default=None,
+        help="多段階フェーズ比較（例: B0=2026-11-21T11:27:46+09:00,A1=2026-11-24T10:33:53+09:00）",
+    )
     parser.add_argument("--since", default=None, help="集計開始時刻（含む、TZ 付き ISO 8601）")
     parser.add_argument("--until", default=None, help="集計終了時刻（含まない、TZ 付き ISO 8601）")
     parser.add_argument("--only-with-edits", action="store_true", help="編集を含むセッションのみ集計")
     parser.add_argument("--model", default=None, help="代表モデルの前方一致フィルタ")
-    parser.add_argument("--session-id", default=None, help="特定セッション ID（他フィルタより優先）")
+    parser.add_argument(
+        "--session-id",
+        default=None,
+        help="特定セッション ID（完全一致優先、8 文字以上の一意前方一致にも対応・他フィルタより優先）",
+    )
     parser.add_argument("--top-offenders", type=int, default=5, help="上位改善対象セッション表示件数（既定: 5）")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="出力形式（既定: markdown）")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="出力先ファイルパス（親ディレクトリ作成・BOM なし UTF-8 LF で原子的書込）",
+    )
     parser.add_argument("--no-full-lookup", action="store_true", help="transcript_full.jsonl 遅延参照を無効化")
     parser.add_argument("--classify-decision1", action="store_true", help="Gemini Decision 1 でタスク・文脈不足を一括分類")
     parser.add_argument("--dry-run", action="store_true", help="API 送信なしで Decision 1 ペイロードを検証")
@@ -2133,6 +2611,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Decision 1 最大チャンク数（既定: {DEFAULT_MAX_CHUNKS}）",
     )
     parser.add_argument("--timeout", type=float, default=30.0, help="Decision 1 API タイムアウト秒（既定: 30.0）")
+    parser.add_argument("--version", action="store_true", help="CLI バージョンを表示して終了する")
+    parser.add_argument("--cli-schema", action="store_true", help="CLI フラグスキーマ JSON を出力して終了する")
     return parser
 
 
@@ -2148,7 +2628,10 @@ def _filter_sessions(
 ) -> list[SessionMetrics]:
     """フィルタ条件に従って対象セッションを絞り込む。"""
     if session_id:
-        return [s for s in all_sessions if s.session_id == session_id]
+        resolved_id, _ = resolve_session_id_candidates([s.session_id for s in all_sessions], session_id)
+        if resolved_id is None:
+            return []
+        return [s for s in all_sessions if s.session_id == resolved_id]
 
     if scope == "parent":
         allowed = {"parent", "swarm_coordinator"}
@@ -2186,10 +2669,18 @@ def main(
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.version:
+        print(f"{CLI_NAME} {CLI_VERSION}")
+        return 0
+    if args.cli_schema:
+        print(json.dumps(CLI_SCHEMA, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+
     try:
         cutoff_dt = parse_iso_datetime(args.cutoff) if args.cutoff else None
         since_dt = parse_iso_datetime(args.since) if args.since else None
         until_dt = parse_iso_datetime(args.until) if args.until else None
+        phases_spec = parse_phases_spec(args.phases) if args.phases else []
     except ValueError as exc:
         print(f"日時引数エラー: {exc}", file=sys.stderr)
         return 2
@@ -2222,9 +2713,22 @@ def main(
         print(f"ディレクトリ読込エラー: {exc}", file=sys.stderr)
         return 1
 
+    resolved_session_id: str | None = None
+    target_session_ids: set[str] | None = None
+    if args.session_id:
+        try:
+            resolved_session_id, _ = resolve_session_id_candidates(
+                [cid for cid, _ in discovered],
+                args.session_id,
+            )
+        except AmbiguousSessionIdError as exc:
+            print(f"引数エラー: {exc}", file=sys.stderr)
+            return 2
+        target_session_ids = {resolved_session_id} if resolved_session_id is not None else set()
+
     all_sessions: list[SessionMetrics] = []
     for cid, t_path in discovered:
-        if args.session_id and cid != args.session_id:
+        if target_session_ids is not None and cid not in target_session_ids:
             continue
         try:
             sess = analyze_session(
@@ -2238,15 +2742,19 @@ def main(
         except OSError as exc:
             print(f"警告: セッション {cid[:8]} の読込をスキップしました: {exc}", file=sys.stderr)
 
-    included = _filter_sessions(
-        all_sessions,
-        scope=args.scope,
-        since_dt=since_dt,
-        until_dt=until_dt,
-        only_with_edits=args.only_with_edits,
-        model_prefix=args.model,
-        session_id=args.session_id,
-    )
+    try:
+        included = _filter_sessions(
+            all_sessions,
+            scope=args.scope,
+            since_dt=since_dt,
+            until_dt=until_dt,
+            only_with_edits=args.only_with_edits,
+            model_prefix=args.model,
+            session_id=args.session_id,
+        )
+    except AmbiguousSessionIdError as exc:
+        print(f"引数エラー: {exc}", file=sys.stderr)
+        return 2
 
     decision1_status = "disabled"
     decision1_summary: dict[str, Any] = {}
@@ -2282,6 +2790,8 @@ def main(
         only_with_edits=args.only_with_edits,
         model_prefix=args.model,
         session_id_filter=args.session_id,
+        resolved_session_id=resolved_session_id,
+        phases_spec=phases_spec,
         top_offenders_n=args.top_offenders,
         all_sessions=all_sessions,
         included_sessions=included,
@@ -2291,9 +2801,22 @@ def main(
     )
 
     if args.format == "json":
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        rendered = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     else:
-        print(render_markdown(report), end="")
+        rendered = render_markdown(report)
+
+    if args.output is not None:
+        try:
+            written_path = write_output_file_atomic(args.output, rendered)
+        except ValueError as exc:
+            print(f"出力先エラー: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"出力書込エラー: {exc}", file=sys.stderr)
+            return 1
+        print(f"レポートを書き出しました: {written_path}", file=sys.stderr)
+    else:
+        print(rendered, end="")
 
     return exit_code
 
