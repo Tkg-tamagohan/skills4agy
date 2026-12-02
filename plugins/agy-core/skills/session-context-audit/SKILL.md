@@ -51,7 +51,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-
 2. 特定セッションの消費過多を掘り下げるときは、完全 UUID または `top_offenders` に出た 8 桁以上の一意プレフィックスを `--session-id` へ渡して単一診断する（複数候補に一致した場合は候補一覧を標準エラーへ出して終了コード 2 で停止する）。
    - `transcript_full.jsonl` の遅延参照を省いて高速化したい場合だけ `--no-full-lookup` を併用し、多段階の期間比較は `--phases`（`label=ISO8601_TZ,...`）で指定する。
    - サブエージェント側の消費内訳を確認するときは `--scope subagent`（または親子対比も含める `--scope all`）を実行し、`by_subagent_type` と `token_share_summary` で負荷源を切り分ける。
-     組み込み `teamwork` 親ワークフローの監視パイプ違反や内部状態ファイル（`BRIEFING.md` 等）の編集失敗、`rg` の 0 件ヒット終了コード 1 は、実作業側の分離指標（`worker_pipe_truncate_violations`、`aggregate_work_edit_error_rate`、`aggregate_work_cmd_error_rate`）と併記して解釈する。
+     組み込み `teamwork` 親ワークフローの監視パイプ違反や内部状態ファイル（`BRIEFING.md` 等）の編集失敗、`rg` の 0 件ヒット終了コード 1 は、実作業側の分離指標（`worker_pipe_truncate_violations`、`aggregate_work_edit_error_rate`、`aggregate_work_cmd_error_rate`）と併記して解釈する（なお `worker_pipe_truncate_violations` は `--scope subagent` または `--scope all` でのワーカー分離用であり、`--scope parent` では `total_pipe_truncate_violations` と同値になる）。
    - ファイルへ保存するときは PowerShell 5.1 の `>` リダイレクト（UTF-16 LE BOM 出力）を使わず、`--output <path>` で BOM なし UTF-8（LF 改行）として直接書き出す（詳細は `windows-cli-pitfalls` を参照）。
 
 3. タスク種別の交絡バイアスを除いた比較や文脈不足の兆候を見たいときは、先に `--dry-run` でチャンク数と推定文字数を確かめてから `--classify-decision1` を実行する。

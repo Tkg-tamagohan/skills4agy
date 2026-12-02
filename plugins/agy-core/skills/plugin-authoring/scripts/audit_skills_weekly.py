@@ -151,6 +151,10 @@ FALLBACK_SECRET_RE = re.compile(
 FALLBACK_KV_SECRET_RE = re.compile(
     r"(?i)(\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*)(?:['\"][^'\"]*['\"]|[^\s'\";&|]+)"
 )
+FALLBACK_SOURCE_LINE_RE = re.compile(
+    r"(?:^\s*\d+[:\-]\s*|^[+-]|FALLBACK_REASON\s*=|PRETOOL_FALLBACK_MARKER\s*=|\"reason\"\s*:\s*\"Decision 1 guard unavailable)",
+    re.IGNORECASE,
+)
 
 REF_CONTEXT_HINTS: tuple[str, ...] = (
     "委ねる",
@@ -1171,6 +1175,21 @@ def _strip_quotes(token: str) -> str:
     return token
 
 
+def _is_pretool_fallback_event(content: str) -> bool:
+    """content がソースコード表示・diff・grep・仕様引用ではなく実フックフォールバック通知かを判定する。"""
+    if PRETOOL_FALLBACK_MARKER not in content or "test_pretool_guard" in content:
+        return False
+    if content.lstrip().startswith("Showing lines "):
+        return False
+    for line in content.splitlines():
+        if PRETOOL_FALLBACK_MARKER not in line:
+            continue
+        if FALLBACK_SOURCE_LINE_RE.search(line):
+            continue
+        return True
+    return False
+
+
 def _normalize_fallback_command(cmd_str: str) -> str:
     """フォールバック発生時の直前 run_command を秘密マスク済み先頭コマンド形式へ正規化する。"""
     if not cmd_str or not cmd_str.strip():
@@ -1370,22 +1389,35 @@ def scan_transcripts(
 
                 step_type = obj.get("type")
                 if step_type in ("GENERIC", "SYSTEM_MESSAGE"):
+                    allow_fallback_check = True
                     matched_cmd = ""
-                    if step_type == "GENERIC" and pending_tc_idx < len(pending_tool_calls):
-                        matched_name, matched_val = pending_tool_calls[pending_tc_idx]
-                        pending_tc_idx += 1
-                        if matched_name == "run_command":
-                            matched_cmd = matched_val
-                    if not matched_cmd:
+                    if step_type == "GENERIC":
+                        if pending_tc_idx < len(pending_tool_calls):
+                            matched_name, matched_val = pending_tool_calls[pending_tc_idx]
+                            pending_tc_idx += 1
+                            if matched_name == "run_command":
+                                matched_cmd = matched_val
+                            else:
+                                # read_file 等 run_command 以外のツール結果はフックフォールバック対象外
+                                allow_fallback_check = False
+                        else:
+                            matched_cmd = ""
+                    else:
+                        # SYSTEM_MESSAGE は直前ターンの run_command のみ帰属（非該当時は <unattributed>）
                         matched_cmd = last_run_command
+                        last_run_command = ""
 
                     content = obj.get("content")
                     if (
-                        isinstance(content, str)
-                        and PRETOOL_FALLBACK_MARKER in content
-                        and "test_pretool_guard" not in content
+                        allow_fallback_check
+                        and isinstance(content, str)
+                        and _is_pretool_fallback_event(content)
                     ):
-                        norm_fb_cmd = _normalize_fallback_command(matched_cmd)
+                        norm_fb_cmd = (
+                            _normalize_fallback_command(matched_cmd)
+                            if matched_cmd.strip()
+                            else "<unattributed>"
+                        )
                         if in_28d:
                             hook_fallback_28d += 1
                             fallback_cmd_counts_28d[norm_fb_cmd] += 1
@@ -1402,6 +1434,7 @@ def scan_transcripts(
 
                 pending_tool_calls = []
                 pending_tc_idx = 0
+                last_run_command = ""
                 for tc in tcs:
                     if not isinstance(tc, dict):
                         continue
