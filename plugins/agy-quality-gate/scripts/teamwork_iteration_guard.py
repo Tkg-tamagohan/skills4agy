@@ -432,20 +432,37 @@ def _resolve_state_file_path(
     return candidates[0] if candidates else None
 
 
+def _extract_warned_milestones(state: dict[str, Any]) -> list[int]:
+    raw_warned = state.get("parent_warned_milestones")
+    if not isinstance(raw_warned, list):
+        return []
+    return sorted(
+        {item for item in raw_warned if isinstance(item, int) and not isinstance(item, bool) and item > 0}
+    )
+
+
 def _read_best_state(
     candidates: list[str], conversation_id: str, *, env: dict[str, str]
 ) -> dict[str, Any]:
-    """候補群から読み取れる有効状態のうち last_warned_round が最大のものを返す。"""
+    """候補群から有効状態を読み込み、last_warned_round 最大を代表としつつ parent_warned_milestones を和集合マージして返す。"""
     best: dict[str, Any] = {}
-    best_round = -1
+    best_key: tuple[int, int, int] = (-1, -1, -1)
+    merged_milestones: set[int] = set()
     for cand in candidates:
         st = _read_state(cand, conversation_id, env=env)
         if not st:
             continue
         warned = _parse_non_negative_int(st.get("last_warned_round")) or 0
-        if warned > best_round:
-            best = st
-            best_round = warned
+        milestones = _extract_warned_milestones(st)
+        merged_milestones.update(milestones)
+        max_milestone = milestones[-1] if milestones else 0
+        last_inv = _parse_non_negative_int(st.get("last_invocation_num")) or 0
+        cand_key = (warned, max_milestone, last_inv)
+        if cand_key > best_key:
+            best = dict(st)
+            best_key = cand_key
+    if best and merged_milestones:
+        best["parent_warned_milestones"] = sorted(merged_milestones)
     return best
 
 
@@ -990,6 +1007,9 @@ def evaluate_pre_invocation(
                     "warn_count": _parse_non_negative_int(prev.get("warn_count")) or 0,
                     "terminated": True,
                 }
+                prev_milestones = _extract_warned_milestones(prev)
+                if prev_milestones:
+                    next_state["parent_warned_milestones"] = prev_milestones
                 _write_state_with_fallback(candidates, next_state, env=environ)
         return {
             "injectSteps": [
@@ -1033,6 +1053,9 @@ def evaluate_pre_invocation(
                 "warn_count": (_parse_non_negative_int(prev_state.get("warn_count")) or 0) + 1,
                 "terminated": False,
             }
+            prev_milestones = _extract_warned_milestones(prev_state)
+            if prev_milestones:
+                next_state["parent_warned_milestones"] = prev_milestones
             _write_state_with_fallback(candidates, next_state, env=environ)
 
         return {

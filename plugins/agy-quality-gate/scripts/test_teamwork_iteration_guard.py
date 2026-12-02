@@ -958,6 +958,60 @@ class TestTeamworkIterationGuard(unittest.TestCase):
         rc_bad, _, _ = _run_main(["--parent-handoff-milestones", "80,abc"])
         self.assertEqual(rc_bad, 2)
 
+    def test_TIG_24_parent_milestone_fallback_state_merges_and_deduplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            env = {"PLUGIN_DATA": str(state_dir)}
+
+            # ターン 80 は第 1 候補 (PLUGIN_DATA) へ [80] を保存
+            p80 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc80, out80, _ = _run_main([], stdin_text=p80, env=env)
+            self.assertEqual(rc80, 0)
+            self.assertIn("injectSteps", json.loads(out80))
+
+            # ターン 150 で第 1 候補への書込が失敗し、第 2 候補 (artifactDir) へ [80, 150] をフォールバック保存
+            orig_write = guard._write_state_atomic
+
+            def fail_primary(state_file: str, state_obj: dict, *, env: dict) -> bool:
+                if str(state_dir) in state_file:
+                    return False
+                return orig_write(state_file, state_obj, env=env)
+
+            p150 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 150,
+                }
+            )
+            with mock.patch.object(guard, "_write_state_atomic", side_effect=fail_primary):
+                rc150, out150, _ = _run_main([], stdin_text=p150, env=env)
+                self.assertEqual(rc150, 0)
+                self.assertIn("150 ターン目", json.loads(out150)["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # ターン 151 では第 1 候補 [80] と第 2 候補 [80, 150] が和集合マージされ重複抑止される
+            p151 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 151,
+                }
+            )
+            rc151, out151, _ = _run_main([], stdin_text=p151, env=env)
+            self.assertEqual(rc151, 0)
+            self.assertEqual(json.loads(out151), {})
+
 
 if __name__ == "__main__":
     unittest.main()

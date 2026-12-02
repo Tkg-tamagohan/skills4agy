@@ -264,12 +264,25 @@ class TestReadFileGuard(unittest.TestCase):
 
     def test_RFG_17_live_cli_schema_matches_static_file(self) -> None:
         static_schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        plugin_meta = json.loads((SCRIPT_DIR.parent / "plugin.json").read_text(encoding="utf-8"))
         out_buf = io.StringIO()
         with redirect_stdout(out_buf):
             rc = rfg.main(["--cli-schema"], env={})
         self.assertEqual(rc, 0)
         live_schema = json.loads(out_buf.getvalue().strip())
         self.assertEqual(live_schema, static_schema)
+        self.assertEqual(live_schema["version"], plugin_meta["version"])
+
+        parser = rfg.build_arg_parser()
+        parser_flags = sorted(
+            {
+                opt
+                for action in parser._actions
+                for opt in action.option_strings
+                if opt.startswith("--")
+            }
+        )
+        self.assertEqual(live_schema["root_flags"], parser_flags)
 
     def test_RFG_18_meta_flags_and_unknown_flag_exit_codes(self) -> None:
         out_v = io.StringIO()
@@ -328,10 +341,22 @@ class TestReadFileGuard(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), "")
 
     def test_RFG_20_secret_redaction_and_offline_cli_flags(self) -> None:
+        from urllib.parse import quote as url_quote
+
         fake_token = "ghp_" + ("Z" * 30)
         masked = rfg.redact_secrets(f"failed with token {fake_token}", env={})
         self.assertNotIn(fake_token, masked)
         self.assertIn("[REDACTED]", masked)
+
+        env_secret = "Sec+Ret/Val=" + ("9" * 10)
+        encoded_secret = url_quote(env_secret, safe="")
+        masked_url = rfg.redact_secrets(
+            f"url=https://example.invalid/?k={encoded_secret}&raw={env_secret}",
+            env={"GEMINI_API_KEY": env_secret},
+        )
+        self.assertNotIn(env_secret, masked_url)
+        self.assertNotIn(encoded_secret, masked_url)
+        self.assertIn("[REDACTED]", masked_url)
 
         path = self._write_file("offline.py", _make_lines(220))
         out_buf = io.StringIO()
@@ -344,6 +369,49 @@ class TestReadFileGuard(unittest.TestCase):
         res = json.loads(out_buf.getvalue().strip())
         self.assertEqual(res.get("decision"), "allow")
         self.assertEqual(res.get("overwrite"), {"StartLine": 1, "EndLine": 150})
+
+    def test_RFG_21_clamp_end_line_only_uses_max_range_span(self) -> None:
+        path = self._write_file("end_only.py", _make_lines(500))
+        rc1, res1, _ = _run_hook(
+            _read_payload(path, end_line=400),
+            env={rfg.ENV_MODE: "clamp"},
+        )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(res1.get("decision"), "allow")
+        self.assertEqual(res1.get("overwrite"), {"StartLine": 1, "EndLine": 250})
+
+        rc2, res2, _ = _run_hook(
+            _read_payload(path, end_line=250),
+            argv=["--mode", "clamp", "--max-blind-lines", "300", "--max-range-span", "100"],
+        )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(res2.get("decision"), "allow")
+        self.assertEqual(res2.get("overwrite"), {"StartLine": 1, "EndLine": 100})
+
+    def test_RFG_22_reparse_dotdot_unnormalized_path_and_lstat_oserror_fail_closed(self) -> None:
+        from unittest import mock
+
+        target = self._write_file("target.py", _make_lines(300))
+        symlink_dir = self.tmp_dir / "symdir"
+        symlink_dir.mkdir()
+        raw_dotdot = str(symlink_dir / ".." / "target.py")
+
+        orig_is_reparse = rfg._is_reparse_or_symlink
+
+        def fake_is_reparse(p: str | os.PathLike[str]) -> bool:
+            if os.path.normcase(os.path.abspath(os.fspath(p))) == os.path.normcase(str(symlink_dir)):
+                return True
+            return orig_is_reparse(p)
+
+        with mock.patch.object(rfg, "_is_reparse_or_symlink", side_effect=fake_is_reparse):
+            self.assertTrue(rfg._has_reparse_in_path_from_anchor(raw_dotdot))
+            rc, res, err = _run_hook(_read_payload(raw_dotdot))
+            self.assertEqual(rc, 0)
+            self.assertEqual(res, {"decision": "allow"})
+            self.assertIn("refused to inspect symlink/reparse", err)
+
+        with mock.patch.object(os, "lstat", side_effect=PermissionError("denied")):
+            self.assertTrue(rfg._is_reparse_or_symlink(target))
 
 
 if __name__ == "__main__":

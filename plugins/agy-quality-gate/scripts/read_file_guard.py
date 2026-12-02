@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 CLI_NAME = "read_file_guard"
-CLI_VERSION = "0.1.0"
+CLI_VERSION = "0.10.0"
 CLI_KIND = "hook"
 
 DEFAULT_MODE = "deny"
@@ -188,15 +188,24 @@ def redact_secrets(
     env: dict[str, str] | None = None,
     max_len: int | None = None,
 ) -> str:
-    """診断出力に秘密情報が混入しないようマスクする（遅延 import）。"""
+    """診断出力に秘密情報（URL エンコード済みを含む）が混入しないようマスクする（遅延 import）。"""
     import re
 
     redacted = text
     environ = os.environ if env is None else env
+    secret_values: list[str] = []
     for env_name in _SECRET_ENV_NAMES:
         val = environ.get(env_name, "")
-        if len(val) >= 8 and val in redacted:
+        if len(val) >= 8:
+            secret_values.append(val)
+    if secret_values:
+        from urllib.parse import quote as url_quote
+
+        for val in secret_values:
             redacted = redacted.replace(val, "[REDACTED]")
+            quoted = url_quote(val, safe="")
+            if quoted and quoted != val:
+                redacted = redacted.replace(quoted, "[REDACTED]")
     patterns = (
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----",
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----",
@@ -227,10 +236,12 @@ def _emit_diag(summary: str, *, env: dict[str, str] | None = None) -> None:
 def _is_reparse_or_symlink(path: str | os.PathLike[str]) -> bool:
     """シンボリックリンク・Windows ジャンクション等のリパースポイントを検知する。"""
     p = os.fspath(path)
+    if os.path.islink(p):
+        return True
     try:
         st = os.lstat(p)
     except OSError:
-        return False
+        return True
     if stat.S_ISLNK(st.st_mode):
         return True
     file_attrs = getattr(st, "st_file_attributes", 0)
@@ -239,26 +250,56 @@ def _is_reparse_or_symlink(path: str | os.PathLike[str]) -> bool:
 
 
 def _path_anchor(path_str: str) -> str:
+    """絶対パスのアンカー（例: C:\\ や /）を返す。相対またはドライブ相対なら空文字。"""
+    if not path_str:
+        return ""
     drive, tail = os.path.splitdrive(path_str)
     if drive:
-        return drive + os.sep
-    if tail.startswith(os.sep):
+        if tail.startswith(("\\", "/")):
+            return drive + os.sep
+        return ""
+    if path_str.startswith(("/", "\\")):
         return os.sep
     return ""
 
 
-def _has_reparse_in_path_from_anchor(path: str | os.PathLike[str]) -> bool:
-    """ルートから対象までの全実在コンポーネントにリパースポイントがないか検証する。"""
-    abs_target = os.path.abspath(os.fspath(path))
-    anchor = _path_anchor(abs_target)
+def _walk_components_has_reparse(path_str: str) -> bool:
+    """アンカーから未正規化パス文字列の各実在コンポーネントを順に検査する。"""
+    anchor = _path_anchor(path_str)
     if not anchor:
-        return False
-    rel = abs_target[len(anchor) :]
-    parts = [seg for seg in rel.split(os.sep) if seg]
+        return True
+    if os.path.lexists(anchor) and _is_reparse_or_symlink(anchor):
+        return True
+    drive, tail = os.path.splitdrive(path_str)
+    rel = tail.lstrip("\\/")
+    parts = [seg for seg in rel.replace("\\", "/").split("/") if seg and seg != "."]
     cur = anchor
     for seg in parts:
+        if seg == "..":
+            cur = os.path.dirname(cur.rstrip("\\/")) or anchor
+            if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+                return True
+            continue
         cur = os.path.join(cur, seg)
         if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
+            return True
+    return False
+
+
+def _has_reparse_in_path_from_anchor(path: str | os.PathLike[str]) -> bool:
+    """正規化前後の両パスについて、アンカーから対象までの全実在コンポーネントにリパースポイントがないか検証する。"""
+    raw = os.fspath(path)
+    if not _path_anchor(raw):
+        return True
+    if os.path.lexists(raw) and _is_reparse_or_symlink(raw):
+        return True
+    if _walk_components_has_reparse(raw):
+        return True
+    abs_target = os.path.abspath(raw)
+    if abs_target != raw:
+        if os.path.lexists(abs_target) and _is_reparse_or_symlink(abs_target):
+            return True
+        if _walk_components_has_reparse(abs_target):
             return True
     return False
 
@@ -354,14 +395,16 @@ def _count_lines_capped(file_path: str, stop_at: int) -> tuple[int, bool, bool]:
     return lines, lines >= stop_at, False
 
 
-def _resolve_target_path(raw_path: str, cwd: str) -> str | None:
+def _resolve_target_path(raw_path: str, cwd: str) -> tuple[str, str] | None:
+    """(未正規化絶対パス, 正規化後絶対パス) を返す。解決不能なら None。"""
     cleaned = raw_path.strip()
     if not cleaned:
         return None
     if os.path.isabs(cleaned):
-        return os.path.abspath(cleaned)
+        return cleaned, os.path.abspath(cleaned)
     if cwd and cwd.strip():
-        return os.path.abspath(os.path.join(cwd.strip(), cleaned))
+        joined = os.path.join(cwd.strip(), cleaned)
+        return joined, os.path.abspath(joined)
     return None
 
 
@@ -424,14 +467,15 @@ def evaluate_read_file(
     if mode == "off" or tool_name != "read_file":
         return {"decision": "allow"}
 
-    resolved = _resolve_target_path(raw_path, cwd)
-    if resolved is None:
+    resolved_pair = _resolve_target_path(raw_path, cwd)
+    if resolved_pair is None:
         return {"decision": "allow"}
+    raw_joined, resolved = resolved_pair
 
     if not os.path.lexists(resolved):
         return {"decision": "allow"}
 
-    if _has_reparse_in_path_from_anchor(resolved):
+    if _has_reparse_in_path_from_anchor(raw_joined):
         _emit_diag("refused to inspect symlink/reparse target path", env=env)
         return {"decision": "allow"}
 
@@ -536,7 +580,8 @@ def evaluate_read_file(
 
     if mode == "clamp":
         if start_line is None:
-            overwrite = {"StartLine": 1, "EndLine": max_blind_lines}
+            clamp_end = max_range_span if violation == "oversized_range_read" else max_blind_lines
+            overwrite = {"StartLine": 1, "EndLine": clamp_end}
         else:
             overwrite = {"StartLine": start_line, "EndLine": start_line + max_range_span - 1}
         return {"decision": "allow", "reason": reason, "overwrite": overwrite}
