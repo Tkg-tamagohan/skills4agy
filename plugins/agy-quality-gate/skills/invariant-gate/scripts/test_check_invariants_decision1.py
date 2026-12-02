@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-19 / P1-01〜P1-06）。
+"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-20 / P1-01〜P1-06）。
 
 外部ネットワーク通信を行わず、SDK・REST・git diff・エラー経路をモックして検証する。
 """
@@ -1112,6 +1112,15 @@ class TestInvariantGate(unittest.TestCase):
         self.assertTrue(any("Keep non-exact English heading." in t for t in texts))
         self.assertTrue(any("Keep mixed non-exclusion heading." in t for t in texts))
         self.assertTrue(any("Keep active rule after excluded sections." in t for t in texts))
+
+
+    def test_INV_20_skill_doc_keeps_pr_ops_optional_and_standalone_fallback(self) -> None:
+        """INV-20: invariant-gate の手順が pr_ops を条件付き委任とし、単独配備時の代替手順を示す。"""
+        skill_text = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("対象プラグインが利用可能な場合は `agy-pr-review` の `pr_ops.py invariant-check` に委ねる", skill_text)
+        self.assertIn("検査前に対象ファイルをステージして `--staged` を使うか", skill_text)
+        self.assertIn("unified diff を外部で生成して `--diff-file` で入力する", skill_text)
+        self.assertNotIn("未追跡ファイルも含む作業ツリー全体の検査には `pr_ops.py invariant-check` を使う", skill_text)
 
 
 if __name__ == "__main__":

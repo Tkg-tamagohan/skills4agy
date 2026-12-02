@@ -73,7 +73,9 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invarian
   --base main --paths "src/**" --rules "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/systems-pre-pr-audit/SKILL.md" --strict
 ```
 
-`--base <ref>` はコミット済み差分（`base...HEAD`）のみを対象とし、未コミットの変更だけでは `skipped_empty_diff` になるため、追跡済みファイルの未コミット変更には引数なし実行（ステージ済みなら `--staged`）や `--diff-file` を、未追跡ファイルも含む作業ツリー全体の検査には `pr_ops.py invariant-check` を使う。
+`--base <ref>` はコミット済み差分（`base...HEAD`）のみを対象とし、未コミットの変更だけでは `skipped_empty_diff` になるため、追跡済みファイルの未コミット変更には引数なし実行（ステージ済みなら `--staged`）や `--diff-file` を使う。
+未追跡ファイルも含む作業ツリー全体の検査は、対象プラグインが利用可能な場合は `agy-pr-review` の `pr_ops.py invariant-check` に委ねる。
+`agy-pr-review` を無効化している環境では同梱 CLI が未追跡ファイルを自動収集しないため、検査前に対象ファイルをステージして `--staged` を使うか、未追跡ファイルを含む unified diff を外部で生成して `--diff-file` で入力する。
 呼び出し経路は `--backend auto`（既定）で `google-genai >= 3.2.0`（`api_version="v1beta"`）を優先し、`ImportError` または `client.decisions` 不在時は `run_decisions.py` 経由の REST へ自動で切り替える。
 
 ## 閾値と終了コード
