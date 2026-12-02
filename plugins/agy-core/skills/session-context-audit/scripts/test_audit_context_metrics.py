@@ -1550,8 +1550,10 @@ class TestAuditContextMetrics(unittest.TestCase):
                             {"name": "edit_file", "args": {"Path": "/repo/progress.md"}},
                             {"name": "edit_file", "args": {"Path": "/repo/src/app.py"}},
                             {"name": "edit_file", "args": {"Path": "/repo/src/util.py"}},
-                            {"name": "run_command", "args": {"CommandLine": "rg -n 'notfound' src/"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'notfound|missing' src/"}},
                             {"name": "run_command", "args": {"CommandLine": "rg -n 'foo' missing.py"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'unterminated"}},
+                            {"name": "run_command", "args": {"CommandLine": "rg -n 'foo' src/; python failing.py"}},
                             {"name": "run_command", "args": {"CommandLine": "pytest -q"}},
                         ],
                     ),
@@ -1559,9 +1561,11 @@ class TestAuditContextMetrics(unittest.TestCase):
                     _generic_step(3, status="DONE", content="OK"),  # progress.md (internal ok)
                     _generic_step(4, status="ERROR", content="Target not found"),  # app.py (work err)
                     _generic_step(5, status="DONE", content="OK"),  # util.py (work ok)
-                    _generic_step(6, status="DONE", content="Command exited with code 1.\n"),  # rg no match
+                    _generic_step(6, status="DONE", content="Command exited with code 1.\n"),  # rg no match (quoted |)
                     _generic_step(7, status="DONE", content="Command exited with code 1.\nrg: missing.py: No such file or directory\n"),  # rg real err
-                    _generic_step(8, status="DONE", content="Command exited with code 1.\n1 failed\n"),  # pytest real err
+                    _generic_step(8, status="DONE", content="Command exited with code 1.\nParserError: The string is missing the terminator\nCategoryInfo: ParserError\n"),  # PS ParserError
+                    _generic_step(9, status="DONE", content="Command exited with code 1.\n"),  # compound rg; python err
+                    _generic_step(10, status="DONE", content="Command exited with code 1.\n1 failed\n"),  # pytest real err
                 ],
                 subagent_ids=[tw_id, wk_id],
                 subagent_types={tw_id: "teamwork", wk_id: "worker"},
@@ -1614,8 +1618,8 @@ class TestAuditContextMetrics(unittest.TestCase):
             self.assertEqual(agg_p["total_work_edit_errors"], 1)
             self.assertEqual(agg_p["aggregate_work_edit_error_rate"], 0.5)
             self.assertEqual(agg_p["total_rg_no_match_exits"], 1)
-            self.assertEqual(agg_p["total_work_cmd_errors"], 2)
-            self.assertAlmostEqual(agg_p["aggregate_work_cmd_error_rate"], round(2 / 3, 4))
+            self.assertEqual(agg_p["total_work_cmd_errors"], 4)
+            self.assertAlmostEqual(agg_p["aggregate_work_cmd_error_rate"], round(4 / 5, 4))
 
             # サブエージェント側で teamwork パイプ違反を除外した worker_pipe_truncate_violations を確認
             out_s = io.StringIO()

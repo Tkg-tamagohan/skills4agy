@@ -1561,12 +1561,17 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                                 ),
                             }
                         ),
-                        # ペアなしの GENERIC で本物のフォールバックが来た場合は <unattributed>（直前の cat 等へ誤紐付けしない）
+                        # ペアなしの GENERIC で本物のフォールバック（生 JSON 形式）が来た場合は <unattributed> として計上
                         json.dumps(
                             {
                                 "type": "GENERIC",
                                 "created_at": "2026-11-26T10:00:06Z",
-                                "content": asw.PRETOOL_FALLBACK_MARKER,
+                                "content": json.dumps(
+                                    {
+                                        "decision": "ask",
+                                        "reason": asw.PRETOOL_FALLBACK_MARKER,
+                                    }
+                                ),
                             }
                         ),
                     ]

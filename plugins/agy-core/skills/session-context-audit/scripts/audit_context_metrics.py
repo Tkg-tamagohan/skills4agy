@@ -73,7 +73,10 @@ TEAMWORK_INTERNAL_FILENAMES: frozenset[str] = frozenset(
 SESSION_ID_PREFIX_MIN_LEN = 8
 SESSION_ID_PREFIX_RE = re.compile(r"^[0-9a-fA-F-]+$")
 LEADING_RG_CMD_RE = re.compile(r"^\s*rg(?:\.exe)?(?:\s|$)", re.IGNORECASE)
-RG_ERROR_MSG_RE = re.compile(r"(?im)(?:^|\s)rg:|regex parse error|No such file")
+RG_ERROR_MSG_RE = re.compile(
+    r"(?im)(?:^|\s)rg:|regex parse error|No such file|ParserError|CategoryInfo"
+    r"|FullyQualifiedErrorId|CommandNotFoundException|is not recognized|syntax error"
+)
 TURN_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
     ("1-49", 1, 49),
     ("50-99", 50, 99),
@@ -574,11 +577,38 @@ def _is_teamwork_internal_edit(path_value: Any) -> bool:
     return basename in TEAMWORK_INTERNAL_FILENAMES
 
 
+def _has_unquoted_shell_separator(cmd_str: str) -> bool:
+    """クォート外のコマンド連結記号（; & | 改行）が含まれるかを判定する。"""
+    quote: str | None = None
+    escaped = False
+    for ch in cmd_str:
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch in (";", "&", "|", "\n", "\r"):
+            return True
+    return False
+
+
 def _is_rg_no_match_exit(cmd_str: str, content_str: str, obj: dict[str, Any]) -> bool:
-    """先頭コマンドが rg で終了コード 1 かつエラー文を含まない（0 件ヒット）かを判定する。"""
+    """単独 rg コマンドで終了コード 1 かつエラー文を含まない（0 件ヒット）かを判定する。"""
     if obj.get("error"):
         return False
     if not LEADING_RG_CMD_RE.match(cmd_str):
+        return False
+    if _has_unquoted_shell_separator(cmd_str):
         return False
     m_exit = NONZERO_EXIT_RE.search(content_str)
     if not m_exit or m_exit.group(1) != "1":

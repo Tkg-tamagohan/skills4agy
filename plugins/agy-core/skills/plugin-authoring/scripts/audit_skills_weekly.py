@@ -152,7 +152,7 @@ FALLBACK_KV_SECRET_RE = re.compile(
     r"(?i)(\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*)(?:['\"][^'\"]*['\"]|[^\s'\";&|]+)"
 )
 FALLBACK_SOURCE_LINE_RE = re.compile(
-    r"(?:^\s*\d+[:\-]\s*|^[+-]|FALLBACK_REASON\s*=|PRETOOL_FALLBACK_MARKER\s*=|\"reason\"\s*:\s*\"Decision 1 guard unavailable)",
+    r"(?:^\s*\d+[:\-]\s*|^[+-]|FALLBACK_REASON\s*=|PRETOOL_FALLBACK_MARKER\s*=|`[^`]*Decision 1 guard unavailable)",
     re.IGNORECASE,
 )
 
