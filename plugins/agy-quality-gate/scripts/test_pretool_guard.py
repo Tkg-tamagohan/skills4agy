@@ -239,7 +239,7 @@ class TestPretoolGuard(unittest.TestCase):
             "git status || dir",
             "git status & dir",
             "ls | findstr py",
-            "ls > files.txt",
+            "ls > files.bin",
             "dir < input.txt",
             "git status & echo bg",
             "git status $(whoami)",
@@ -1659,7 +1659,7 @@ class TestPretoolGuard(unittest.TestCase):
 
         deferred_cmds = [
             'rg -n "foo|bar" .env',
-            'rg -n "foo|bar" . > out.txt',
+            'rg -n "foo|bar" . > out.bin',
             'rg -n "foo|bar" . | findstr foo',
             'rg "foo\\" > evil.txt # "',
             'rg "foo\\\\" > evil.txt # "',
@@ -4217,6 +4217,95 @@ class TestPretoolGuard(unittest.TestCase):
             )
             self.assertEqual(json.loads(proc_normal.stdout)["decision"], "allow")
             self.assertTrue((clean_dir / "__pycache__").is_dir())
+
+    def test_powershell_utf16_redirect_detection(self) -> None:
+        """PowerShell 5.1 の UTF-16 LE リダイレクト罠（> / >>）が対象拡張子のみ ask になり、除外条件は誤検知しない。"""
+        # 1. 検知対象（テキスト・構造化データ拡張子への > / >> / 1>）
+        ask_cmds = [
+            "python scripts/audit.py > out.json",
+            "python scripts/audit.py >> out.jsonl",
+            'git diff > "$env:TEMP/report.md"',
+            "ls > files.txt",
+            'rg -n "foo|bar" . > out.txt',
+            "python export.py 1> data.csv",
+            "python export.py 1>> data.tsv",
+            "echo key: val > config.yaml",
+            "echo key: val > config.yml",
+            "echo a=1 > Cargo.toml",
+            "echo '<r/>' > data.xml",
+            "python a.py > out.json; echo done",
+        ]
+        for cmd in ask_cmds:
+            with self.subTest(ask_cmd=cmd):
+                res = pg.evaluate_stage1(cmd, posix_shell=False)
+                self.assertIsNotNone(res, f"Expected ask for PS redirect: {cmd}")
+                assert res is not None
+                self.assertEqual(res[0], "ask")
+                self.assertIn("UTF-16 LE", res[1])
+                self.assertIn("--output", res[1])
+
+        # 2. teamwork セッションでも PowerShell リダイレクト罠は allow せず ask を返す
+        res_tw = pg.evaluate_stage1(
+            "python scripts/audit.py > out.json",
+            is_teamwork=True,
+            posix_shell=False,
+        )
+        self.assertIsNotNone(res_tw)
+        assert res_tw is not None
+        self.assertEqual(res_tw[0], "ask")
+        self.assertIn("UTF-16 LE", res_tw[1])
+
+        # 3. 除外条件（2>, 2>&1, >&2, NUL, /dev/null, Out-Null, bash -c, クォート内 >, -gt, Out-File, 非対象拡張子）
+        non_ask_cmds = [
+            "python scripts/audit.py 2> err.txt",
+            "python scripts/audit.py 2>> err.txt",
+            "python scripts/audit.py 2>&1",
+            "python scripts/audit.py >&2",
+            "python scripts/audit.py 1>&2",
+            "python scripts/audit.py > NUL",
+            "python scripts/audit.py > nul",
+            "python scripts/audit.py > /dev/null",
+            "python scripts/audit.py > $null",
+            "python scripts/audit.py | Out-Null",
+            'bash -c "echo hi > out.json"',
+            "sh -c 'ls > files.txt'",
+            'echo "a > b.json"',
+            "python -c \"print('x > y.md')\"",
+            "if ($x -gt 5) { echo ok }",
+            "Get-Content a.txt | Out-File -FilePath out.json -Encoding utf8",
+            "python dump.py > out.bin",
+            "python dump.py > out.log",
+            "echo a `> b.json",
+        ]
+        for cmd in non_ask_cmds:
+            with self.subTest(non_ask_cmd=cmd):
+                res = pg.evaluate_stage1(cmd, posix_shell=False)
+                if res is not None:
+                    self.assertNotEqual(
+                        res[1],
+                        pg.POWERSHELL_UTF16_REDIRECT_REASON,
+                        f"Unexpected PS UTF-16 redirect trigger for: {cmd}",
+                    )
+
+        # 4. POSIX シェル時は通常の > out.json を誤検知しない（ただし PowerShell 構文混在時は検知する）
+        res_posix = pg.evaluate_stage1("python scripts/audit.py > out.json", posix_shell=True)
+        self.assertIsNone(res_posix)
+        res_posix_ps = pg.evaluate_stage1(
+            '$env:PYTHONUTF8="1"; python scripts/audit.py > out.json',
+            posix_shell=True,
+        )
+        self.assertIsNotNone(res_posix_ps)
+        assert res_posix_ps is not None
+        self.assertEqual(res_posix_ps[0], "ask")
+
+        # 5. セキュリティ優先順位：破壊的操作や秘密露出は ask へ格下げされない
+        res_destruct = pg.evaluate_stage1("rm -rf / > out.txt", posix_shell=False)
+        self.assertIsNotNone(res_destruct)
+        assert res_destruct is not None
+        self.assertEqual(res_destruct[0], "force_ask")
+
+        res_secret = pg.evaluate_stage1("cat .env > out.txt", posix_shell=False)
+        self.assertIsNone(res_secret)
 
 
 if __name__ == "__main__":

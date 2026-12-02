@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.10.0"
+CLI_VERSION = "0.11.0"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -6119,6 +6119,173 @@ def _detect_teamwork_dynamic_exec_or_obfuscation(
     return None
 
 
+POWERSHELL_UTF16_REDIRECT_EXTS: tuple[str, ...] = (
+    ".json",
+    ".jsonl",
+    ".md",
+    ".txt",
+    ".csv",
+    ".tsv",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".xml",
+)
+POWERSHELL_UTF16_NULL_TARGETS: frozenset[str] = frozenset(
+    {"nul", "nul:", "/dev/null", "$null", "out-null"}
+)
+POWERSHELL_SYNTAX_HINT_RE = re.compile(
+    r"(?i)(?:^|[\s;|&(])(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b|\$env:[A-Za-z_]"
+)
+POWERSHELL_UTF16_REDIRECT_REASON = (
+    "PowerShell 5.1 の `>` リダイレクトは UTF-16 LE (BOM 付き) で出力され"
+    "後続の UTF-8 読込で失敗します。`--output` オプションまたは Python の "
+    '`encoding="utf-8"` 書込を使用してください'
+)
+
+
+def _detect_powershell_utf16_redirect(
+    command: str,
+    *,
+    posix_shell: bool,
+    has_posix_heredoc: bool = False,
+) -> str | None:
+    """PowerShell 5.1 の UTF-16 LE リダイレクト罠（> / >> でテキスト・構造化ファイルへ書出）を検知する。"""
+    if has_posix_heredoc or ">" not in command:
+        return None
+    if posix_shell and not POWERSHELL_SYNTAX_HINT_RE.search(command):
+        return None
+
+    n = len(command)
+    i = 0
+    in_single = False
+    in_double = False
+    matched_target: str | None = None
+
+    while i < n:
+        ch = command[i]
+        if in_single:
+            if ch == "'":
+                if i + 1 < n and command[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "`" and not posix_shell and i + 1 < n:
+                i += 2
+                continue
+            if ch == "\\" and posix_shell and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                # Windows 側で \" が現れた場合は POSIX/Win 間で引用境界が曖昧なため Stage 2 へ委ねる
+                if not posix_shell and i > 0 and command[i - 1] == "\\":
+                    return None
+                in_double = False
+            i += 1
+            continue
+
+        if ch == "`" and not posix_shell and i + 1 < n:
+            i += 2
+            continue
+        if ch == "\\" and posix_shell and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or command[i - 1] in " \t\r\n;|&("):
+            nl = command.find("\n", i)
+            if nl == -1:
+                break
+            i = nl + 1
+            continue
+
+        if ch == ">":
+            prev = command[i - 1] if i > 0 else ""
+            prev2 = command[i - 2] if i > 1 else ""
+            # 矢印演算子や比較記号、または stderr/他ストリーム向けリダイレクト (2>, *>, 3> 等) を除外
+            is_non_stdout_fd = prev in "23456*" and (
+                i == 1 or prev2 in " \t\r\n;|&("
+            )
+            is_operator_part = prev in "-=<>"
+            j = i + 1
+            if j < n and command[j] == ">":
+                j += 1
+            # ストリーム統合リダイレクト (>&2, 2>&1 等) を除外
+            if j < n and command[j] == "&":
+                i = j + 1
+                continue
+            if is_non_stdout_fd or is_operator_part:
+                i = j
+                continue
+
+            while j < n and command[j] in " \t":
+                j += 1
+            if j >= n or command[j] == "&":
+                i = j
+                continue
+
+            if command[j] in ("'", '"'):
+                q = command[j]
+                j += 1
+                start = j
+                closed = False
+                while j < n:
+                    c = command[j]
+                    if q == "'" and c == "'":
+                        if j + 1 < n and command[j + 1] == "'":
+                            j += 2
+                            continue
+                        closed = True
+                        break
+                    if q == '"' and c == "`" and not posix_shell and j + 1 < n:
+                        j += 2
+                        continue
+                    if q == '"' and c == '"':
+                        closed = True
+                        break
+                    j += 1
+                if not closed:
+                    return None
+                target = command[start:j].strip()
+                j += 1
+            else:
+                start = j
+                while j < n and command[j] not in " \t\r\n;|&<>()":
+                    j += 1
+                target = command[start:j].strip()
+
+            norm = target.strip("'\"").lower()
+            if (
+                norm
+                and norm not in POWERSHELL_UTF16_NULL_TARGETS
+                and any(
+                    norm.endswith(ext) and len(norm) > len(ext)
+                    for ext in POWERSHELL_UTF16_REDIRECT_EXTS
+                )
+            ):
+                matched_target = target
+            i = j
+            continue
+
+        i += 1
+
+    # 未閉鎖クォートを含む曖昧コマンドは安全側（Stage 2 精査）へ委ねる
+    if in_single or in_double:
+        return None
+    if matched_target is not None:
+        return POWERSHELL_UTF16_REDIRECT_REASON
+    return None
+
+
 def evaluate_stage1(
     command: str,
     *,
@@ -6243,6 +6410,13 @@ def evaluate_stage1(
                 "force_ask",
                 f"Requires explicit confirmation: dynamic execution or obfuscated syntax detected in /teamwork ({dynamic_reason}).",
             )
+        ps_redirect_reason = _detect_powershell_utf16_redirect(
+            push_scan_text,
+            posix_shell=posix_shell,
+            has_posix_heredoc=bool(heredoc_opener_lines),
+        )
+        if ps_redirect_reason is not None:
+            return ("ask", ps_redirect_reason)
         return (
             "allow",
             "Allowed in active /teamwork subagent session (safety blacklists passed).",
@@ -6259,6 +6433,13 @@ def evaluate_stage1(
                     "Allowed by local whitelist (safe feature-branch git push and read-only commands).",
                 )
             return ("allow", "Allowed by local read-only and unit-test whitelist.")
+        ps_redirect_reason = _detect_powershell_utf16_redirect(
+            stripped_for_scan if use_stripped else command,
+            posix_shell=posix_shell,
+            has_posix_heredoc=bool(heredoc_opener_lines),
+        )
+        if ps_redirect_reason is not None:
+            return ("ask", ps_redirect_reason)
 
     return None
 
