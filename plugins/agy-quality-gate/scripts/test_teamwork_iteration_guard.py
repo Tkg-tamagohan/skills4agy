@@ -712,6 +712,306 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                 self.assertEqual(rc4, 0)
                 self.assertEqual(json.loads(out4), {})
 
+    def _setup_parent_session(self, brain: Path, cid: str) -> tuple[Path, Path]:
+        art = brain / cid
+        art.mkdir(parents=True, exist_ok=True)
+        tr = art / ".system_generated" / "logs" / "transcript.jsonl"
+        tr.parent.mkdir(parents=True, exist_ok=True)
+        first_line = {
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "please implement feature X",
+        }
+        tr.write_text(json.dumps(first_line, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        return tr, art
+
+    def test_TIG_14_parent_below_first_milestone_returns_empty_without_state_or_transcript_io(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            payload = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 79,
+                }
+            )
+            with mock.patch.object(
+                guard, "_is_parent_session_transcript", side_effect=AssertionError("must not read transcript")
+            ):
+                rc, out, _ = _run_main([], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)})
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out), {})
+            self.assertFalse((state_dir / "teamwork_iteration_guard" / f"{CID_NORMAL}.json").exists())
+
+    def test_TIG_15_parent_milestone_80_injects_system_message_and_records_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            payload = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc, out, _ = _run_main([], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)})
+            self.assertEqual(rc, 0)
+            res = json.loads(out)
+            self.assertEqual(res.get("terminationBehavior"), "")
+            msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[session-handoff 節目通知]", msg)
+            self.assertIn("80 ターン目", msg)
+            state_file = state_dir / "teamwork_iteration_guard" / f"{CID_NORMAL}.json"
+            self.assertTrue(state_file.is_file())
+            state_obj = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(state_obj.get("parent_warned_milestones"), [80])
+
+    def test_TIG_16_parent_between_81_and_149_is_deduplicated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            env = {"PLUGIN_DATA": str(state_dir)}
+            p80 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc80, out80, _ = _run_main([], stdin_text=p80, env=env)
+            self.assertEqual(rc80, 0)
+            self.assertIn("injectSteps", json.loads(out80))
+
+            for turn in (81, 100, 149):
+                p = json.dumps(
+                    {
+                        "conversationId": CID_NORMAL,
+                        "transcriptPath": str(tr),
+                        "artifactDirectoryPath": str(art),
+                        "invocationNum": turn,
+                    }
+                )
+                rc, out, _ = _run_main([], stdin_text=p, env=env)
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(out), {}, msg=f"turn={turn}")
+
+    def test_TIG_17_parent_milestone_150_injects_second_notice_and_updates_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            env = {"PLUGIN_DATA": str(state_dir)}
+            for turn in (80, 150):
+                p = json.dumps(
+                    {
+                        "conversationId": CID_NORMAL,
+                        "transcriptPath": str(tr),
+                        "artifactDirectoryPath": str(art),
+                        "invocationNum": turn,
+                    }
+                )
+                rc, out, _ = _run_main([], stdin_text=p, env=env)
+                self.assertEqual(rc, 0)
+                res = json.loads(out)
+                self.assertEqual(res.get("terminationBehavior"), "")
+                self.assertIn(f"{turn} ターン目", res["injectSteps"][0]["systemMessage"]["systemMessage"])
+            state_file = state_dir / "teamwork_iteration_guard" / f"{CID_NORMAL}.json"
+            state_obj = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(state_obj.get("parent_warned_milestones"), [80, 150])
+
+    def test_TIG_18_parent_turn_200_never_terminates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            env = {"PLUGIN_DATA": str(state_dir)}
+            p150 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 150,
+                }
+            )
+            _run_main([], stdin_text=p150, env=env)
+
+            p200 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 200,
+                }
+            )
+            rc, out, _ = _run_main([], stdin_text=p200, env=env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out), {})
+
+    def test_TIG_19_subagent_and_swarm_worker_system_message_never_get_parent_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = _setup_conversation(
+                brain, CID_WORKER, parent_cid=CID_PARENT, self_type_name="swarm_worker"
+            )
+            payload = json.dumps(
+                {
+                    "conversationId": CID_WORKER,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 100,
+                }
+            )
+            rc, out, _ = _run_main([], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)})
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out), {})
+
+    def test_TIG_20_teamwork_monitored_conversation_prioritizes_teamwork_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = _setup_conversation(
+                brain,
+                CID_ORCH,
+                subagents=[
+                    ("b1000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
+                    ("b1000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
+                    ("b1000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                ],
+            )
+            payload = json.dumps(
+                {
+                    "conversationId": CID_ORCH,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc, out, _ = _run_main([], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)})
+            self.assertEqual(rc, 0)
+            res = json.loads(out)
+            self.assertEqual(res.get("terminationBehavior"), "terminate")
+            self.assertIn("errorMessage", res["injectSteps"][0])
+
+    def test_TIG_21_env_parent_handoff_milestones_off_disables_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            payload = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 150,
+                }
+            )
+            for disable_val in ("off", "0", ""):
+                rc, out, _ = _run_main(
+                    [],
+                    stdin_text=payload,
+                    env={
+                        "PLUGIN_DATA": str(state_dir),
+                        guard.ENV_PARENT_HANDOFF_MILESTONES: disable_val,
+                    },
+                )
+                self.assertEqual(rc, 0, msg=f"val={disable_val!r}")
+                self.assertEqual(json.loads(out), {}, msg=f"val={disable_val!r}")
+
+    def test_TIG_22_parent_milestone_dry_run_does_not_write_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            payload = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc, out, _ = _run_main(
+                ["--dry-run"], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)}
+            )
+            self.assertEqual(rc, 0)
+            res = json.loads(out)
+            self.assertEqual(res.get("terminationBehavior"), "")
+            self.assertIn("[session-handoff 節目通知]", res["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertFalse((state_dir / "teamwork_iteration_guard" / f"{CID_NORMAL}.json").exists())
+
+    def test_TIG_23_cli_schema_includes_parent_handoff_milestones_and_validates_flag(self) -> None:
+        static_schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        rc, out, _ = _run_main(["--cli-schema"])
+        self.assertEqual(rc, 0)
+        live_schema = json.loads(out)
+        self.assertEqual(live_schema, static_schema)
+        self.assertIn("--parent-handoff-milestones", live_schema["root_flags"])
+
+        rc_bad, _, _ = _run_main(["--parent-handoff-milestones", "80,abc"])
+        self.assertEqual(rc_bad, 2)
+
+    def test_TIG_24_parent_milestone_fallback_state_merges_and_deduplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            state_dir = Path(tmp) / "state"
+            tr, art = self._setup_parent_session(brain, CID_NORMAL)
+            env = {"PLUGIN_DATA": str(state_dir)}
+
+            # ターン 80 は第 1 候補 (PLUGIN_DATA) へ [80] を保存
+            p80 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 80,
+                }
+            )
+            rc80, out80, _ = _run_main([], stdin_text=p80, env=env)
+            self.assertEqual(rc80, 0)
+            self.assertIn("injectSteps", json.loads(out80))
+
+            # ターン 150 で第 1 候補への書込が失敗し、第 2 候補 (artifactDir) へ [80, 150] をフォールバック保存
+            orig_write = guard._write_state_atomic
+
+            def fail_primary(state_file: str, state_obj: dict, *, env: dict) -> bool:
+                if str(state_dir) in state_file:
+                    return False
+                return orig_write(state_file, state_obj, env=env)
+
+            p150 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 150,
+                }
+            )
+            with mock.patch.object(guard, "_write_state_atomic", side_effect=fail_primary):
+                rc150, out150, _ = _run_main([], stdin_text=p150, env=env)
+                self.assertEqual(rc150, 0)
+                self.assertIn("150 ターン目", json.loads(out150)["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # ターン 151 では第 1 候補 [80] と第 2 候補 [80, 150] が和集合マージされ重複抑止される
+            p151 = json.dumps(
+                {
+                    "conversationId": CID_NORMAL,
+                    "transcriptPath": str(tr),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 151,
+                }
+            )
+            rc151, out151, _ = _run_main([], stdin_text=p151, env=env)
+            self.assertEqual(rc151, 0)
+            self.assertEqual(json.loads(out151), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "pretool_guard",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "kind": "hook",
   "root_flags": [
     "--cli-schema",

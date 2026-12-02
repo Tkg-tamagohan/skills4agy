@@ -14,6 +14,21 @@
       }
     ]
   },
+  "read-file-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/read_file_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "teamwork-iteration-guard": {
     "enabled": true,
     "PreInvocation": [

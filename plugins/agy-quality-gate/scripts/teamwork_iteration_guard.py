@@ -20,16 +20,18 @@ import sys
 from typing import Any
 
 CLI_NAME = "teamwork_iteration_guard"
-CLI_VERSION = "0.9.2"
+CLI_VERSION = "0.10.0"
 CLI_KIND = "hook"
 
 DEFAULT_SOFT_MAX_ROUNDS = 2
 DEFAULT_HARD_MAX_ROUNDS = 4
 DEFAULT_MAX_INVOCATIONS = 80
+DEFAULT_PARENT_HANDOFF_MILESTONES: tuple[int, ...] = (80, 150)
 
 ENV_SOFT_MAX_ROUNDS = "SKILLS4AGY_TEAMWORK_SOFT_MAX_ROUNDS"
 ENV_HARD_MAX_ROUNDS = "SKILLS4AGY_TEAMWORK_HARD_MAX_ROUNDS"
 ENV_MAX_INVOCATIONS = "SKILLS4AGY_TEAMWORK_MAX_INVOCATIONS"
+ENV_PARENT_HANDOFF_MILESTONES = "SKILLS4AGY_PARENT_HANDOFF_MILESTONES"
 
 MONITORED_SELF_TYPES: frozenset[str] = frozenset({"teamwork", "teamwork_orchestrator"})
 VERIFIER_SUBAGENT_TYPES: frozenset[str] = frozenset(
@@ -103,6 +105,7 @@ CLI_SCHEMA: dict[str, Any] = {
         "--help",
         "--invocation-num",
         "--max-invocations",
+        "--parent-handoff-milestones",
         "--soft-max-rounds",
         "--state-dir",
         "--teamwork",
@@ -429,20 +432,37 @@ def _resolve_state_file_path(
     return candidates[0] if candidates else None
 
 
+def _extract_warned_milestones(state: dict[str, Any]) -> list[int]:
+    raw_warned = state.get("parent_warned_milestones")
+    if not isinstance(raw_warned, list):
+        return []
+    return sorted(
+        {item for item in raw_warned if isinstance(item, int) and not isinstance(item, bool) and item > 0}
+    )
+
+
 def _read_best_state(
     candidates: list[str], conversation_id: str, *, env: dict[str, str]
 ) -> dict[str, Any]:
-    """候補群から読み取れる有効状態のうち last_warned_round が最大のものを返す。"""
+    """候補群から有効状態を読み込み、last_warned_round 最大を代表としつつ parent_warned_milestones を和集合マージして返す。"""
     best: dict[str, Any] = {}
-    best_round = -1
+    best_key: tuple[int, int, int] = (-1, -1, -1)
+    merged_milestones: set[int] = set()
     for cand in candidates:
         st = _read_state(cand, conversation_id, env=env)
         if not st:
             continue
         warned = _parse_non_negative_int(st.get("last_warned_round")) or 0
-        if warned > best_round:
-            best = st
-            best_round = warned
+        milestones = _extract_warned_milestones(st)
+        merged_milestones.update(milestones)
+        max_milestone = milestones[-1] if milestones else 0
+        last_inv = _parse_non_negative_int(st.get("last_invocation_num")) or 0
+        cand_key = (warned, max_milestone, last_inv)
+        if cand_key > best_key:
+            best = dict(st)
+            best_key = cand_key
+    if best and merged_milestones:
+        best["parent_warned_milestones"] = sorted(merged_milestones)
     return best
 
 
@@ -723,6 +743,160 @@ def _resolve_positive_env_int(env: dict[str, str], key: str, default: int) -> in
     return val
 
 
+def _parse_milestones(raw: str) -> tuple[int, ...]:
+    """カンマ区切りの正の整数列を昇順・重複除去済みタプルへ変換する。空文字・off・0 は無効化。"""
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in ("off", "0"):
+        return ()
+    values: set[int] = set()
+    for part in cleaned.split(","):
+        token = part.strip()
+        if not token or not token.isdigit():
+            raise ValueError(f"invalid milestone value: {part!r}")
+        num = int(token)
+        if num < 1:
+            raise ValueError(f"milestone must be >= 1: {num}")
+        values.add(num)
+    return tuple(sorted(values))
+
+
+def _resolve_parent_handoff_milestones(env: dict[str, str]) -> tuple[int, ...]:
+    if ENV_PARENT_HANDOFF_MILESTONES not in env:
+        return DEFAULT_PARENT_HANDOFF_MILESTONES
+    raw = env.get(ENV_PARENT_HANDOFF_MILESTONES, "")
+    try:
+        return _parse_milestones(raw)
+    except ValueError as exc:
+        _emit_diag(
+            f"invalid {ENV_PARENT_HANDOFF_MILESTONES} ({exc}); fallback to {DEFAULT_PARENT_HANDOFF_MILESTONES}",
+            env=env,
+        )
+        return DEFAULT_PARENT_HANDOFF_MILESTONES
+
+
+def _is_parent_session_transcript(
+    brain_root: str | None,
+    conversation_id: str,
+    transcript_path: str,
+    *,
+    env: dict[str, str],
+) -> bool:
+    """transcript.jsonl 先頭 1 行を O(1) 確認し、親セッション（USER_INPUT / USER_EXPLICIT）のみ True を返す。"""
+    tpath = ""
+    if transcript_path and transcript_path.strip():
+        tpath = os.path.abspath(transcript_path.strip())
+    elif brain_root is not None and UUID_RE.fullmatch(conversation_id):
+        tpath = os.path.abspath(
+            os.path.join(brain_root, conversation_id, ".system_generated", "logs", "transcript.jsonl")
+        )
+    if not tpath:
+        return False
+    if not os.path.lexists(tpath) or _has_reparse_in_path_from_anchor(tpath):
+        return False
+    try:
+        st = os.lstat(tpath)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        with open(tpath, "r", encoding="utf-8", errors="replace") as fh:
+            first_line = fh.readline(MAX_TRANSCRIPT_FIRST_LINE_BYTES)
+        if not first_line:
+            return False
+        first_obj = _load_strict_json(first_line)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+    if not isinstance(first_obj, dict):
+        return False
+    if first_obj.get("type") != "USER_INPUT":
+        return False
+    if first_obj.get("source") != "USER_EXPLICIT":
+        return False
+    content = str(first_obj.get("content") or "")
+    if TEAMWORK_SENDER_RE.search(content):
+        return False
+    return True
+
+
+def _build_parent_handoff_message(*, invocation_num: int, target: int) -> str:
+    return (
+        f"[session-handoff 節目通知] この親セッションは現在 {invocation_num} ターン目（節目: {target} ターン）です。\n"
+        "作業の区切りがついた段階でスキル session-handoff による引き継ぎメモ作成と新規セッション移行、"
+        "または未記録の決定を退避したうえでの /compact を検討してください。"
+    )
+
+
+def _evaluate_parent_handoff_milestone(
+    *,
+    brain_root: str | None,
+    conversation_id: str,
+    transcript_path: str,
+    artifact_dir: str,
+    invocation_num: int,
+    milestones: tuple[int, ...],
+    explicit_state_dir: str | None,
+    dry_run: bool,
+    env: dict[str, str],
+) -> dict[str, Any]:
+    """非 Teamwork 親セッションの長期化節目通知を評価する（強制停止は行わない）。"""
+    if not milestones or invocation_num < milestones[0]:
+        return {}
+
+    if not _is_parent_session_transcript(
+        brain_root, conversation_id, transcript_path, env=env
+    ):
+        return {}
+
+    target = max(m for m in milestones if invocation_num >= m)
+    candidates = _iter_state_file_candidates(
+        conversation_id,
+        explicit_state_dir=explicit_state_dir,
+        artifact_dir=artifact_dir,
+        env=env,
+    )
+    prev_state: dict[str, Any] = {}
+    if candidates:
+        prev_state = _read_best_state(candidates, conversation_id, env=env)
+
+    raw_warned = prev_state.get("parent_warned_milestones")
+    warned_set: set[int] = set()
+    if isinstance(raw_warned, list):
+        for item in raw_warned:
+            if isinstance(item, int) and not isinstance(item, bool) and item > 0:
+                warned_set.add(item)
+
+    if target in warned_set:
+        return {}
+
+    updated_warned = sorted(warned_set | {m for m in milestones if m <= target})
+    if not dry_run and candidates:
+        next_state = {
+            "schema_version": 1,
+            "conversation_id": conversation_id,
+            "last_warned_round": _parse_non_negative_int(prev_state.get("last_warned_round")) or 0,
+            "last_seen_rounds": _parse_non_negative_int(prev_state.get("last_seen_rounds")) or 0,
+            "last_verifier_files": _parse_non_negative_int(prev_state.get("last_verifier_files")) or 0,
+            "last_invocation_num": invocation_num,
+            "warn_count": _parse_non_negative_int(prev_state.get("warn_count")) or 0,
+            "terminated": bool(prev_state.get("terminated", False)),
+            "parent_warned_milestones": updated_warned,
+        }
+        _write_state_with_fallback(candidates, next_state, env=env)
+
+    return {
+        "injectSteps": [
+            {
+                "systemMessage": {
+                    "systemMessage": _build_parent_handoff_message(
+                        invocation_num=invocation_num,
+                        target=target,
+                    )
+                }
+            }
+        ],
+        "terminationBehavior": "",
+    }
+
+
 def _build_soft_warning_message(
     *,
     verification_rounds: int,
@@ -770,6 +944,7 @@ def evaluate_pre_invocation(
     soft_max_rounds: int,
     hard_max_rounds: int,
     max_invocations: int,
+    parent_handoff_milestones: tuple[int, ...] = DEFAULT_PARENT_HANDOFF_MILESTONES,
     force_teamwork: bool = False,
     explicit_brain_root: str | None = None,
     explicit_state_dir: str | None = None,
@@ -798,7 +973,17 @@ def evaluate_pre_invocation(
         is_monitored = _is_self_teamwork_parent_marked(brain_root, conversation_id, env=environ)
 
     if not is_monitored:
-        return {}
+        return _evaluate_parent_handoff_milestone(
+            brain_root=brain_root,
+            conversation_id=conversation_id,
+            transcript_path=transcript_path,
+            artifact_dir=artifact_dir,
+            invocation_num=invocation_num,
+            milestones=parent_handoff_milestones,
+            explicit_state_dir=explicit_state_dir,
+            dry_run=dry_run,
+            env=environ,
+        )
 
     exceeds_hard_rounds = verification_rounds > hard_max_rounds
     exceeds_max_invocations = invocation_num >= max_invocations
@@ -822,6 +1007,9 @@ def evaluate_pre_invocation(
                     "warn_count": _parse_non_negative_int(prev.get("warn_count")) or 0,
                     "terminated": True,
                 }
+                prev_milestones = _extract_warned_milestones(prev)
+                if prev_milestones:
+                    next_state["parent_warned_milestones"] = prev_milestones
                 _write_state_with_fallback(candidates, next_state, env=environ)
         return {
             "injectSteps": [
@@ -865,6 +1053,9 @@ def evaluate_pre_invocation(
                 "warn_count": (_parse_non_negative_int(prev_state.get("warn_count")) or 0) + 1,
                 "terminated": False,
             }
+            prev_milestones = _extract_warned_milestones(prev_state)
+            if prev_milestones:
+                next_state["parent_warned_milestones"] = prev_milestones
             _write_state_with_fallback(candidates, next_state, env=environ)
 
         return {
@@ -930,6 +1121,11 @@ def build_arg_parser() -> Any:
         help=f"補助硬上限（terminate で停止する invocationNum 閾値、既定: {DEFAULT_MAX_INVOCATIONS}）",
     )
     parser.add_argument(
+        "--parent-handoff-milestones",
+        default=None,
+        help="親セッション長期化通知の節目ターン数（カンマ区切り正整数、off または 0 で無効化、既定: 80,150）",
+    )
+    parser.add_argument(
         "--state-dir",
         default=None,
         help="状態 JSON の保存先ディレクトリを明示指定する（PLUGIN_ROOT 配下は拒否）",
@@ -980,6 +1176,7 @@ def _parse_cli_args(argv: list[str] | None) -> tuple[dict[str, Any], Any | None]
                 "soft_max_rounds": None,
                 "hard_max_rounds": None,
                 "max_invocations": None,
+                "parent_handoff_milestones": None,
                 "state_dir": None,
                 "conversation_id": None,
                 "transcript": None,
@@ -1057,6 +1254,15 @@ def main(
             if opts["max_invocations"] is not None
             else _resolve_positive_env_int(environ, ENV_MAX_INVOCATIONS, DEFAULT_MAX_INVOCATIONS)
         )
+        if opts["parent_handoff_milestones"] is not None:
+            try:
+                parent_handoff_milestones = _parse_milestones(opts["parent_handoff_milestones"])
+            except ValueError as exc:
+                if parser is not None:
+                    parser.error(f"--parent-handoff-milestones: {exc}")
+                return 2
+        else:
+            parent_handoff_milestones = _resolve_parent_handoff_milestones(environ)
 
         if hard_max_rounds < soft_max_rounds:
             if parser is not None and (
@@ -1132,6 +1338,7 @@ def main(
             soft_max_rounds=soft_max_rounds,
             hard_max_rounds=hard_max_rounds,
             max_invocations=max_invocations,
+            parent_handoff_milestones=parent_handoff_milestones,
             force_teamwork=bool(opts["teamwork"]),
             explicit_brain_root=opts["brain_root"],
             explicit_state_dir=opts["state_dir"],
