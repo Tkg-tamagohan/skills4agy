@@ -268,19 +268,20 @@ def _check_safe_path(raw_path: str, flag_name: str, *, must_exist: bool) -> Path
 
 
 def _is_under_plugin_root(path: Path) -> bool:
-    target = os.path.normcase(os.path.abspath(str(path)))
-    plugin_root = os.path.normcase(os.path.abspath(str(PLUGIN_ROOT)))
-    if target == plugin_root:
-        return True
+    plugin_root_real = os.path.normcase(os.path.realpath(str(PLUGIN_ROOT)))
     sep = os.sep
-    prefix = plugin_root if plugin_root.endswith(sep) else plugin_root + sep
-    return target.startswith(prefix)
+    prefix = plugin_root_real if plugin_root_real.endswith(sep) else plugin_root_real + sep
+    for candidate in (
+        os.path.normcase(os.path.realpath(str(path))),
+        os.path.normcase(os.path.abspath(str(path))),
+    ):
+        if candidate == plugin_root_real or candidate.startswith(prefix):
+            return True
+    return False
 
 
-def _default_state_file(anchor_path: Path, symbol: str) -> Path:
-    base_dir = anchor_path.parent if anchor_path.is_file() or anchor_path.suffix else anchor_path
-    repo_key = os.path.normcase(os.path.abspath(str(base_dir)))
-    repo_hash = hashlib.sha256(repo_key.encode("utf-8")).hexdigest()[:16]
+def _default_state_file(scope_key: str, symbol: str) -> Path:
+    repo_hash = hashlib.sha256(scope_key.encode("utf-8")).hexdigest()[:16]
     sym_hash = hashlib.sha256(symbol.encode("utf-8")).hexdigest()[:16]
     temp_root = Path(os.path.realpath(tempfile.gettempdir()))
     return temp_root / "skills4agy-opt-loop" / repo_hash / f"{sym_hash}.json"
@@ -288,7 +289,7 @@ def _default_state_file(anchor_path: Path, symbol: str) -> Path:
 
 def _resolve_state_file(
     raw_state_file: str | None,
-    anchor_path: Path,
+    scope_key: str,
     symbol: str,
     *,
     for_write: bool,
@@ -296,7 +297,7 @@ def _resolve_state_file(
     if raw_state_file is not None:
         state_path = _check_safe_path(raw_state_file, "--state-file", must_exist=False)
     else:
-        state_path = _default_state_file(anchor_path, symbol)
+        state_path = _default_state_file(scope_key, symbol)
         state_path = _check_safe_path(str(state_path), "--state-file", must_exist=False)
 
     if for_write and _is_under_plugin_root(state_path):
@@ -439,7 +440,7 @@ def count_branch_instructions(asm_text: str) -> int:
         for comment_tok in ("#", ";", "//"):
             if comment_tok in line:
                 line = line.split(comment_tok, 1)[0].strip()
-        if not line:
+        if not line or line.endswith(":"):
             continue
         opcode = line.split(None, 1)[0].lower()
         if X86_BRANCH_RE.fullmatch(opcode):
@@ -499,12 +500,12 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=15,
                 check=False,
             )
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
         try:
             proc.kill()
@@ -548,15 +549,69 @@ def _run_cargo_test_with_timeout(
         return -1, f"{stdout}\n{stderr}", True
 
 
+def _oracle_scope_key(file_path: Path) -> str:
+    return "oracle:" + os.path.normcase(os.path.realpath(str(file_path)))
+
+
+def _gate1_scope_key(
+    manifest_path: Path,
+    package: str | None,
+    lib: bool,
+    bin_name: str | None,
+) -> str:
+    norm_manifest = os.path.normcase(os.path.realpath(str(manifest_path)))
+    return f"gate1:{norm_manifest}|pkg={package or ''}|lib={int(lib)}|bin={bin_name or ''}"
+
+
+def _load_expected_oracle_sha(
+    state_path: Path, file_path: Path, symbol: str
+) -> str:
+    state = _load_state_json(state_path)
+    oracle_entry = state.get("oracle")
+    if not isinstance(oracle_entry, dict):
+        raise CliError(
+            EXIT_VALIDATION_OR_MISMATCH,
+            "missing_expected_sha256",
+            "照合対象の期待 SHA-256 が状態ファイルに見つかりません。",
+        )
+    saved_symbol = oracle_entry.get("symbol")
+    saved_file = oracle_entry.get("file")
+    if saved_symbol != symbol or not isinstance(saved_file, str):
+        raise CliError(
+            EXIT_VALIDATION_OR_MISMATCH,
+            "oracle_state_mismatch",
+            "状態ファイル内のオラクル対象（symbol / file）が指定引数と一致しません。",
+            {"expected_symbol": symbol, "recorded_symbol": saved_symbol},
+        )
+    if os.path.normcase(os.path.realpath(saved_file)) != os.path.normcase(
+        os.path.realpath(str(file_path))
+    ):
+        raise CliError(
+            EXIT_VALIDATION_OR_MISMATCH,
+            "oracle_state_mismatch",
+            "状態ファイル内のオラクル対象ファイルが指定引数と一致しません。",
+            {"expected_symbol": symbol},
+        )
+    candidate = oracle_entry.get("sha256")
+    if not isinstance(candidate, str) or not SHA256_RE.fullmatch(candidate):
+        raise CliError(
+            EXIT_VALIDATION_OR_MISMATCH,
+            "missing_expected_sha256",
+            "状態ファイル内の期待 SHA-256 が不正です。",
+        )
+    return candidate
+
+
 def _handle_pin_oracle(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     symbol = _validate_ident(args.symbol, "--symbol")
     expected_arg = _validate_sha256(args.expected_sha256)
     file_path = _check_safe_path(args.file, "--file", must_exist=True)
     actual_sha = extract_oracle_sha256(file_path, symbol)
+    scope_key = _oracle_scope_key(file_path)
 
     if args.mode == "pin":
         state_path = _resolve_state_file(
-            args.state_file, file_path, symbol, for_write=True
+            args.state_file, scope_key, symbol, for_write=True
         )
         state = _load_state_json(state_path)
         state["oracle"] = {
@@ -579,21 +634,10 @@ def _handle_pin_oracle(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     state_path_used: str | None = None
     if expected_sha is None:
         state_path = _resolve_state_file(
-            args.state_file, file_path, symbol, for_write=False
+            args.state_file, scope_key, symbol, for_write=False
         )
         state_path_used = str(state_path)
-        state = _load_state_json(state_path)
-        oracle_entry = state.get("oracle")
-        if isinstance(oracle_entry, dict):
-            candidate = oracle_entry.get("sha256")
-            if isinstance(candidate, str) and SHA256_RE.fullmatch(candidate):
-                expected_sha = candidate
-    if expected_sha is None:
-        raise CliError(
-            EXIT_VALIDATION_OR_MISMATCH,
-            "missing_expected_sha256",
-            "照合対象の期待 SHA-256 が --expected-sha256 または状態ファイルに見つかりません。",
-        )
+        expected_sha = _load_expected_oracle_sha(state_path, file_path, symbol)
 
     if actual_sha != expected_sha:
         return EXIT_VALIDATION_OR_MISMATCH, {
@@ -655,9 +699,10 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     manifest_path = _check_safe_path(
         args.manifest_path, "--manifest-path", must_exist=True
     )
+    scope_key = _gate1_scope_key(manifest_path, package, bool(args.lib), bin_name)
     state_path = _resolve_state_file(
         args.state_file,
-        manifest_path,
+        scope_key,
         symbol,
         for_write=(args.mode == "baseline"),
     )
@@ -737,6 +782,9 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "branches": branches,
     }
     mcpu_recorded = mcpu or ""
+    pkg_recorded = package or ""
+    lib_recorded = bool(args.lib)
+    bin_recorded = bin_name or ""
 
     if args.mode == "baseline":
         state = _load_state_json(state_path)
@@ -744,6 +792,9 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "rustc_version": rustc_version,
             "mcpu": mcpu_recorded,
             "symbol": symbol,
+            "package": pkg_recorded,
+            "lib": lib_recorded,
+            "bin": bin_recorded,
             "metrics": metrics,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -771,6 +822,9 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         baseline.get("rustc_version") != rustc_version
         or baseline.get("mcpu") != mcpu_recorded
         or baseline.get("symbol") != symbol
+        or baseline.get("package", "") != pkg_recorded
+        or baseline.get("lib", False) != lib_recorded
+        or baseline.get("bin", "") != bin_recorded
     ):
         return EXIT_VALIDATION_OR_MISMATCH, {
             "status": "env_mismatch",
@@ -778,11 +832,17 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "rustc_version": baseline.get("rustc_version"),
                 "mcpu": baseline.get("mcpu"),
                 "symbol": baseline.get("symbol"),
+                "package": baseline.get("package", ""),
+                "lib": baseline.get("lib", False),
+                "bin": baseline.get("bin", ""),
             },
             "actual": {
                 "rustc_version": rustc_version,
                 "mcpu": mcpu_recorded,
                 "symbol": symbol,
+                "package": pkg_recorded,
+                "lib": lib_recorded,
+                "bin": bin_recorded,
             },
         }
 
@@ -802,6 +862,7 @@ def _handle_gate1_asm(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         key: round(metrics[key] - base_metrics[key], 6)
         for key in ("rthroughput", "instructions", "branches")
         if isinstance(base_metrics.get(key), (int, float))
+        and not isinstance(base_metrics.get(key), bool)
     }
     verdict = "improved" if improved else "rejected"
     exit_code = EXIT_OK if improved else EXIT_CHECK_OR_RUNTIME_FAIL
@@ -847,20 +908,9 @@ def _handle_gate2_equiv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     expected_sha = expected_arg
     if expected_sha is None:
         state_path = _resolve_state_file(
-            args.state_file, oracle_file, oracle_symbol, for_write=False
+            args.state_file, _oracle_scope_key(oracle_file), oracle_symbol, for_write=False
         )
-        state = _load_state_json(state_path)
-        oracle_entry = state.get("oracle")
-        if isinstance(oracle_entry, dict):
-            candidate = oracle_entry.get("sha256")
-            if isinstance(candidate, str) and SHA256_RE.fullmatch(candidate):
-                expected_sha = candidate
-    if expected_sha is None:
-        raise CliError(
-            EXIT_VALIDATION_OR_MISMATCH,
-            "missing_expected_sha256",
-            "状態ファイルから期待 SHA-256 を取得できませんでした。",
-        )
+        expected_sha = _load_expected_oracle_sha(state_path, oracle_file, oracle_symbol)
 
     actual_sha = extract_oracle_sha256(oracle_file, oracle_symbol)
     if actual_sha != expected_sha:

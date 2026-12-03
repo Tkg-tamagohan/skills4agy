@@ -124,8 +124,18 @@ fn equiv_seeded_with_effective_count() {
 
 ビット演算、パーサの境界判定、セキュリティに関わる検証ロジック等の純粋関数では、ランダムサンプリングの `proptest` に加えて `cargo kani` の `#[kani::proof]` 差分ハーネスで入力空間全体を網羅検査できる。
 `kani` が導入された環境（主に Linux や WSL）では、`#[cfg(kani)]` で通常ビルドから分離した証明ハーネスを併設する。
+Kani ハーネスから `opt_oracle::v1_ref` を共有参照する場合は、`opt_oracle` モジュールを `#[cfg(any(test, kani))]` とし、`v1_ref` に `pub(super)` を付けて可視性を揃える。
 
 ```rust
+#[cfg(any(test, kani))]
+mod opt_oracle {
+    // opt-oracle:begin v1_ref
+    pub(super) fn v1_ref(x: u64) -> u32 {
+        x.count_ones()
+    }
+    // opt-oracle:end v1_ref
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::{fast_popcount_u64, opt_oracle};

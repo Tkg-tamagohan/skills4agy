@@ -199,6 +199,57 @@ class PinOracleTest(unittest.TestCase):
         result = json.loads(out)
         self.assertEqual(result["status"], "oracle_tampered")
 
+    def test_default_state_file_isolated_across_same_dir_files(self) -> None:
+        file_a = self.root / "a.rs"
+        file_b = self.root / "b.rs"
+        file_a.write_text(SAMPLE_RUST_LF, encoding="utf-8")
+        file_b.write_text(
+            SAMPLE_RUST_LF.replace("x.wrapping_add(1)", "x.wrapping_add(9)"),
+            encoding="utf-8",
+        )
+
+        code_a, out_a, err_a = _run_main(
+            ["pin-oracle", "--mode", "pin", "--file", str(file_a), "--symbol", "v1_ref"]
+        )
+        code_b, out_b, err_b = _run_main(
+            ["pin-oracle", "--mode", "pin", "--file", str(file_b), "--symbol", "v1_ref"]
+        )
+        self.assertEqual(code_a, 0, err_a)
+        self.assertEqual(code_b, 0, err_b)
+        state_a = Path(json.loads(out_a)["state_file"])
+        state_b = Path(json.loads(out_b)["state_file"])
+        self.assertNotEqual(state_a, state_b)
+        try:
+            # 双方とも衝突せず verify できること
+            code_va, _, err_va = _run_main(
+                ["pin-oracle", "--mode", "verify", "--file", str(file_a), "--symbol", "v1_ref"]
+            )
+            code_vb, _, err_vb = _run_main(
+                ["pin-oracle", "--mode", "verify", "--file", str(file_b), "--symbol", "v1_ref"]
+            )
+            self.assertEqual(code_va, 0, err_va)
+            self.assertEqual(code_vb, 0, err_vb)
+
+            # 別ファイルの state_file を誤指定した場合は終了コード 2 で拒否すること
+            code_cross, _, err_cross = _run_main(
+                [
+                    "pin-oracle",
+                    "--mode",
+                    "verify",
+                    "--file",
+                    str(file_b),
+                    "--symbol",
+                    "v1_ref",
+                    "--state-file",
+                    str(state_a),
+                ]
+            )
+            self.assertEqual(code_cross, 2)
+            self.assertIn("oracle_state_mismatch", err_cross)
+        finally:
+            state_a.unlink(missing_ok=True)
+            state_b.unlink(missing_ok=True)
+
     def test_marker_errors_return_exit_2(self) -> None:
         cases = {
             "missing": "fn v1_ref() {}\n",
@@ -245,6 +296,91 @@ class Gate1AsmTest(unittest.TestCase):
     def test_branch_counting_x86_and_aarch64(self) -> None:
         self.assertEqual(check_opt_loop.count_branch_instructions(SAMPLE_ASM_X86), 3)
         self.assertEqual(check_opt_loop.count_branch_instructions(SAMPLE_ASM_AARCH64), 3)
+        commented_labels = "b.cold: # %bb.1\njmp_label: ; comment\nb.eq .L1\n"
+        self.assertEqual(check_opt_loop.count_branch_instructions(commented_labels), 1)
+
+    def test_compare_rejects_target_mismatch_and_ignores_bool_in_delta(self) -> None:
+        def make_proc(stdout: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+
+        with mock.patch.object(check_opt_loop, "_check_gate1_tools", return_value=[]):
+            with mock.patch.object(
+                check_opt_loop, "_get_rustc_version", return_value="rustc 1.85.0"
+            ), mock.patch.object(
+                check_opt_loop,
+                "_run_subprocess",
+                side_effect=[make_proc(SAMPLE_ASM_X86), make_proc(SAMPLE_MCA_BASELINE)],
+            ):
+                code, _, err = _run_main(
+                    [
+                        "gate1-asm",
+                        "--mode",
+                        "baseline",
+                        "--manifest-path",
+                        str(self.manifest),
+                        "--symbol",
+                        "hot_fn",
+                        "--lib",
+                        "--state-file",
+                        str(self.state),
+                    ]
+                )
+            self.assertEqual(code, 0, err)
+
+            # --lib を外すと env_mismatch (2) になること
+            with mock.patch.object(
+                check_opt_loop, "_get_rustc_version", return_value="rustc 1.85.0"
+            ), mock.patch.object(
+                check_opt_loop,
+                "_run_subprocess",
+                side_effect=[make_proc(SAMPLE_ASM_X86), make_proc(SAMPLE_MCA_IMPROVED)],
+            ):
+                code, out, err = _run_main(
+                    [
+                        "gate1-asm",
+                        "--mode",
+                        "compare",
+                        "--manifest-path",
+                        str(self.manifest),
+                        "--symbol",
+                        "hot_fn",
+                        "--state-file",
+                        str(self.state),
+                    ]
+                )
+            self.assertEqual(code, 2, err)
+            self.assertEqual(json.loads(out)["status"], "env_mismatch")
+
+            # 非主指標に bool が混入しても delta で int 減算されないこと
+            saved = json.loads(self.state.read_text(encoding="utf-8"))
+            saved["gate1_baseline"]["metrics"]["branches"] = True
+            self.state.write_text(json.dumps(saved), encoding="utf-8")
+
+            with mock.patch.object(
+                check_opt_loop, "_get_rustc_version", return_value="rustc 1.85.0"
+            ), mock.patch.object(
+                check_opt_loop,
+                "_run_subprocess",
+                side_effect=[make_proc(SAMPLE_ASM_X86), make_proc(SAMPLE_MCA_IMPROVED)],
+            ):
+                code, out, err = _run_main(
+                    [
+                        "gate1-asm",
+                        "--mode",
+                        "compare",
+                        "--manifest-path",
+                        str(self.manifest),
+                        "--symbol",
+                        "hot_fn",
+                        "--lib",
+                        "--state-file",
+                        str(self.state),
+                    ]
+                )
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertNotIn("branches", data["delta"])
+            self.assertIn("rthroughput", data["delta"])
 
     def test_missing_tools_skips_with_exit_0(self) -> None:
         with mock.patch.object(
@@ -478,6 +614,57 @@ class Gate2EquivTest(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertEqual(json.loads(out)["status"], "timeout")
 
+    def test_terminate_process_tree_falls_back_to_kill_on_taskkill_timeout(self) -> None:
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 4242
+        with mock.patch.object(check_opt_loop.os, "name", "nt"), mock.patch.object(
+            check_opt_loop.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["taskkill"], timeout=15),
+        ):
+            check_opt_loop._terminate_process_tree(fake_proc)
+        fake_proc.kill.assert_called_once()
+
+    def test_state_file_for_other_oracle_file_rejected_before_cargo_test(self) -> None:
+        other = self.root / "other.rs"
+        other.write_text(SAMPLE_RUST_LF, encoding="utf-8")
+        state = self.root / "other_state.json"
+        code, _, err = _run_main(
+            [
+                "pin-oracle",
+                "--mode",
+                "pin",
+                "--file",
+                str(other),
+                "--symbol",
+                "v1_ref",
+                "--state-file",
+                str(state),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        with mock.patch.object(
+            check_opt_loop, "_run_cargo_test_with_timeout"
+        ) as mock_run:
+            code, _, err = _run_main(
+                [
+                    "gate2-equiv",
+                    "--manifest-path",
+                    str(self.manifest),
+                    "--test-filter",
+                    "opt_oracle",
+                    "--oracle-file",
+                    str(self.oracle),
+                    "--oracle-symbol",
+                    "v1_ref",
+                    "--state-file",
+                    str(state),
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("oracle_state_mismatch", err)
+        mock_run.assert_not_called()
+
     def test_oracle_tampered_blocks_before_cargo_test(self) -> None:
         wrong_sha = "0" * 64
         with mock.patch.object(
@@ -587,6 +774,48 @@ class SecurityNegativeTest(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("safety_block", err)
         self.assertFalse(forbidden_state.exists())
+
+    def test_plugin_root_write_rejected_for_83_short_path(self) -> None:
+        short_alias = str(Path("C:/Users/TEST~1/AGY-QU~1/state.json"))
+        resolved_under_plugin = str(check_opt_loop.PLUGIN_ROOT / "state.json")
+        orig_realpath = os.path.realpath
+
+        def fake_realpath(path: str) -> str:
+            if "AGY-QU~1" in str(path):
+                return resolved_under_plugin
+            return orig_realpath(path)
+
+        with mock.patch.object(check_opt_loop.os.path, "realpath", side_effect=fake_realpath):
+            code, _, err = _run_main(
+                [
+                    "pin-oracle",
+                    "--mode",
+                    "pin",
+                    "--file",
+                    str(self.src),
+                    "--symbol",
+                    "v1_ref",
+                    "--state-file",
+                    short_alias,
+                ]
+            )
+        self.assertEqual(code, 3)
+        self.assertIn("safety_block", err)
+
+    def test_emit_error_masks_secret_tokens(self) -> None:
+        secret_tok = "ghp_SUPERSECRETVALUE1234567890"
+        bearer_tok = "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"
+        err_obj = check_opt_loop.CliError(
+            2, "invalid_argument", f"failed with {secret_tok} and {bearer_tok}"
+        )
+        stderr_buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr_buf):
+            code = check_opt_loop._emit_error(err_obj, "json")
+        self.assertEqual(code, 2)
+        emitted = stderr_buf.getvalue()
+        self.assertNotIn(secret_tok, emitted)
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", emitted)
+        self.assertIn("[REDACTED]", emitted)
 
     def test_env_secret_not_leaked_in_output(self) -> None:
         secret_val = "ghp_SUPERSECRETVALUE1234567890"
