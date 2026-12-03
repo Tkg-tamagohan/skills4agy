@@ -275,6 +275,12 @@ def write_output_file_atomic(output_path: Path, text: str) -> Path:
             f"シンボリックリンクまたはリパースポイントへの出力は拒否されました: {output_path}",
         )
     abs_path = Path(os.path.abspath(raw_str))
+    if decision_hygiene.classify_secret_path(abs_path) is not None:
+        raise CliError(
+            2,
+            "SECRET_OUTPUT_PATH",
+            f"機密ファイルパスへの出力は拒否されました: {output_path}",
+        )
     if _has_reparse_in_path_from_anchor(abs_path):
         raise CliError(
             2,
@@ -387,6 +393,7 @@ def _strip_comments_and_strings_c_like(lines: list[str], *, rust: bool) -> list[
     """Rust / JS / TS ソースの各行からコメントと文字列リテラル中身を同長スペースへ置換する。"""
     out: list[str] = []
     in_block_comment = False
+    in_template_literal = False
     for line in lines:
         chars = list(line)
         n = len(chars)
@@ -401,6 +408,21 @@ def _strip_comments_and_strings_c_like(lines: list[str], *, rust: bool) -> list[
                 else:
                     chars[i] = " "
                     i += 1
+                continue
+
+            if in_template_literal:
+                cur = chars[i]
+                if cur == "\\" and i + 1 < n:
+                    chars[i] = " "
+                    chars[i + 1] = " "
+                    i += 2
+                    continue
+                if cur == "`":
+                    in_template_literal = False
+                    i += 1
+                    continue
+                chars[i] = " "
+                i += 1
                 continue
 
             if i + 1 < n and line[i : i + 2] == "//":
@@ -430,8 +452,7 @@ def _strip_comments_and_strings_c_like(lines: list[str], *, rust: bool) -> list[
                     chars[i] = " "
                     i += 1
                 continue
-            if not rust and ch in ("'", "`"):
-                quote = ch
+            if not rust and ch == "'":
                 i += 1
                 while i < n:
                     cur = chars[i]
@@ -440,11 +461,15 @@ def _strip_comments_and_strings_c_like(lines: list[str], *, rust: bool) -> list[
                         chars[i + 1] = " "
                         i += 2
                         continue
-                    if cur == quote:
+                    if cur == "'":
                         i += 1
                         break
                     chars[i] = " "
                     i += 1
+                continue
+            if not rust and ch == "`":
+                in_template_literal = True
+                i += 1
                 continue
             if rust and ch == "'" and i + 2 < n and line[i + 2] == "'":
                 chars[i] = " "
@@ -462,7 +487,7 @@ def _extract_call_window(
     start_idx: int,
     open_paren_col: int,
     *,
-    max_lines: int = 12,
+    max_lines: int = 30,
 ) -> tuple[str, int, int]:
     """開始行の '(' から対応する ')' までの引数テキストと終了位置 (line_idx, col) を返す。"""
     depth = 0
@@ -646,16 +671,14 @@ def _scan_rust(rel_path: str, raw_lines: list[str], code_lines: list[str]) -> li
 
     brace_depth = 0
     infinite_loop_depths: list[int] = []
+    pending_loop_brace = False
 
     for idx, code in enumerate(code_lines):
         lineno = idx + 1
         excerpt = _format_excerpt(raw_lines[idx])
 
-        # 無限ループスコープの簡易追跡
-        if _RS_INFINITE_LOOP_RE.search(code):
-            infinite_loop_depths.append(brace_depth + 1)
-
-        in_infinite_loop = bool(infinite_loop_depths)
+        loop_match_starts = [m.start() for m in _RS_INFINITE_LOOP_RE.finditer(code)]
+        in_infinite_loop = bool(infinite_loop_depths) or bool(loop_match_starts)
 
         if code.strip():
             # 1. タイムアウト未設定候補
@@ -716,14 +739,23 @@ def _scan_rust(rel_path: str, raw_lines: list[str], code_lines: list[str]) -> li
             if in_infinite_loop and _RS_TOKIO_SELECT_RE.search(code) and first_select_loop_line is None:
                 first_select_loop_line = lineno
 
-        # 波括弧深さの更新
-        for ch in code:
+        # 波括弧深さの更新（同行の loop / while true 直後の '{' の正確な深さを記録）
+        loop_pos_idx = 0
+        for col, ch in enumerate(code):
+            while loop_pos_idx < len(loop_match_starts) and col >= loop_match_starts[loop_pos_idx]:
+                pending_loop_brace = True
+                loop_pos_idx += 1
             if ch == "{":
                 brace_depth += 1
+                if pending_loop_brace:
+                    infinite_loop_depths.append(brace_depth)
+                    pending_loop_brace = False
             elif ch == "}":
                 brace_depth = max(0, brace_depth - 1)
                 while infinite_loop_depths and brace_depth < infinite_loop_depths[-1]:
                     infinite_loop_depths.pop()
+        if loop_pos_idx < len(loop_match_starts):
+            pending_loop_brace = True
 
     # CancellationToken / 停止シグナル不在候補（ファイルあたり最大 1 件）
     signal_anchor = first_spawn_line or first_select_loop_line
@@ -795,8 +827,19 @@ def _validate_base_ref(base: str) -> str:
 
 
 def _collect_git_diff_files(repo_root: Path, base_ref: str) -> list[str]:
-    """git diff --name-only <base>...HEAD から変更対象相対パス一覧を取得する。"""
-    cmd = ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD", "--"]
+    """git diff --relative --name-only -z <base>...HEAD から変更対象相対パス一覧を取得する。"""
+    cmd = [
+        "git",
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--relative",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMR",
+        f"{base_ref}...HEAD",
+        "--",
+    ]
     try:
         proc = subprocess.run(
             cmd,
@@ -821,8 +864,8 @@ def _collect_git_diff_files(repo_root: Path, base_ref: str) -> list[str]:
 
     paths: list[str] = []
     seen: set[str] = set()
-    for line in proc.stdout.splitlines():
-        rel = line.strip().replace("\\", "/")
+    for raw_entry in proc.stdout.split("\x00"):
+        rel = raw_entry.strip().replace("\\", "/")
         if rel and rel not in seen:
             seen.add(rel)
             paths.append(rel)

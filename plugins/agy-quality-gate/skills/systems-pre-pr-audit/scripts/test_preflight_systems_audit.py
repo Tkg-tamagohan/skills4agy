@@ -455,6 +455,140 @@ class TestPreflightSystemsAudit(unittest.TestCase):
             self.assertIn("worker.rs:2", proc_md.stdout)
             self.assertIn("不具合の断定ではありません", proc_md.stdout)
 
+    def test_psa_14_relative_output_in_secret_cwd_rejected(self) -> None:
+        """PSA-14: .aws / .ssh を cwd とした相対 --output が絶対パス検証で拒否されること。"""
+        script_path = SCRIPT_DIR / "preflight_systems_audit.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            (repo / "ok.py").write_text("x = 1\n", encoding="utf-8")
+
+            aws_dir = Path(tmp) / ".aws"
+            aws_dir.mkdir()
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(script_path),
+                    "--repo",
+                    str(repo),
+                    "--format",
+                    "json",
+                    "--output",
+                    "credentials",
+                ],
+                cwd=aws_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            err_obj = json.loads(proc.stderr)
+            self.assertEqual(err_obj["code"], "SECRET_OUTPUT_PATH")
+            self.assertFalse((aws_dir / "credentials").exists())
+
+    def test_psa_15_subdir_repo_with_git_base_diff(self) -> None:
+        """PSA-15: --repo にサブディレクトリを指定して --base を使っても変更ファイルが正しく走査されること。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _run_git(repo, "init")
+            _run_git(repo, "config", "user.email", "test@example.com")
+            _run_git(repo, "config", "user.name", "Test User")
+
+            sub = repo / "subpkg"
+            sub.mkdir()
+            (sub / "base.py").write_text("x = 1\n", encoding="utf-8")
+            _run_git(repo, "add", "subpkg/base.py")
+            _run_git(repo, "commit", "-m", "base commit")
+            _run_git(repo, "branch", "-M", "main")
+            _run_git(repo, "checkout", "-b", "feat/sub")
+
+            (repo / "outside.py").write_text("import queue\nqueue.Queue()\n", encoding="utf-8")
+            (sub / "changed.py").write_text("import queue\nqueue.Queue()\n", encoding="utf-8")
+            _run_git(repo, "add", "outside.py", "subpkg/changed.py")
+            _run_git(repo, "commit", "-m", "modify inside and outside subdir")
+
+            code, stdout, stderr = self._invoke_main(
+                ["--repo", str(sub), "--base", "main", "--format", "json"]
+            )
+            self.assertEqual(code, 0, stderr)
+            data = json.loads(stdout)
+            self.assertEqual(data["summary"]["scanned_files"], 1)
+            self.assertEqual(data["summary"]["skipped_files"], 0)
+            self.assertEqual(
+                data["categories"]["unbounded_buffer_queue"][0]["location"],
+                "changed.py:2",
+            )
+
+    def test_psa_16_non_ascii_path_with_git_base_diff(self) -> None:
+        """PSA-16: --base 指定時に日本語など非 ASCII パスが黙殺されず走査されること。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _run_git(repo, "init")
+            _run_git(repo, "config", "user.email", "test@example.com")
+            _run_git(repo, "config", "user.name", "Test User")
+
+            (repo / "init.py").write_text("x = 1\n", encoding="utf-8")
+            _run_git(repo, "add", "init.py")
+            _run_git(repo, "commit", "-m", "base commit")
+            _run_git(repo, "branch", "-M", "main")
+            _run_git(repo, "checkout", "-b", "feat/jp")
+
+            jp_dir = repo / "日本語"
+            jp_dir.mkdir()
+            (jp_dir / "changed.py").write_text("import queue\nqueue.Queue()\n", encoding="utf-8")
+            _run_git(repo, "add", "日本語/changed.py")
+            _run_git(repo, "commit", "-m", "add non-ascii path")
+
+            code, stdout, stderr = self._invoke_main(
+                ["--repo", str(repo), "--base", "main", "--format", "json"]
+            )
+            self.assertEqual(code, 0, stderr)
+            data = json.loads(stdout)
+            self.assertEqual(data["summary"]["scanned_files"], 1)
+            self.assertEqual(
+                data["categories"]["unbounded_buffer_queue"][0]["location"],
+                "日本語/changed.py:2",
+            )
+
+    def test_psa_17_rust_inline_braces_loop_scope_accuracy(self) -> None:
+        """PSA-17: Rust で同一行に { と loop { が並んでも、loop 終了後の .push() を誤検知しないこと。"""
+        rs_src = "\n".join(
+            [
+                "let token = CancellationToken::new();",
+                "let mut items = Vec::new();",
+                "let h = tokio::spawn(async move { loop {",
+                "    items.push(1);",
+                "    break;",
+                "}",
+                "items.push(2);",
+                "});",
+            ]
+        )
+        hits = [
+            c
+            for c in psa.scan_source_text("scope.rs", "rust", rs_src)
+            if c.rule == "rust_vec_push_in_infinite_loop"
+        ]
+        self.assertEqual([c.line for c in hits], [4])
+
+    def test_psa_18_js_multiline_template_literal_ignored(self) -> None:
+        """PSA-18: JS/TS の複数行テンプレートリテラル 2 行目以降の fetch() を誤検知しないこと。"""
+        js_src = "\n".join(
+            [
+                "const example = `line 1",
+                "  await fetch('https://example.com');",
+                "  line 3`;",
+                "await fetch(url);",
+            ]
+        )
+        hits = [
+            c for c in psa.scan_source_text("tpl.ts", "js", js_src) if c.category == "timeout_unset"
+        ]
+        self.assertEqual([c.line for c in hits], [4])
+
 
 if __name__ == "__main__":
     unittest.main()
