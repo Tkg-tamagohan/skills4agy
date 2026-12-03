@@ -1,7 +1,7 @@
 {
   "name": "agy-spec-writing",
   "displayName": "AGY Spec & Writing",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "要件定義、仕様書コールドレビュー、日本語技術文書の文体規範とスロップ検査、出力形式判断、ユーザー作業手順書スキル",
   "suggestedPrompts": [
     "この仕様書ドラフトの曖昧さを洗い出し、要協議事項と推奨案を提示してください",

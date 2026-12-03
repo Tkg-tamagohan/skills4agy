@@ -1,6 +1,6 @@
 ---
 name: empirical-code-review
-description: 変更差分を Read-Only プリフライト CLI、非破壊検証、コード横断追跡と反証確認で精査し、構造化レビューレポートを作成する手順。ローカル差分や PR 変更を実証的にコードレビューするときに使用する。既存 PR 指摘のトリアージと返信は pr-review-triage、ルール文書との一括突合は invariant-gate、常駐システム境界監査は systems-pre-pr-audit、仕様書単体レビューは spec-cold-review に委ねる。
+description: 変更差分を Read-Only プリフライト CLI、非破壊検証、コード横断追跡と反証確認で精査し、構造化レビューレポートを作成する手順。ローカル差分や PR 変更を実証的にコードレビューするときに使用する。既存 PR 指摘のトリアージや返信は pr-review-triage に委ねる。
 ---
 
 # 実証的かつ非破壊なコード変更レビュー
