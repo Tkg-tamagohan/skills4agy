@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "preflight_systems_audit",
+  "version": "0.12.0",
+  "kind": "cli",
+  "root_flags": [
+    "--base",
+    "--cli-schema",
+    "--format",
+    "--help",
+    "--output",
+    "--repo",
+    "--version"
+  ],
+  "subcommands": {}
+}

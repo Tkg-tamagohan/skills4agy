@@ -16,6 +16,20 @@ Swarm の `verifier` ワーカーへ最終確認を依頼する際の検証基�
 - **文書とコードの全面監査**：リポジトリ全体の構造整理は `repo-drift-audit` に委ねる。
 - **Windows シェル実行罠**：PowerShell の引用と文字コードは、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 
+## 手順
+
+1. **静的プリフライトによる監査候補の機械抽出**：人手で全ファイルを目視する前に、同梱の `scripts/preflight_systems_audit.py` で 3 カテゴリ（タイムアウト未設定候補、無制限バッファとキュー候補、停止順序とシグナル候補）を抽出する。
+   ```powershell
+   $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
+   # 変更差分のみを対象に Markdown で出力（既定: --format markdown）
+   python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/systems-pre-pr-audit/scripts/preflight_systems_audit.py" --repo . --base origin/main --format markdown
+   # 機械処理向けに JSON 形式でファイル出力
+   python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/systems-pre-pr-audit/scripts/preflight_systems_audit.py" --repo . --base origin/main --format json --output preflight-systems-audit.json
+   ```
+   出力は決定論的ヒューリスティック候補（最大 50 件/カテゴリ）であり不具合の断定ではないため、各 `path:line` の実コードと周辺境界を読み、以下の観点で成立有無を裏取りする。
+2. **境界観点の精査**：プリフライト候補と差分全体を対象に、以降の 5 軸（有界性、停止順序、時間軸、原子性、認可とタイムアウト）と非同期 UI、外部 API、回帰テスト同期の項目を点検する。
+3. **PR 本文照合と完了確認**：末尾の「PR 本文照合と Swarm 検証」に従い、`git diff <base>..HEAD` と結合点の実呼び出しを確認する。
+
 ## 有界チャネルと停止ドレイン
 
 1. 生産側コールバックと有界チャネルの間に無制限キュー（`unbounded_channel` 等）を挟まない。
