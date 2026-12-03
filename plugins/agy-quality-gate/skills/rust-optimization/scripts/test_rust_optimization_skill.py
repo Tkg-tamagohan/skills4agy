@@ -106,6 +106,7 @@ class RustOptimizationSkillTest(unittest.TestCase):
             "flamegraph",
             "rust-release-distribution",
             "systems-pre-pr-audit",
+            "invariant-gate",
         ]
         for token in required_tokens:
             with self.subTest(token=token):
@@ -119,11 +120,12 @@ class RustOptimizationSkillTest(unittest.TestCase):
         self.assertIn("## 段階的参照", headings)
 
     def test_ro_04_reference_links_match_existing_non_empty_files(self) -> None:
-        """RO-04: フェンス外リンク集合、期待 3 ファイル集合、実在 .md 集合の完全一致と非空を検証する。"""
+        """RO-04: フェンス外リンク集合、期待 4 ファイル集合、実在 .md 集合の完全一致と非空を検証する。"""
         expected = {
             "references/memory-and-alloc.md",
             "references/build-and-profiles.md",
             "references/clippy-policy.md",
+            "references/two-stage-verification.md",
         }
         body_without_fences = strip_fenced_code_blocks(self.body)
         extracted = set(REFERENCE_LINK_RE.findall(body_without_fences))
@@ -149,6 +151,13 @@ class RustOptimizationSkillTest(unittest.TestCase):
             "memory-and-alloc.md": ["with_capacity", "Cow", "SmallVec", "mem::take"],
             "build-and-profiles.md": ["--timings", "codegen-units", "CARGO_TARGET_DIR"],
             "clippy-policy.md": ["unwrap_used", "#[expect", "// SAFETY:"],
+            "two-stage-verification.md": [
+                "opt_oracle",
+                "opt-oracle:begin",
+                "proptest",
+                "llvm-mca",
+                "kani::proof",
+            ],
         }
         for filename, terms in required_by_file.items():
             content = (REFERENCES_DIR / filename).read_text(encoding="utf-8")

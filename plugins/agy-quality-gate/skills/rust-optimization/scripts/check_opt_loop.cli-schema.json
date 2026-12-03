@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "name": "check_opt_loop",
+  "version": "0.13.0",
+  "kind": "cli",
+  "root_flags": [
+    "--cli-schema",
+    "--help",
+    "--version"
+  ],
+  "subcommands": {
+    "pin-oracle": [
+      "--expected-sha256",
+      "--file",
+      "--format",
+      "--help",
+      "--mode",
+      "--state-file",
+      "--symbol"
+    ],
+    "gate1-asm": [
+      "--bin",
+      "--format",
+      "--help",
+      "--lib",
+      "--manifest-path",
+      "--mcpu",
+      "--mode",
+      "--package",
+      "--primary-metric",
+      "--state-file",
+      "--symbol"
+    ],
+    "gate2-equiv": [
+      "--expected-sha256",
+      "--format",
+      "--help",
+      "--manifest-path",
+      "--oracle-file",
+      "--oracle-symbol",
+      "--state-file",
+      "--test-filter",
+      "--timeout-sec"
+    ]
+  }
+}
