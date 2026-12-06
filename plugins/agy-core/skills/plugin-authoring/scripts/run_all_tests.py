@@ -19,6 +19,7 @@ plugins/ および shared/ 配下に __init__.py を置かない構成のまま�
   python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --plugin agy-core -v
   python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --skill plugin-authoring -v
   python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --format json
+  python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --attestation
 標準ライブラリのみで動作する。
 """
 
@@ -27,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -34,7 +36,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 RAN_TESTS_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
@@ -323,13 +325,18 @@ def format_table_report(results: Sequence[TestFileResult], *, verbose: bool = Fa
     return "\n".join(lines) + "".join(detail_sections)
 
 
-def format_json_report(root: Path, results: Sequence[TestFileResult]) -> str:
+def format_json_report(
+    root: Path,
+    results: Sequence[TestFileResult],
+    *,
+    attestation: Optional[Dict[str, Any]] = None,
+) -> str:
     """実行結果を JSON 形式で整形する。"""
     total_tests = sum(r.ran_tests for r in results)
     passed_files = sum(1 for r in results if r.passed)
     failed_files = len(results) - passed_files
     ok = bool(results) and total_tests > 0 and failed_files == 0
-    payload = {
+    payload: Dict[str, Any] = {
         "root": root.as_posix(),
         "total_files": len(results),
         "total_tests": total_tests,
@@ -338,7 +345,173 @@ def format_json_report(root: Path, results: Sequence[TestFileResult]) -> str:
         "ok": ok,
         "results": [asdict(r) for r in results],
     }
+    if attestation is not None:
+        payload["attestation"] = attestation
     return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def collect_git_context(root: Path) -> Dict[str, Any]:
+    """対象ディレクトリの Git 短縮 SHA と dirty 状態を取得する。"""
+    try:
+        rev_proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return {"commit_sha": "unknown", "dirty": None, "is_git_repo": False}
+
+    commit_sha = rev_proc.stdout.strip()
+    if rev_proc.returncode != 0 or not commit_sha:
+        return {"commit_sha": "unknown", "dirty": None, "is_git_repo": False}
+
+    try:
+        status_proc = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return {"commit_sha": commit_sha, "dirty": None, "is_git_repo": True}
+
+    dirty: Optional[bool] = (
+        bool(status_proc.stdout.strip()) if status_proc.returncode == 0 else None
+    )
+    return {"commit_sha": commit_sha, "dirty": dirty, "is_git_repo": True}
+
+
+def format_canonical_command(
+    plugins: Optional[Sequence[str]],
+    skills: Optional[Sequence[str]],
+    fmt: str,
+    attestation: bool,
+    verbose: bool,
+    unverified_scope: Optional[str],
+) -> str:
+    """ローカル固有パスを含まない正規化済みの再現コマンド文字列を組み立てる。"""
+    parts = [
+        "python",
+        "plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py",
+    ]
+    if plugins:
+        parts.extend(["--plugin", ",".join(plugins)])
+    if skills:
+        parts.extend(["--skill", ",".join(skills)])
+    if fmt != "table":
+        parts.extend(["--format", fmt])
+    if attestation and fmt != "attestation":
+        parts.append("--attestation")
+    if verbose:
+        parts.append("-v")
+    if unverified_scope is not None and unverified_scope.strip():
+        parts.extend(
+            ["--unverified-scope", json.dumps(unverified_scope.strip(), ensure_ascii=False)]
+        )
+    return " ".join(parts)
+
+
+def build_attestation_payload(
+    root: Path,
+    results: Sequence[TestFileResult],
+    *,
+    parsed_plugins: Optional[List[str]],
+    parsed_skills: Optional[List[str]],
+    exit_code: int,
+    command: str,
+    unverified_scope: Optional[str],
+) -> Dict[str, Any]:
+    """検証証跡（Attestation）の構造化データを構築する。"""
+    git_ctx = collect_git_context(root)
+    total_files = len(results)
+    passed_files = sum(1 for r in results if r.passed)
+    failed_files = total_files - passed_files
+    total_tests = sum(r.ran_tests for r in results)
+    scope_mode = "partial" if (parsed_plugins or parsed_skills) else "full"
+    status = "PASS" if exit_code == 0 else "FAIL"
+
+    if unverified_scope is not None and unverified_scope.strip():
+        resolved_unverified_scope = unverified_scope.strip()
+    elif scope_mode == "partial":
+        resolved_unverified_scope = (
+            "未指定プラグインおよび shared/ テスト（統合検証または CI で全件実行）"
+        )
+    else:
+        resolved_unverified_scope = (
+            "他 OS ランナーおよび CI 集約検証（ローカル単一環境のみ実行）"
+        )
+
+    os_label = f"{platform.system()} {platform.release()}".strip()
+    return {
+        "commit_sha": git_ctx["commit_sha"],
+        "dirty": git_ctx["dirty"],
+        "os": os_label,
+        "python_version": platform.python_version(),
+        "command": command,
+        "scope_mode": scope_mode,
+        "plugins": list(parsed_plugins) if parsed_plugins else [],
+        "skills": list(parsed_skills) if parsed_skills else [],
+        "total_files": total_files,
+        "passed_files": passed_files,
+        "failed_files": failed_files,
+        "total_tests": total_tests,
+        "status": status,
+        "exit_code": exit_code,
+        "unverified_scope": resolved_unverified_scope,
+    }
+
+
+def format_attestation_markdown(attestation: Dict[str, Any]) -> str:
+    """検証証跡（Attestation）を定型 Markdown 表として整形する。"""
+    sha = str(attestation["commit_sha"])
+    sha_display = f"`{sha}` (dirty)" if attestation.get("dirty") is True else f"`{sha}`"
+
+    scope_mode = str(attestation["scope_mode"])
+    plugins = attestation.get("plugins") or []
+    skills = attestation.get("skills") or []
+    if scope_mode == "partial":
+        scope_details: List[str] = []
+        if plugins:
+            scope_details.append(f"plugins: `{', '.join(plugins)}`")
+        if skills:
+            scope_details.append(f"skills: `{', '.join(skills)}`")
+        if scope_details:
+            scope_display = f"`partial` ({'; '.join(scope_details)})"
+        else:
+            scope_display = "`partial`"
+    else:
+        scope_display = f"`{scope_mode}`"
+
+    env_display = f"`{attestation['os']}` / Python `{attestation['python_version']}`"
+    result_display = (
+        f"`{attestation['status']}` (exit code `{attestation['exit_code']}`) / "
+        f"{attestation['total_files']} ファイル "
+        f"(PASS {attestation['passed_files']}, FAIL {attestation['failed_files']}) / "
+        f"{attestation['total_tests']} 件"
+    )
+    command_display = str(attestation["command"]).replace("|", "\\|").replace("\n", " ")
+    unverified_display = (
+        str(attestation["unverified_scope"]).replace("|", "\\|").replace("\n", " ")
+    )
+
+    lines = [
+        "### 検証証跡（Attestation）",
+        "",
+        "| 項目 | 値 |",
+        "| --- | --- |",
+        f"| コミット SHA | {sha_display} |",
+        f"| 実行コマンド | `{command_display}` |",
+        f"| 検証スコープ | {scope_display} |",
+        f"| 実行環境 | {env_display} |",
+        f"| テスト結果 | {result_display} |",
+        f"| 未検証範囲 | {unverified_display} |",
+    ]
+    return "\n".join(lines)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -366,9 +539,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("table", "json"),
+        choices=("table", "json", "attestation"),
         default="table",
         help="出力形式 (既定: table)",
+    )
+    parser.add_argument(
+        "--attestation",
+        action="store_true",
+        help="検証証跡（Attestation）ブロックを出力に含める",
+    )
+    parser.add_argument(
+        "--unverified-scope",
+        default=None,
+        help="CI や統合検証へ委ねる未検証範囲の明示指定 (未指定時は自動生成)",
     )
     parser.add_argument(
         "-v",
@@ -396,17 +579,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for skill, path in test_files
     ]
 
-    if args.format == "json":
-        print(format_json_report(root, results))
-    else:
-        print(format_table_report(results, verbose=args.verbose))
-
     total_tests = sum(r.ran_tests for r in results)
-    if not results or total_tests == 0:
-        return 1
-    if any(not r.passed for r in results):
-        return 1
-    return 0
+    if not results or total_tests == 0 or any(not r.passed for r in results):
+        exit_code = 1
+    else:
+        exit_code = 0
+
+    include_attestation = args.attestation or args.format == "attestation"
+    attestation: Optional[Dict[str, Any]] = None
+    if include_attestation:
+        parsed_plugins = _parse_csv_filter(args.plugins)
+        parsed_skills = _parse_csv_filter(args.skills)
+        command = format_canonical_command(
+            parsed_plugins,
+            parsed_skills,
+            args.format,
+            args.attestation,
+            args.verbose,
+            args.unverified_scope,
+        )
+        attestation = build_attestation_payload(
+            root,
+            results,
+            parsed_plugins=parsed_plugins,
+            parsed_skills=parsed_skills,
+            exit_code=exit_code,
+            command=command,
+            unverified_scope=args.unverified_scope,
+        )
+
+    if args.format == "json":
+        print(format_json_report(root, results, attestation=attestation))
+    elif args.format == "attestation":
+        assert attestation is not None
+        print(format_attestation_markdown(attestation))
+    else:
+        report = format_table_report(results, verbose=args.verbose)
+        if attestation is not None:
+            print(f"{report}\n\n{format_attestation_markdown(attestation)}")
+        else:
+            print(report)
+
+    return exit_code
 
 
 if __name__ == "__main__":

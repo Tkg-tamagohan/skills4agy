@@ -16,7 +16,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 - `plugins/agy-quality-gate/hooks.json`、`plugins/agy-quality-gate/scripts/pretool_guard.py`（全 `run_command` 実行前のガードレール、タイムアウト 15 秒）
 - `shared/decision1_runtime/decision_hygiene.py`、`decision_common.py`、`run_decisions.py`、`shared/audit_runtime/argparse_flag_audit.py`、および各 `plugins/*/scripts/{decision1,audit_runtime}/` 配下の同期先（複数プラグインから参照される共有モジュール）
 - `plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py`、`check_devin_review.py`、`pr_guardrails.py`、`triage_decision1.py`（Git 操作、GraphQL 更新、Devin API 連携）
-- `.github/workflows/ci.yml`、`plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py`、`check_hygiene.py`、`new_entry.py`、`run_all_tests.py`、`sync_shared_runtime.py`（CI とプラグイン検証、共有ランタイム同期）
+- `.github/workflows/ci.yml`、`.github/scripts/detect_ci_changes.py`、`plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py`、`check_hygiene.py`、`new_entry.py`、`run_all_tests.py`、`sync_shared_runtime.py`（CI とプラグイン検証、共有ランタイム同期）
 - `plugins/agy-spec-writing/skills/japanese-tech-writing/scripts/`（CI の `check_hygiene.py` が呼び出す `slop_lint.py` と関連スクリプト）
 - `plugins/agy-core/rules/AGENTS.md`（全セッションで常時読み込まれる共通ルール）
 

@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
     branches:
       - main
@@ -21,6 +22,8 @@ jobs:
     outputs:
       changed_plugins: ${{ steps.detect.outputs.changed_plugins }}
       base_sha: ${{ steps.detect.outputs.base_sha }}
+      test_plugins: ${{ steps.detect.outputs.test_plugins }}
+      run_unit_tests: ${{ steps.detect.outputs.run_unit_tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,125 +33,16 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Detect versioned content changes
+      - name: Detect versioned content and test scope changes
         id: detect
         shell: bash
         env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-
-          output_path = os.environ["GITHUB_OUTPUT"]
-          event_name = os.environ.get("EVENT_NAME", "")
-          base_sha = os.environ.get("BASE_SHA", "").strip()
-          head_sha = os.environ.get("HEAD_SHA", "").strip()
-
-          ALL_PLUGINS = (
-              "agy-core",
-              "agy-pr-review",
-              "agy-quality-gate",
-              "agy-spec-writing",
-              "agy-web-cloud",
-          )
-          AUDIT_PLUGINS = ("agy-core", "agy-quality-gate")
-
-          def write_outputs(changed_plugins: list[str], base: str) -> None:
-              joined = ",".join(sorted(set(changed_plugins)))
-              with open(output_path, "a", encoding="utf-8") as f:
-                  f.write(f"changed_plugins={joined}\n")
-                  f.write(f"base_sha={base}\n")
-
-          def reject_non_json_constant(value: str) -> None:
-              raise ValueError(f"Invalid JSON constant: {value}")
-
-          def load_plugin_version(rev: str, manifest_path: str) -> tuple[bool, str | None]:
-              res = subprocess.run(
-                  ["git", "show", f"{rev}:{manifest_path}"],
-                  capture_output=True,
-                  check=False,
-              )
-              if res.returncode != 0:
-                  return False, None
-              try:
-                  data = json.loads(
-                      res.stdout.decode("utf-8"),
-                      parse_constant=reject_non_json_constant,
-                  )
-              except (UnicodeDecodeError, ValueError):
-                  return False, None
-              if not isinstance(data, dict):
-                  return False, None
-              ver = data.get("version")
-              if not isinstance(ver, str):
-                  return False, None
-              return True, ver
-
-          if event_name != "pull_request":
-              write_outputs([], "")
-              raise SystemExit(0)
-
-          if not base_sha or not head_sha or base_sha == "0" * 40:
-              write_outputs(list(ALL_PLUGINS), base_sha)
-              raise SystemExit(0)
-
-          proc = subprocess.run(
-              ["git", "diff", "--no-renames", "-z", "--name-only", f"{base_sha}...{head_sha}"],
-              capture_output=True,
-              check=False,
-          )
-          if proc.returncode != 0:
-              print(f"git diff failed (rc={proc.returncode}); defaulting to all plugins")
-              write_outputs(list(ALL_PLUGINS), base_sha)
-              raise SystemExit(0)
-
-          raw_paths = [p.decode("utf-8", errors="replace") for p in proc.stdout.split(b"\x00") if p]
-          if not raw_paths:
-              print("changed file list is empty; defaulting to all plugins")
-              write_outputs(list(ALL_PLUGINS), base_sha)
-              raise SystemExit(0)
-
-          changed: set[str] = set()
-          plugin_json_paths: dict[str, str] = {}
-
-          for path in raw_paths:
-              if path.startswith("shared/decision1_runtime/"):
-                  changed.update(ALL_PLUGINS)
-                  continue
-              if path.startswith("shared/audit_runtime/"):
-                  changed.update(AUDIT_PLUGINS)
-                  continue
-              parts = path.split("/")
-              if len(parts) >= 3 and parts[0] == "plugins":
-                  plugin = parts[1]
-                  sub = parts[2]
-                  if sub in ("rules", "skills", "scripts"):
-                      changed.add(plugin)
-                  elif len(parts) == 3 and sub in ("hooks.json", "README.md", "AGENTS.md"):
-                      changed.add(plugin)
-                  elif len(parts) == 3 and sub == "plugin.json":
-                      plugin_json_paths[plugin] = path
-
-          for plugin, manifest_path in plugin_json_paths.items():
-              if plugin in changed:
-                  continue
-              base_ok, base_ver = load_plugin_version(base_sha, manifest_path)
-              merged_ok, merged_ver = load_plugin_version("HEAD", manifest_path)
-              if not base_ok or not merged_ok or base_ver != merged_ver:
-                  changed.add(plugin)
-
-          existing_changed = [
-              p for p in sorted(changed) if (Path("plugins") / p / "plugin.json").is_file()
-          ]
-          print("Changed files:", raw_paths)
-          print("changed_plugins:", existing_changed)
-          write_outputs(existing_changed, base_sha)
-          PY
+        run: python .github/scripts/detect_ci_changes.py
 
   check-plugin:
     runs-on: ubuntu-latest
@@ -195,7 +89,8 @@ jobs:
         run: python plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py
 
   unit-tests:
-    needs: []
+    needs: [changes]
+    if: needs.changes.outputs.run_unit_tests == 'true'
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -209,12 +104,18 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Run all skill unit tests
+      - name: Run skill unit tests
         shell: bash
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-        run: python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py
+          TEST_PLUGINS: ${{ needs.changes.outputs.test_plugins }}
+        run: |
+          if [ -n "$TEST_PLUGINS" ]; then
+            python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --plugin "$TEST_PLUGINS" --attestation
+          else
+            python plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py --attestation
+          fi
 
   ci-summary:
     runs-on: ubuntu-latest
@@ -230,6 +131,7 @@ jobs:
         shell: bash
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
+          RUN_UNIT_TESTS: ${{ needs.changes.outputs.run_unit_tests }}
         run: |
           python - <<'PY'
           import json
@@ -237,12 +139,19 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
+          run_unit_tests = os.environ.get("RUN_UNIT_TESTS", "").strip()
+          changes_ok = needs.get("changes", {}).get("result") == "success"
+
           failed = []
           for name, info in sorted(needs.items()):
-              result = info.get("result")
-              print(f"{name}: {result}")
-              if result != "success":
-                  failed.append((name, result))
+              actual = info.get("result")
+              if name == "unit-tests" and changes_ok and run_unit_tests == "false":
+                  expected = "skipped"
+              else:
+                  expected = "success"
+              print(f"{name}: actual={actual} expected={expected}")
+              if actual != expected:
+                  failed.append((name, actual, expected))
           if failed:
               print("CI summary failed:", failed)
               sys.exit(1)
