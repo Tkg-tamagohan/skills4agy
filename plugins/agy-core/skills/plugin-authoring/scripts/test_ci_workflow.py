@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci.yml 構成検査および detect_ci_changes.py の単体テスト (CIW-01〜CIW-12)
+"""ci.yml 構成検査および detect_ci_changes.py の単体テスト (CIW-01〜CIW-15)
 
 テストケースの ID 採番と報告は rule `test-conventions` に従う。
 ID は CIW-<連番>。
@@ -12,10 +12,12 @@ from __future__ import annotations
 import importlib.util
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -89,7 +91,7 @@ def _parse_inline_list(value: str) -> List[str]:
 
 
 class TestCiWorkflowConfig(unittest.TestCase):
-    """ci.yml の静的構成検査テスト (CIW-01〜CIW-03)"""
+    """ci.yml の静的構成検査テスト (CIW-01〜CIW-03, CIW-13)"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -179,12 +181,56 @@ class TestCiWorkflowConfig(unittest.TestCase):
         expected_preceding = set(self.jobs.keys()) - {"ci-summary"}
         self.assertEqual(expected_preceding, summary_needs)
 
+    def test_CIW_13_checkout_fetch_depth_zero(self) -> None:
+        """CIW-13: 差分・版数比較を行う changes と check-plugin が fetch-depth: 0 を指定する。"""
+        for job_name in ("changes", "check-plugin"):
+            with self.subTest(job=job_name):
+                self.assertIn(job_name, self.jobs)
+                body = [_strip_comment(line).rstrip() for line in self.jobs[job_name]]
+                in_checkout_step = False
+                in_checkout_with = False
+                found_fetch_depth_zero = False
+                for line in body:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    if re.match(r"^      -\s+", line):
+                        in_checkout_step = "uses: actions/checkout@" in stripped
+                        in_checkout_with = False
+                        continue
+                    if in_checkout_step and stripped == "with:":
+                        in_checkout_with = True
+                        continue
+                    if in_checkout_with and re.match(r"^fetch-depth:\s*0$", stripped):
+                        found_fetch_depth_zero = True
+                        break
+                self.assertTrue(
+                    found_fetch_depth_zero,
+                    f"ジョブ {job_name} の actions/checkout に fetch-depth: 0 が必要です",
+                )
+
 
 class TestDetectCiChanges(unittest.TestCase):
-    """detect_ci_changes.py の変更分類ロジック単体テスト (CIW-04〜CIW-12)"""
+    """detect_ci_changes.py の変更分類ロジック単体テスト (CIW-04〜CIW-12, CIW-14〜CIW-15)"""
 
     BASE_SHA = "1" * 40
     HEAD_SHA = "2" * 40
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fixture_root = Path(tempfile.mkdtemp(prefix="ciw-standard-fixture-"))
+        cls.addClassCleanup(shutil.rmtree, cls.fixture_root, True)
+        for plugin in detect_ci_changes.ALL_PLUGINS:
+            scripts_dir = cls.fixture_root / "plugins" / plugin / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            (cls.fixture_root / "plugins" / plugin / "plugin.json").write_text(
+                f'{{"name": "{plugin}", "version": "0.1.0"}}\n',
+                encoding="utf-8",
+            )
+            (scripts_dir / "test_dummy.py").write_text(
+                "import unittest\n",
+                encoding="utf-8",
+            )
 
     def _classify(
         self,
@@ -193,7 +239,7 @@ class TestDetectCiChanges(unittest.TestCase):
         event_name: str = "pull_request",
         base_sha: str = BASE_SHA,
         head_sha: str = HEAD_SHA,
-        repo_root: Path = REPO_ROOT,
+        repo_root: Optional[Path] = None,
         diff_failed: bool = False,
         version_loader=None,
     ) -> Dict[str, str]:
@@ -202,7 +248,7 @@ class TestDetectCiChanges(unittest.TestCase):
             base_sha=base_sha,
             head_sha=head_sha,
             raw_paths=raw_paths,
-            repo_root=repo_root,
+            repo_root=self.fixture_root if repo_root is None else repo_root,
             diff_failed=diff_failed,
             version_loader=version_loader,
         )
@@ -246,7 +292,12 @@ class TestDetectCiChanges(unittest.TestCase):
             (
                 "plugins/agy-spec-writing/rules/writing-style.md",
                 "agy-spec-writing",
-                "agy-core,agy-spec-writing",
+                "agy-core,agy-quality-gate,agy-spec-writing",
+            ),
+            (
+                "plugins/agy-pr-review/rules/pr-review.md",
+                "agy-pr-review",
+                "agy-pr-review,agy-quality-gate",
             ),
             (
                 "plugins/agy-quality-gate/rules/pre-pr-verification.md",
@@ -403,6 +454,170 @@ class TestDetectCiChanges(unittest.TestCase):
         self.assertEqual("", res_deleted["changed_plugins"])
         self.assertEqual("", res_deleted["test_plugins"])
         self.assertEqual("true", res_deleted["run_unit_tests"])
+
+    def test_CIW_14_invalid_sha_and_output_injection_rejection(self) -> None:
+        """CIW-14: 不正 SHA の安全フォールバック・空正規化と GITHUB_OUTPUT 改行拒否を検証する。"""
+        all_plugins_csv = ",".join(sorted(detect_ci_changes.ALL_PLUGINS))
+        for bad_base in ("--upload-pack=evil", "not-a-sha", "g" * 40, self.BASE_SHA + "\ninjected=1"):
+            with self.subTest(bad_base=bad_base):
+                res = self._classify(["README.md"], base_sha=bad_base, head_sha=self.HEAD_SHA)
+                self.assertEqual(
+                    {
+                        "changed_plugins": all_plugins_csv,
+                        "base_sha": "",
+                        "test_plugins": "",
+                        "run_unit_tests": "true",
+                    },
+                    res,
+                )
+
+        res_bad_head = self._classify(["README.md"], base_sha=self.BASE_SHA, head_sha="--no-index")
+        self.assertEqual(
+            {
+                "changed_plugins": all_plugins_csv,
+                "base_sha": self.BASE_SHA,
+                "test_plugins": "",
+                "run_unit_tests": "true",
+            },
+            res_bad_head,
+        )
+
+        # load_plugin_version は HEAD または 40 桁 hex 以外を git 実行前に拒否する
+        with mock.patch.object(detect_ci_changes.subprocess, "run") as mock_run:
+            for bad_rev in ("--help", "main", "abc123", "HEAD\n"):
+                with self.subTest(bad_rev=bad_rev):
+                    self.assertEqual(
+                        (False, None),
+                        detect_ci_changes.load_plugin_version(
+                            bad_rev, "plugins/agy-core/plugin.json", repo_root=self.fixture_root
+                        ),
+                    )
+            mock_run.assert_not_called()
+
+        # write_github_outputs はキー・値の \r / \n を拒否しファイルへ書き込まない
+        tmp = Path(tempfile.mkdtemp(prefix="ciw-output-injection-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        out_path = tmp / "github_output.txt"
+        base_outputs = {
+            "changed_plugins": "agy-core",
+            "base_sha": self.BASE_SHA,
+            "test_plugins": "agy-core",
+            "run_unit_tests": "true",
+        }
+        bad_payloads = [
+            {**base_outputs, "changed_plugins": "agy-core\nrun_unit_tests=false"},
+            {**base_outputs, "base_sha": self.BASE_SHA + "\r"},
+            {**base_outputs, "bad\nkey": "value"},
+            {**base_outputs, "bad\rkey": "value"},
+        ]
+        for payload in bad_payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    detect_ci_changes.write_github_outputs(out_path, payload)
+                self.assertFalse(out_path.exists())
+
+    def test_CIW_15_main_and_load_plugin_version_git_e2e(self) -> None:
+        """CIW-15: 一時 Git リポジトリ上で main / load_plugin_version / write_github_outputs を E2E 検証する。"""
+        tmp = Path(tempfile.mkdtemp(prefix="ciw-git-e2e-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        def run_git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", "-C", str(tmp), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        run_git("init")
+        run_git("config", "user.name", "CI Test")
+        run_git("config", "user.email", "ci-test@example.invalid")
+        run_git("config", "commit.gpgsign", "false")
+
+        for plugin in detect_ci_changes.ALL_PLUGINS:
+            scripts_dir = tmp / "plugins" / plugin / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            (tmp / "plugins" / plugin / "plugin.json").write_text(
+                f'{{"name": "{plugin}", "version": "0.1.0", "description": "base"}}\n',
+                encoding="utf-8",
+            )
+            (scripts_dir / "test_dummy.py").write_text(
+                "import unittest\n",
+                encoding="utf-8",
+            )
+        run_git("add", ".")
+        run_git("commit", "-m", "base")
+        base_sha = run_git("rev-parse", "HEAD")
+
+        # plugin.json の版数バンプコミット
+        (tmp / "plugins" / "agy-core" / "plugin.json").write_text(
+            '{"name": "agy-core", "version": "0.2.0", "description": "bumped"}\n',
+            encoding="utf-8",
+        )
+        run_git("add", "plugins/agy-core/plugin.json")
+        run_git("commit", "-m", "bump agy-core")
+        head_sha = run_git("rev-parse", "HEAD")
+
+        self.assertEqual(
+            (True, "0.1.0"),
+            detect_ci_changes.load_plugin_version(
+                base_sha, "plugins/agy-core/plugin.json", repo_root=tmp
+            ),
+        )
+        self.assertEqual(
+            (True, "0.2.0"),
+            detect_ci_changes.load_plugin_version(
+                "HEAD", "plugins/agy-core/plugin.json", repo_root=tmp
+            ),
+        )
+
+        # 正常系 main() E2E
+        out_ok = tmp / "out_ok.txt"
+        rc = detect_ci_changes.main(
+            env={
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": head_sha,
+                "GITHUB_OUTPUT": str(out_ok),
+            },
+            repo_root=tmp,
+        )
+        self.assertEqual(0, rc)
+        self.assertEqual(
+            [
+                "changed_plugins=agy-core",
+                f"base_sha={base_sha}",
+                "test_plugins=agy-core,agy-quality-gate",
+                "run_unit_tests=true",
+            ],
+            out_ok.read_text(encoding="utf-8").splitlines(),
+        )
+
+        # 不正 SHA 時は git diff を呼ばず安全側フォールバックかつ base_sha 空正規化
+        out_bad = tmp / "out_bad.txt"
+        with mock.patch.object(detect_ci_changes.subprocess, "run") as mock_run:
+            rc_bad = detect_ci_changes.main(
+                env={
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": "--no-index",
+                    "HEAD_SHA": head_sha,
+                    "GITHUB_OUTPUT": str(out_bad),
+                },
+                repo_root=tmp,
+            )
+            mock_run.assert_not_called()
+        self.assertEqual(0, rc_bad)
+        self.assertEqual(
+            [
+                f"changed_plugins={','.join(sorted(detect_ci_changes.ALL_PLUGINS))}",
+                "base_sha=",
+                "test_plugins=",
+                "run_unit_tests=true",
+            ],
+            out_bad.read_text(encoding="utf-8").splitlines(),
+        )
 
 
 if __name__ == "__main__":

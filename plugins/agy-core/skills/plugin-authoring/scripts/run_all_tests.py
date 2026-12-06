@@ -30,6 +30,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -411,7 +412,7 @@ def format_canonical_command(
         parts.append("-v")
     if unverified_scope is not None and unverified_scope.strip():
         parts.extend(
-            ["--unverified-scope", json.dumps(unverified_scope.strip(), ensure_ascii=False)]
+            ["--unverified-scope", shlex.quote(unverified_scope.strip())]
         )
     return " ".join(parts)
 
@@ -438,9 +439,18 @@ def build_attestation_payload(
     if unverified_scope is not None and unverified_scope.strip():
         resolved_unverified_scope = unverified_scope.strip()
     elif scope_mode == "partial":
-        resolved_unverified_scope = (
-            "未指定プラグインおよび shared/ テスト（統合検証または CI で全件実行）"
-        )
+        if parsed_skills and parsed_plugins:
+            resolved_unverified_scope = (
+                "未指定プラグイン・未指定スキル・plugins/*/scripts/ 直下テストおよび shared/ テスト（統合検証または CI で全件実行）"
+            )
+        elif parsed_skills:
+            resolved_unverified_scope = (
+                "未指定スキル・plugins/*/scripts/ 直下テストおよび shared/ テスト（統合検証または CI で全件実行）"
+            )
+        else:
+            resolved_unverified_scope = (
+                "未指定プラグインおよび shared/ テスト（統合検証または CI で全件実行）"
+            )
     else:
         resolved_unverified_scope = (
             "他 OS ランナーおよび CI 集約検証（ローカル単一環境のみ実行）"
@@ -466,10 +476,40 @@ def build_attestation_payload(
     }
 
 
+def _sanitize_markdown_table_cell(value: str) -> str:
+    """Markdown テーブルセル内で表構造を壊す改行とパイプ文字を正規化する。"""
+    return (
+        value.replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+    )
+
+
+def _format_markdown_code_span(value: str) -> str:
+    """CommonMark 準拠の動的バッククォートフェンスでインラインコードスパンを整形する。"""
+    runs = re.findall(r"`+", value)
+    max_run = max((len(run) for run in runs), default=0)
+    fence = "`" * (max_run + 1)
+    needs_padding = (
+        value.startswith("`")
+        or value.endswith("`")
+        or (
+            len(value) >= 2
+            and value.startswith(" ")
+            and value.endswith(" ")
+            and value.strip(" ") != ""
+        )
+    )
+    if needs_padding:
+        return f"{fence} {value} {fence}"
+    return f"{fence}{value}{fence}"
+
+
 def format_attestation_markdown(attestation: Dict[str, Any]) -> str:
     """検証証跡（Attestation）を定型 Markdown 表として整形する。"""
-    sha = str(attestation["commit_sha"])
-    sha_display = f"`{sha}` (dirty)" if attestation.get("dirty") is True else f"`{sha}`"
+    sha = _format_markdown_code_span(_sanitize_markdown_table_cell(str(attestation["commit_sha"])))
+    sha_display = f"{sha} (dirty)" if attestation.get("dirty") is True else sha
 
     scope_mode = str(attestation["scope_mode"])
     plugins = attestation.get("plugins") or []
@@ -477,27 +517,37 @@ def format_attestation_markdown(attestation: Dict[str, Any]) -> str:
     if scope_mode == "partial":
         scope_details: List[str] = []
         if plugins:
-            scope_details.append(f"plugins: `{', '.join(plugins)}`")
+            plugins_code = _format_markdown_code_span(
+                _sanitize_markdown_table_cell(", ".join(plugins))
+            )
+            scope_details.append(f"plugins: {plugins_code}")
         if skills:
-            scope_details.append(f"skills: `{', '.join(skills)}`")
+            skills_code = _format_markdown_code_span(
+                _sanitize_markdown_table_cell(", ".join(skills))
+            )
+            scope_details.append(f"skills: {skills_code}")
         if scope_details:
             scope_display = f"`partial` ({'; '.join(scope_details)})"
         else:
             scope_display = "`partial`"
     else:
-        scope_display = f"`{scope_mode}`"
+        scope_display = _format_markdown_code_span(_sanitize_markdown_table_cell(scope_mode))
 
-    env_display = f"`{attestation['os']}` / Python `{attestation['python_version']}`"
+    os_code = _format_markdown_code_span(_sanitize_markdown_table_cell(str(attestation["os"])))
+    py_code = _format_markdown_code_span(
+        _sanitize_markdown_table_cell(str(attestation["python_version"]))
+    )
+    env_display = f"{os_code} / Python {py_code}"
     result_display = (
         f"`{attestation['status']}` (exit code `{attestation['exit_code']}`) / "
         f"{attestation['total_files']} ファイル "
         f"(PASS {attestation['passed_files']}, FAIL {attestation['failed_files']}) / "
         f"{attestation['total_tests']} 件"
     )
-    command_display = str(attestation["command"]).replace("|", "\\|").replace("\n", " ")
-    unverified_display = (
-        str(attestation["unverified_scope"]).replace("|", "\\|").replace("\n", " ")
+    command_display = _format_markdown_code_span(
+        _sanitize_markdown_table_cell(str(attestation["command"]))
     )
+    unverified_display = _sanitize_markdown_table_cell(str(attestation["unverified_scope"]))
 
     lines = [
         "### 検証証跡（Attestation）",
@@ -505,7 +555,7 @@ def format_attestation_markdown(attestation: Dict[str, Any]) -> str:
         "| 項目 | 値 |",
         "| --- | --- |",
         f"| コミット SHA | {sha_display} |",
-        f"| 実行コマンド | `{command_display}` |",
+        f"| 実行コマンド | {command_display} |",
         f"| 検証スコープ | {scope_display} |",
         f"| 実行環境 | {env_display} |",
         f"| テスト結果 | {result_display} |",

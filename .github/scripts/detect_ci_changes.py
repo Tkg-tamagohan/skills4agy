@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -32,9 +33,9 @@ AUDIT_PLUGINS: Tuple[str, ...] = ("agy-core", "agy-quality-gate")
 # プラグイン変更時にあわせてテストを実行すべき逆依存プラグイン
 REVERSE_TEST_DEPS: Dict[str, Tuple[str, ...]] = {
     "agy-core": ("agy-quality-gate",),
-    "agy-pr-review": (),
+    "agy-pr-review": ("agy-quality-gate",),
     "agy-quality-gate": ("agy-pr-review",),
-    "agy-spec-writing": ("agy-core",),
+    "agy-spec-writing": ("agy-core", "agy-quality-gate"),
     "agy-web-cloud": (),
 }
 
@@ -58,8 +59,31 @@ FULL_TEST_PREFIXES: Tuple[str, ...] = (
 )
 
 ZERO_SHA = "0" * 40
+HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+OUTPUT_KEYS: Tuple[str, ...] = (
+    "changed_plugins",
+    "base_sha",
+    "test_plugins",
+    "run_unit_tests",
+)
 
 VersionLoader = Callable[[str, str], Tuple[bool, Optional[str]]]
+
+
+def configure_utf8_stdio() -> None:
+    """標準出力・標準エラーを UTF-8 (errors='replace') に再設定する。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+def is_valid_sha(value: str) -> bool:
+    """40 桁 16 進 SHA かどうかを判定する。"""
+    return bool(HEX_SHA_RE.fullmatch(value))
 
 
 def reject_non_json_constant(value: str) -> None:
@@ -70,10 +94,12 @@ def load_plugin_version(
     rev: str, manifest_path: str, *, repo_root: Optional[Path] = None
 ) -> Tuple[bool, Optional[str]]:
     """指定 git リビジョン上の plugin.json から version 文字列を読み込む。"""
+    if rev != "HEAD" and not is_valid_sha(rev):
+        return False, None
     cmd = ["git"]
     if repo_root is not None:
         cmd.extend(["-C", str(repo_root)])
-    cmd.extend(["show", f"{rev}:{manifest_path}"])
+    cmd.extend(["-c", "core.quotePath=false", "show", f"{rev}:{manifest_path}"])
     res = subprocess.run(cmd, capture_output=True, check=False)
     if res.returncode != 0:
         return False, None
@@ -166,11 +192,19 @@ def classify_changes(
             "run_unit_tests": "true",
         }
 
-    # 2. pull_request で差分取得不能な場合は安全側フォールバック
-    if not base or not head or base == ZERO_SHA or diff_failed or not raw_paths:
+    # 2. pull_request で SHA 不正または差分取得不能な場合は安全側フォールバック
+    base_valid = is_valid_sha(base)
+    head_valid = is_valid_sha(head)
+    if (
+        not base_valid
+        or not head_valid
+        or base == ZERO_SHA
+        or diff_failed
+        or not raw_paths
+    ):
         return {
             "changed_plugins": ",".join(sorted(ALL_PLUGINS)),
-            "base_sha": base,
+            "base_sha": base if base_valid else "",
             "test_plugins": "",
             "run_unit_tests": "true",
         }
@@ -262,11 +296,16 @@ def classify_changes(
 
 def write_github_outputs(output_path: Path, outputs: Mapping[str, str]) -> None:
     """GITHUB_OUTPUT へ 4 つの出力を追記する。"""
-    with output_path.open("a", encoding="utf-8") as f:
-        f.write(f"changed_plugins={outputs['changed_plugins']}\n")
-        f.write(f"base_sha={outputs['base_sha']}\n")
-        f.write(f"test_plugins={outputs['test_plugins']}\n")
-        f.write(f"run_unit_tests={outputs['run_unit_tests']}\n")
+    for key, value in outputs.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise ValueError(f"Output key/value must be str: {key!r}")
+        if "\r" in key or "\n" in key or "\r" in value or "\n" in value:
+            raise ValueError(
+                f"Newline characters are not allowed in GITHUB_OUTPUT: {key!r}"
+            )
+    lines = [f"{key}={outputs[key]}\n" for key in OUTPUT_KEYS]
+    with output_path.open("a", encoding="utf-8", newline="\n") as f:
+        f.writelines(lines)
 
 
 def main(
@@ -274,6 +313,7 @@ def main(
     *,
     repo_root: Optional[Path] = None,
 ) -> int:
+    configure_utf8_stdio()
     active_env = os.environ if env is None else env
     root = (Path.cwd() if repo_root is None else repo_root).resolve()
 
@@ -285,12 +325,16 @@ def main(
     raw_paths: Optional[list[str]] = None
     diff_failed = False
 
-    if event_name == "pull_request" and base_sha and head_sha and base_sha != ZERO_SHA:
+    base_valid = is_valid_sha(base_sha)
+    head_valid = is_valid_sha(head_sha)
+    if event_name == "pull_request" and base_valid and head_valid and base_sha != ZERO_SHA:
         proc = subprocess.run(
             [
                 "git",
                 "-C",
                 str(root),
+                "-c",
+                "core.quotePath=false",
                 "diff",
                 "--no-renames",
                 "-z",
@@ -311,6 +355,10 @@ def main(
             ]
             if not raw_paths:
                 print("changed file list is empty; defaulting to full validation")
+    elif event_name == "pull_request" and (
+        (base_sha and not base_valid) or (head_sha and not head_valid)
+    ):
+        print("invalid SHA format; defaulting to full validation")
 
     outputs = classify_changes(
         event_name=event_name,

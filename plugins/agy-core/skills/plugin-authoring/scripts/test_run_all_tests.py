@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run_all_tests.py の単体テスト (RAT-01〜RAT-12)
+"""run_all_tests.py の単体テスト (RAT-01〜RAT-14)
 
 テストケースの ID 採番と報告は rule `test-conventions` に従う。
 ID は RAT-<連番>。
@@ -25,7 +25,7 @@ import run_all_tests
 
 
 class TestRunAllTests(unittest.TestCase):
-    """マルチプラグイン横断テストランナーの単体テスト (RAT-01〜RAT-12)"""
+    """マルチプラグイン横断テストランナーの単体テスト (RAT-01〜RAT-14)"""
 
     def make_temp_repo(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="run-all-tests-fixture-"))
@@ -516,6 +516,108 @@ class TestRunAllTests(unittest.TestCase):
         )
         self.assertEqual(2, code_err)
         self.assertIn("unknown-plugin", stderr_err)
+
+    def test_RAT_13_attestation_unverified_scope_for_skill_filters(self) -> None:
+        """RAT-13: --skill 指定時および --plugin + --skill 併用時の未検証範囲自動文言を検証する。"""
+        root = self.make_temp_repo()
+        self.write_skill_file(
+            root,
+            "alpha-skill",
+            "test_alpha.py",
+            "import unittest\nclass A(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            plugin="agy-core",
+        )
+        self.write_skill_file(
+            root,
+            "beta-skill",
+            "test_beta.py",
+            "import unittest\nclass B(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            plugin="agy-core",
+        )
+        self.init_git_repo(root)
+
+        # --skill のみ指定時: 未指定スキル・plugins/*/scripts/・shared/ を明示し、未指定プラグインは含めない
+        code_skill, out_skill, err_skill = self.run_cli(
+            ["--root", str(root), "--skill", "alpha-skill", "--format", "json", "--attestation"]
+        )
+        self.assertEqual(0, code_skill, f"stdout={out_skill}\nstderr={err_skill}")
+        att_skill = json.loads(out_skill)["attestation"]
+        self.assertEqual("partial", att_skill["scope_mode"])
+        self.assertIn("未指定スキル", att_skill["unverified_scope"])
+        self.assertIn("plugins/*/scripts/", att_skill["unverified_scope"])
+        self.assertIn("shared/", att_skill["unverified_scope"])
+        self.assertNotIn("未指定プラグイン", att_skill["unverified_scope"])
+
+        # --plugin と --skill の併用時: 未指定プラグインも併せて明示する
+        code_both, out_both, err_both = self.run_cli(
+            [
+                "--root",
+                str(root),
+                "--plugin",
+                "agy-core",
+                "--skill",
+                "alpha-skill",
+                "--format",
+                "attestation",
+            ]
+        )
+        self.assertEqual(0, code_both, f"stdout={out_both}\nstderr={err_both}")
+        self.assertIn(
+            "| 検証スコープ | `partial` (plugins: `agy-core`; skills: `alpha-skill`) |",
+            out_both,
+        )
+        self.assertIn(
+            "未指定プラグイン・未指定スキル・plugins/*/scripts/ 直下テストおよび shared/ テスト（統合検証または CI で全件実行）",
+            out_both,
+        )
+
+    def test_RAT_14_attestation_markdown_escapes_backticks_dollar_and_cr(self) -> None:
+        """RAT-14: 証跡 Markdown 生成でバッククォート・$・CR/CRLF・パイプを安全に整形する。"""
+        root = self.make_temp_repo()
+        self.write_skill_file(
+            root,
+            "escape-skill",
+            "test_escape.py",
+            "import unittest\nclass E(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+        )
+        self.init_git_repo(root)
+
+        tricky_scope = "check `id` and ``$HOME`` and $(whoami)\r\nnext\rline | tail"
+        code, out, err = self.run_cli(
+            [
+                "--root",
+                str(root),
+                "--format",
+                "attestation",
+                "--unverified-scope",
+                tricky_scope,
+            ]
+        )
+        self.assertEqual(0, code, f"stdout={out}\nstderr={err}")
+        self.assertNotIn("\r", out)
+
+        lines = out.splitlines()
+        cmd_line = next(line for line in lines if line.startswith("| 実行コマンド | "))
+        unverified_line = next(line for line in lines if line.startswith("| 未検証範囲 | "))
+
+        # シェル展開を防ぐためシングルクォートで囲まれ、二重引用符の JSON 形式ではないこと
+        self.assertIn("--unverified-scope 'check `id` and ``$HOME`` and $(whoami) next line \\| tail'", cmd_line)
+        self.assertNotIn('--unverified-scope "', cmd_line)
+        # 最長 2 連バッククォートを含むため、3 連バッククォートフェンスで囲まれること
+        self.assertIn("| 実行コマンド | ```python ", cmd_line)
+        self.assertTrue(cmd_line.endswith("``` |"), cmd_line)
+
+        # 未検証範囲セルで CR/CRLF が空白化され、パイプがエスケープされること
+        self.assertEqual(
+            "| 未検証範囲 | check `id` and ``$HOME`` and $(whoami) next line \\| tail |",
+            unverified_line,
+        )
+
+        # CommonMark 動的バッククォートフェンスの境界ケース
+        self.assertEqual("`plain`", run_all_tests._format_markdown_code_span("plain"))
+        self.assertEqual("``a`b``", run_all_tests._format_markdown_code_span("a`b"))
+        self.assertEqual("`` `edge` ``", run_all_tests._format_markdown_code_span("`edge`"))
+        self.assertEqual("``` a ``b`` ```", run_all_tests._format_markdown_code_span("a ``b``"))
 
 
 if __name__ == "__main__":
