@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Devin API v3 の組織スコープ pr-reviews で Devin Review の最新状態を確認・再トリガする CLI。
+"""Devin API v3 の組織スコープ pr-reviews で Devin Review の最新状態を確認する読み取り専用 CLI。
 
 GitHub GraphQL だけでは判別しづらい「0 件完了 vs 解析中 vs 未実行」を機械判定する。
 環境変数 DEVIN_API_KEY および DEVIN_ORG_ID のみから認証情報を読み取り、外部依存を持たない。
@@ -283,42 +283,6 @@ def _execute_get(
     )
 
 
-def _execute_trigger(
-    *,
-    api_base_url: str,
-    api_key: str,
-    org_id: str,
-    pr_url: str,
-    requested_commit_sha: str | None,
-    timeout: float,
-    missing_env: list[str],
-) -> tuple[dict[str, Any], int]:
-    org_segment = urllib.parse.quote(org_id, safe="")
-    url = f"{api_base_url}/v3/organizations/{org_segment}/pr-reviews"
-    payload = json.dumps({"pr_url": pr_url}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
-        },
-    )
-    return _perform_request(
-        req=req,
-        action="trigger",
-        api_key=api_key,
-        org_id=org_id,
-        pr_url=pr_url,
-        requested_commit_sha=requested_commit_sha,
-        timeout=timeout,
-        missing_env=missing_env,
-    )
-
-
 def _perform_request(
     *,
     req: urllib.request.Request,
@@ -391,30 +355,6 @@ def _handle_success_response(
     requested_commit_sha: str | None,
     missing_env: list[str],
 ) -> tuple[dict[str, Any], int]:
-    if action == "trigger" and status_code in (200, 202):
-        result = _base_result(
-            configured=True,
-            missing_env=missing_env,
-            action="trigger",
-            dry_run=False,
-            pr_url=pr_url,
-            requested_commit_sha=requested_commit_sha,
-            http_status=status_code,
-            decision="triggered",
-            can_conclude_clean=False,
-        )
-        if body_text.strip():
-            try:
-                parsed = json.loads(body_text)
-                if isinstance(parsed, dict):
-                    _populate_review_fields(result, parsed)
-                    result["commit_match"] = _is_commit_match(
-                        requested_commit_sha, result["commit_sha"]
-                    )
-            except json.JSONDecodeError:
-                pass
-        return result, EXIT_OK
-
     if action == "get" and status_code == 200:
         try:
             parsed = json.loads(body_text)
@@ -537,23 +477,6 @@ def _handle_http_error(
             EXIT_OK,
         )
 
-    if action == "trigger" and status_code == 409:
-        return (
-            _base_result(
-                configured=True,
-                missing_env=missing_env,
-                action="trigger",
-                dry_run=False,
-                pr_url=pr_url,
-                requested_commit_sha=requested_commit_sha,
-                http_status=409,
-                decision="already_running",
-                can_conclude_clean=False,
-                error_detail=detail,
-            ),
-            EXIT_OK,
-        )
-
     if status_code in (401, 403):
         return (
             _base_result(
@@ -625,7 +548,7 @@ def format_summary(result: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Devin API v3 の組織スコープ pr-reviews で Devin Review 状態を確認・再トリガする CLI"
+        description="Devin API v3 の組織スコープ pr-reviews で Devin Review 状態を確認する CLI"
     )
     parser.add_argument(
         "--pr-url",
@@ -636,11 +559,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--commit-sha",
         default=None,
         help="照合対象のコミット SHA（7〜40 桁 16 進）。省略時は PR の HEAD を参照",
-    )
-    parser.add_argument(
-        "--trigger",
-        action="store_true",
-        help="POST で Devin Review を手動トリガする（省略時は読み取り専用の GET）",
     )
     parser.add_argument(
         "--dry-run",
@@ -685,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     if not org_id:
         missing_env.append("DEVIN_ORG_ID")
     configured = not missing_env
-    action = "trigger" if args.trigger else "get"
+    action = "get"
 
     def emit(payload: dict[str, Any], code: int) -> int:
         if args.format == "summary":
@@ -724,19 +642,15 @@ def main(argv: list[str] | None = None) -> int:
             "Accept": "application/json",
             "User-Agent": USER_AGENT,
         }
+        query: dict[str, str] = {"pr_url": pr_url}
+        if requested_commit_sha is not None:
+            query["commit_sha"] = requested_commit_sha
         preview: dict[str, Any] = {
-            "method": "POST" if args.trigger else "GET",
+            "method": "GET",
             "endpoint_template": endpoint_template,
             "headers": headers_preview,
+            "query": query,
         }
-        if args.trigger:
-            headers_preview["Content-Type"] = "application/json"
-            preview["body"] = {"pr_url": pr_url}
-        else:
-            query: dict[str, str] = {"pr_url": pr_url}
-            if requested_commit_sha is not None:
-                query["commit_sha"] = requested_commit_sha
-            preview["query"] = query
 
         dry_result = _base_result(
             configured=configured,
@@ -752,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         return emit(dry_result, EXIT_OK)
 
     if not configured:
-        if args.trigger or args.require_configured:
+        if args.require_configured:
             cfg_err = _base_result(
                 configured=False,
                 missing_env=missing_env,
@@ -779,26 +693,15 @@ def main(argv: list[str] | None = None) -> int:
         return emit(fallback_result, EXIT_OK)
 
     assert api_key is not None and org_id is not None
-    if args.trigger:
-        result, exit_code = _execute_trigger(
-            api_base_url=api_base_url,
-            api_key=api_key,
-            org_id=org_id,
-            pr_url=pr_url,
-            requested_commit_sha=requested_commit_sha,
-            timeout=timeout,
-            missing_env=missing_env,
-        )
-    else:
-        result, exit_code = _execute_get(
-            api_base_url=api_base_url,
-            api_key=api_key,
-            org_id=org_id,
-            pr_url=pr_url,
-            requested_commit_sha=requested_commit_sha,
-            timeout=timeout,
-            missing_env=missing_env,
-        )
+    result, exit_code = _execute_get(
+        api_base_url=api_base_url,
+        api_key=api_key,
+        org_id=org_id,
+        pr_url=pr_url,
+        requested_commit_sha=requested_commit_sha,
+        timeout=timeout,
+        missing_env=missing_env,
+    )
     return emit(result, exit_code)
 
 

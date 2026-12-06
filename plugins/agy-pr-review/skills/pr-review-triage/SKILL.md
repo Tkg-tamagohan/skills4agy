@@ -65,8 +65,8 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 
 ## Stage 3 後：Devin Review 状態確認と再レビューループ
 
-push 直後は GitHub GraphQL だけでは 0 件完了と解析中を区別できないため、`pr_ops.py status --check-devin`（自動起動待ち後も `not_found` または明示指示時のみ `--trigger-devin` を同一 `commit_sha` あたり最大 1 回）を実行し、Devin API の完了状態と未 Resolve 件数を突き合わせる。
-`decision` フィールド（`completed`、`in_progress`、`stale_commit`、`triggered`、`already_running`、`not_found`、`fallback_github_only`、エラー系）の分岐詳細と実行例は `references/reply-templates.md` に従う。
+push 直後は GitHub GraphQL だけでは 0 件完了と解析中を区別できないため、`pr_ops.py status --check-devin` を実行し、Devin API の完了状態と未 Resolve 件数を突き合わせる。
+`decision` フィールド（`completed`、`in_progress`、`stale_commit`、`not_found`、`fallback_github_only`、エラー系）の分岐詳細と実行例は `references/reply-templates.md` に従う。
 
 再レビューループの迎合スパイラルを防ぐため、次の収束基準を守る。
 

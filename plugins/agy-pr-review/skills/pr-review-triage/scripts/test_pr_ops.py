@@ -2357,109 +2357,26 @@ class TestPrOpsHardening(unittest.TestCase):
             self.assertTrue(res_ok["ok"])
             self.assertTrue(res_ok["verification"]["head_unchanged_during_apply"])
 
-    def test_trg_04_status_trigger_devin_pre_get_guards_completed_and_in_progress(self) -> None:
-        """TRG-04: status --trigger-devin で事前 GET が completed/in_progress なら POST せず、not_found/stale_commit のみ POST する。"""
-        head_sha = "abcdef1234567890abcdef1234567890abcdef12"
+    def test_trg_04_status_trigger_devin_flag_is_rejected(self) -> None:
+        """TRG-04: 廃止した status --trigger-devin 指定時は argparse が exit 2 で拒否し外部コマンドを実行しない。"""
+        called: list[list[str]] = []
 
-        def make_runner(precheck_decision: str, precheck_code: int = 0):
-            devin_calls: list[list[str]] = []
-
-            def fake_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
-                if cmd[:4] == ["git", "remote", "get-url", "origin"]:
-                    return pr_ops.CmdResult(0, "https://github.com/octo/repo.git\n", "")
-                if cmd[:3] == ["gh", "pr", "view"]:
-                    return pr_ops.CmdResult(
-                        0,
-                        json.dumps(
-                            {
-                                "number": 30,
-                                "url": "https://github.com/octo/repo/pull/30",
-                                "title": "Trigger guard test",
-                                "state": "OPEN",
-                                "author": {"login": "octo"},
-                                "headRefName": "feat/t",
-                                "headRefOid": head_sha,
-                                "baseRefName": "main",
-                                "body": "",
-                                "comments": [],
-                                "reviews": [],
-                                "statusCheckRollup": [],
-                            }
-                        ),
-                        "",
-                    )
-                if cmd[:3] == ["gh", "api", "graphql"]:
-                    return pr_ops.CmdResult(
-                        0,
-                        json.dumps(
-                            {
-                                "data": {
-                                    "repository": {
-                                        "pullRequest": {
-                                            "headRefOid": head_sha,
-                                            "reviewThreads": {
-                                                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                                                "nodes": [],
-                                            },
-                                        }
-                                    }
-                                }
-                            }
-                        ),
-                        "",
-                    )
-                if len(cmd) >= 2 and cmd[1].endswith("check_devin_review.py"):
-                    devin_calls.append(cmd)
-                    if "--trigger" in cmd:
-                        return pr_ops.CmdResult(
-                            0,
-                            json.dumps({"decision": "triggered", "can_conclude_clean": False}),
-                            "",
-                        )
-                    return pr_ops.CmdResult(
-                        precheck_code,
-                        json.dumps({"decision": precheck_decision, "can_conclude_clean": precheck_decision == "completed"}),
-                        "",
-                    )
-                raise AssertionError(f"Unexpected command: {cmd}")
-
-            return fake_runner, devin_calls
+        def fail_runner(cmd: list[str], cwd: Path, input_text: str | None) -> pr_ops.CmdResult:
+            called.append(cmd)
+            raise AssertionError(f"Unexpected command: {cmd}")
 
         with tempfile.TemporaryDirectory() as tmp:
-            for skip_decision, exp_code in (
-                ("completed", 0),
-                ("in_progress", 0),
-                ("auth_error", 2),
-                ("config_error", 2),
-            ):
-                with self.subTest(skip_decision=skip_decision):
-                    runner, devin_calls = make_runner(skip_decision, exp_code)
-                    code, stdout, stderr = _run_cli_capture(
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(sys, "stdout", stdout_buf), mock.patch.object(sys, "stderr", stderr_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    pr_ops.main(
                         ["status", "--pr", "30", "--cwd", tmp, "--trigger-devin"],
-                        runner=runner,
+                        runner=fail_runner,
                     )
-                    self.assertEqual(code, exp_code, stderr)
-                    self.assertEqual(len(devin_calls), 1)
-                    self.assertNotIn("--trigger", devin_calls[0])
-                    self.assertIn("--require-configured", devin_calls[0])
-                    payload = json.loads(stdout)
-                    self.assertEqual(payload["devin_review"]["trigger_skipped_reason"], f"precheck_{skip_decision}")
-
-            for trigger_decision in ("not_found", "stale_commit"):
-                with self.subTest(trigger_decision=trigger_decision):
-                    runner, devin_calls = make_runner(trigger_decision, 0)
-                    code, stdout, stderr = _run_cli_capture(
-                        ["status", "--pr", "30", "--cwd", tmp, "--trigger-devin"],
-                        runner=runner,
-                    )
-                    self.assertEqual(code, 0, stderr)
-                    self.assertEqual(len(devin_calls), 2)
-                    self.assertNotIn("--trigger", devin_calls[0])
-                    self.assertIn("--require-configured", devin_calls[0])
-                    self.assertIn("--trigger", devin_calls[1])
-                    payload = json.loads(stdout)
-                    self.assertEqual(payload["devin_review"]["decision"], "triggered")
-                    self.assertNotIn("trigger_skipped_reason", payload["devin_review"])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("--trigger-devin", stderr_buf.getvalue())
+            self.assertEqual(called, [])
 
     def test_trg_05_non_secret_path_blocks_lexical_normalization_bypass_and_secret_cwd(self) -> None:
         """TRG-05: pr_ops.py の _validate_non_secret_path / _resolve_cwd が字句正規化バイパスと機密ディレクトリ cwd を遮断する。"""

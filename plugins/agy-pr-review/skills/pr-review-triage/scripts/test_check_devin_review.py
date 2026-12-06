@@ -3,12 +3,12 @@
 
 ローカル ThreadingHTTPServer モックを使い、外部通信なしで
 入力正規化、未設定フォールバック、--dry-run、ステータス機械判定、
-トークン/org_id マスク、POST トリガ、およびベース URL 検証を検証する。
+トークン/org_id マスク、廃止フラグ拒否、およびベース URL 検証を検証する。
 """
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -70,9 +70,6 @@ class _MockServer:
                 self.wfile.write(resp_body)
 
             def do_GET(self) -> None:  # noqa: N802
-                self._handle()
-
-            def do_POST(self) -> None:  # noqa: N802
                 self._handle()
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -156,7 +153,7 @@ class TestCheckDevinReview(unittest.TestCase):
                 self.assertEqual(payload["decision"], "invalid_input")
 
     def test_dr03_unconfigured_env_fallback_and_strict_failure(self) -> None:
-        """DR-03: 環境変数未設定時の GET フォールバック（exit 0）と --require-configured/--trigger 拒否（exit 2）を検証する。"""
+        """DR-03: 環境変数未設定時の GET フォールバック（exit 0）と --require-configured 拒否（exit 2）を検証する。"""
         env_cases = [
             {},
             {"DEVIN_API_KEY": DUMMY_KEY},
@@ -171,47 +168,53 @@ class TestCheckDevinReview(unittest.TestCase):
                 self.assertEqual(payload["decision"], "fallback_github_only")
                 self.assertFalse(payload["can_conclude_clean"])
 
-                for strict_flag in ("--require-configured", "--trigger"):
-                    code_err, out_err = _run_cli(
-                        ["--pr-url", "Owner/Repo#39", strict_flag], env=env_map
-                    )
-                    self.assertEqual(code_err, 2)
-                    payload_err = json.loads(out_err)
-                    self.assertEqual(payload_err["decision"], "config_error")
-                    self.assertNotIn(DUMMY_KEY, out_err)
-                    self.assertNotIn(DUMMY_ORG, out_err)
+                code_err, out_err = _run_cli(
+                    ["--pr-url", "Owner/Repo#39", "--require-configured"], env=env_map
+                )
+                self.assertEqual(code_err, 2)
+                payload_err = json.loads(out_err)
+                self.assertEqual(payload_err["decision"], "config_error")
+                self.assertNotIn(DUMMY_KEY, out_err)
+                self.assertNotIn(DUMMY_ORG, out_err)
 
     def test_dr04_dry_run_makes_zero_http_requests_and_masks_secrets(self) -> None:
-        """DR-04: --dry-run（GET と --trigger）で外部通信が 0 件であり秘密値が出力されないことを検証する。"""
+        """DR-04: --dry-run（GET）で外部通信が 0 件であり秘密値が出力されないことを検証する。"""
         srv = _MockServer(lambda *_: (200, {}, b"{}"))
         try:
             env_map = {"DEVIN_API_KEY": DUMMY_KEY, "DEVIN_ORG_ID": DUMMY_ORG}
-            for extra in ([], ["--trigger"]):
-                code, out = _run_cli(
-                    [
-                        "--pr-url",
-                        "Owner/Repo#39",
-                        "--commit-sha",
-                        "6f5032b",
-                        "--dry-run",
-                        "--api-base-url",
-                        srv.base_url,
-                        *extra,
-                    ],
-                    env=env_map,
-                )
-                self.assertEqual(code, 0)
-                payload = json.loads(out)
-                self.assertTrue(payload["configured"])
-                self.assertTrue(payload["dry_run"])
-                self.assertEqual(payload["decision"], "dry_run")
-                self.assertFalse(payload["can_conclude_clean"])
-                self.assertEqual(
-                    payload["request_preview"]["endpoint_template"],
-                    f"{srv.base_url}/v3/organizations/[ORG_ID]/pr-reviews",
-                )
-                self.assertNotIn(DUMMY_KEY, out)
-                self.assertNotIn(DUMMY_ORG, out)
+            code, out = _run_cli(
+                [
+                    "--pr-url",
+                    "Owner/Repo#39",
+                    "--commit-sha",
+                    "6f5032b",
+                    "--dry-run",
+                    "--api-base-url",
+                    srv.base_url,
+                ],
+                env=env_map,
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertTrue(payload["configured"])
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["action"], "get")
+            self.assertEqual(payload["decision"], "dry_run")
+            self.assertFalse(payload["can_conclude_clean"])
+            self.assertEqual(payload["request_preview"]["method"], "GET")
+            self.assertEqual(
+                payload["request_preview"]["endpoint_template"],
+                f"{srv.base_url}/v3/organizations/[ORG_ID]/pr-reviews",
+            )
+            self.assertEqual(
+                payload["request_preview"]["query"],
+                {
+                    "pr_url": "https://github.com/Owner/Repo/pull/39",
+                    "commit_sha": "6f5032b",
+                },
+            )
+            self.assertNotIn(DUMMY_KEY, out)
+            self.assertNotIn(DUMMY_ORG, out)
             self.assertEqual(len(srv.requests), 0)
         finally:
             srv.close()
@@ -483,41 +486,28 @@ class TestCheckDevinReview(unittest.TestCase):
         self.assertNotIn(DUMMY_KEY, out)
         self.assertNotIn(DUMMY_ORG, out)
 
-    def test_dr13_trigger_post_200_202_and_409(self) -> None:
-        """DR-13: --trigger POST で 200/202 が triggered、409 が already_running（exit 0）になる。"""
-        for status_code, expected_decision, resp_body in [
-            (200, "triggered", json.dumps({"status": "pending", "pr_number": 39}).encode("utf-8")),
-            (202, "triggered", b""),
-            (409, "already_running", json.dumps({"detail": "Review already running"}).encode("utf-8")),
-        ]:
-            srv = _MockServer(lambda *_, sc=status_code, rb=resp_body: (sc, {}, rb))
-            try:
-                code, out = _run_cli(
-                    [
-                        "--pr-url",
-                        "Owner/Repo#39",
-                        "--trigger",
-                        "--api-base-url",
-                        srv.base_url,
-                    ],
-                    env={"DEVIN_API_KEY": DUMMY_KEY, "DEVIN_ORG_ID": DUMMY_ORG},
-                )
-                self.assertEqual(code, 0)
-                payload = json.loads(out)
-                self.assertEqual(payload["decision"], expected_decision)
-                self.assertFalse(payload["can_conclude_clean"])
-                self.assertEqual(len(srv.requests), 1)
-                req = srv.requests[0]
-                self.assertEqual(req["method"], "POST")
-                self.assertEqual(
-                    req["path"], f"/v3/organizations/{DUMMY_ORG}/pr-reviews"
-                )
-                self.assertEqual(
-                    json.loads(req["body"].decode("utf-8")),
-                    {"pr_url": "https://github.com/Owner/Repo/pull/39"},
-                )
-            finally:
-                srv.close()
+    def test_dr13_trigger_flag_is_rejected(self) -> None:
+        """DR-13: 廃止した --trigger 指定時は argparse が exit 2 で拒否し外部通信が発生しない。"""
+        srv = _MockServer(lambda *_: (200, {}, b"{}"))
+        try:
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    _run_cli(
+                        [
+                            "--pr-url",
+                            "Owner/Repo#39",
+                            "--trigger",
+                            "--api-base-url",
+                            srv.base_url,
+                        ],
+                        env={"DEVIN_API_KEY": DUMMY_KEY, "DEVIN_ORG_ID": DUMMY_ORG},
+                    )
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("--trigger", err_buf.getvalue())
+            self.assertEqual(len(srv.requests), 0)
+        finally:
+            srv.close()
 
     def test_dr14_api_base_url_blocks_non_loopback_external_hosts(self) -> None:
         """DR-14: --api-base-url に既定以外の外部ホストや不正形式を渡すと通信せず exit 2 で拒否される。"""
