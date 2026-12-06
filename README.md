@@ -41,7 +41,7 @@ PR レビュー指摘トリアージと Devin Review 状態確認をまとめた
 
 | スキル | 内容 |
 | --- | --- |
-| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decision 1 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認と再トリガ CLI、および事後検証の手順 |
+| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decision 1 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認 CLI、および事後検証の手順 |
 
 ### agy-quality-gate
 

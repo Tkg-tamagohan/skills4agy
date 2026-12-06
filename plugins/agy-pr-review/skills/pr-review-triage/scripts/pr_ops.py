@@ -907,8 +907,6 @@ def _run_devin_check(
     *,
     pr_url: str,
     commit_sha: str,
-    trigger: bool,
-    require_configured: bool = False,
     cwd: Path,
     runner: CommandRunner,
 ) -> tuple[dict[str, Any], int]:
@@ -920,10 +918,6 @@ def _run_devin_check(
         "--commit-sha",
         commit_sha,
     ]
-    if trigger:
-        cmd.append("--trigger")
-    elif require_configured:
-        cmd.append("--require-configured")
     res = runner(cmd, cwd, None)
     parsed: dict[str, Any]
     try:
@@ -953,13 +947,8 @@ def _format_status_summary(payload: dict[str, Any]) -> str:
     ]
     devin = payload.get("devin_review")
     if isinstance(devin, dict):
-        skip_note = (
-            f" | trigger_skipped_reason={devin['trigger_skipped_reason']}"
-            if devin.get("trigger_skipped_reason")
-            else ""
-        )
         lines.append(
-            f"Devin Review: decision={devin.get('decision')} | can_conclude_clean={devin.get('can_conclude_clean')} | exit_code={payload.get('devin_review_exit_code')}{skip_note}"
+            f"Devin Review: decision={devin.get('decision')} | can_conclude_clean={devin.get('can_conclude_clean')} | exit_code={payload.get('devin_review_exit_code')}"
         )
     if pr.get("body_control_char_found"):
         lines.append("WARNING: PR 本文に想定外の ASCII 制御文字または単独 CR が含まれています。")
@@ -1020,39 +1009,15 @@ def handle_status(args: argparse.Namespace, *, runner: CommandRunner) -> int:
     }
 
     devin_code = EXIT_OK
-    if args.check_devin or args.trigger_devin:
+    if args.check_devin:
         if not COMMIT_SHA_RE.fullmatch(head_oid):
             raise PrOpsError("invalid_head_oid", f"PR の headRefOid を取得できませんでした: {head_oid!r}")
-        if args.trigger_devin:
-            precheck_payload, precheck_code = _run_devin_check(
-                pr_url=pr_url,
-                commit_sha=head_oid,
-                trigger=False,
-                require_configured=True,
-                cwd=cwd,
-                runner=runner,
-            )
-            precheck_decision = str(precheck_payload.get("decision") or "").strip()
-            if precheck_decision in {"not_found", "stale_commit"}:
-                devin_payload, devin_code = _run_devin_check(
-                    pr_url=pr_url,
-                    commit_sha=head_oid,
-                    trigger=True,
-                    cwd=cwd,
-                    runner=runner,
-                )
-            else:
-                devin_payload = dict(precheck_payload)
-                devin_payload["trigger_skipped_reason"] = f"precheck_{precheck_decision or 'unknown'}"
-                devin_code = precheck_code
-        else:
-            devin_payload, devin_code = _run_devin_check(
-                pr_url=pr_url,
-                commit_sha=head_oid,
-                trigger=False,
-                cwd=cwd,
-                runner=runner,
-            )
+        devin_payload, devin_code = _run_devin_check(
+            pr_url=pr_url,
+            commit_sha=head_oid,
+            cwd=cwd,
+            runner=runner,
+        )
         payload["devin_review"] = devin_payload
         payload["devin_review_exit_code"] = devin_code
 
@@ -1911,7 +1876,6 @@ def build_parser() -> argparse.ArgumentParser:
     status_p.add_argument("--repo", default=None, help="owner/repo 形式のリポジトリ（省略時は origin から解決）")
     status_p.add_argument("--cwd", default=None, help="作業ディレクトリ")
     status_p.add_argument("--check-devin", action="store_true", help="Devin Review API の状態も合わせて照会する")
-    status_p.add_argument("--trigger-devin", action="store_true", help="事前 GET が not_found/stale_commit 時のみ Devin Review を再トリガする（ローカル排他なしのベストエフォートガード、--check-devin を含む）")
     status_p.add_argument("--output", default=None, help="出力結果の保存先パス（UTF-8 BOM なし）")
     status_p.add_argument("--save-pr-json", default=None, help="pr_guardrails / invariant-check 向け PR JSON の保存先パス")
     status_p.add_argument("--guardrail-author", action="append", default=[], help="再発防止策を抽出する信頼済み投稿者 login（複数指定可、省略時は全員許可）")

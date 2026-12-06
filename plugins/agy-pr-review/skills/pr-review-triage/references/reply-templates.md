@@ -60,20 +60,16 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-t
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" status --check-devin
-# 自動起動待ち後も not_found のとき、またはユーザー明示指示時のみ（同一 commit_sha あたり最大 1 回）
-python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py" status --trigger-devin
 python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-triage/scripts/check_devin_review.py" --pr-url "https://github.com/<owner>/<repo>/pull/<num>" --commit-sha "<head_sha>" --dry-run
 ```
 
 出力 JSON の `decision` フィールドに基づき、次のとおり分岐する。
 
 1. **`completed`（`can_conclude_clean: true`）**：保留合意分を除く未 Resolve スレッドが 0 件であれば完了として改善ループを終了し、新規未処理スレッドが 1 件以上あれば収束上限とピンポン防止に従って次ラウンドの Stage 1 へ進む。
-2. **`in_progress`、`stale_commit`、`triggered`、または `already_running`**：解析中、前コミット結果残存、または再トリガ受理直後の状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
-3. **`not_found`（HTTP 404）**：push 後の自動起動待ち（30 秒から 60 秒）ののち再照会しても解消しない場合、またはユーザーから明示指示がある場合に限り、同一 `commit_sha` あたり最大 1 回だけ `--trigger-devin`（または `check_devin_review.py --trigger`）を実行してよい。
-   - 事前 GET ガードはローカルロックや永続状態を持たないベストエフォートガードであり、並行セッション間の近接実行による二重 POST を完全には排他できない。
-   - API 側が競合で HTTP `409` を返した場合は `check_devin_review.py` が `already_running`（終了コード `0`）として吸収するが、同時 POST 競合時の厳密なサーバー側冪等性は未検証である。
+2. **`in_progress` または `stale_commit`**：解析中または前コミット結果残存の状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
+3. **`not_found`（HTTP 404）**：Devin Review が未起動の状態であるため、待機や再照会、コマンドによる手動起動は行わず、初回 `not_found` の時点で自動ループを停止して手動起動や対象外判断をユーザーへ確認する。
 4. **`fallback_github_only`（環境変数未設定）**：Devin API キーまたは組織 ID が未登録のため終了コード `0` でフォールバックし、従来の GitHub GraphQL 監視のみを継続する。
-5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--trigger-devin` 実行時に認証情報未設定で返る `config_error`（終了コード `2`、対象ルールが利用可能な場合は `scoped-secret-provisioning` に従い設定を案内）、未知ステータス、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
+5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--require-configured` 指定時の認証情報未設定で返る `config_error`（終了コード `2`、対象ルールが利用可能な場合は `scoped-secret-provisioning` に従い設定を案内）、未知ステータス、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
 
 ## PR 内再発防止策ブロック形式と採択基準
 
