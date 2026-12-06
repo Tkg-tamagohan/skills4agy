@@ -1,6 +1,6 @@
 ---
 name: github-actions-ci
-description: GitHub Actions の CI、リリース、定期セキュリティ監査の設計と監査手順。必須チェックを壊さない変更判定スキップ、権限最小化、リネーム検出や除外対象の盲点対策を扱い、CI やリリースワークフローを構築、改善、レビューするときに使用する。Rust の署名配布、鍵ローテーション、自己更新設計は rust-release-distribution に委ねる。
+description: GitHub Actions の CI、リリース、定期セキュリティ監査の設計と監査手順。必須チェックを壊さない変更判定スキップ、二層 CI と merge_group 対応、ワークフロー構成検査テスト、権限最小化、リネーム検出や除外対象の盲点対策を扱い、CI やリリースワークフローを構築、改善、レビューするときに使用する。Rust の署名配布、鍵ローテーション、自己更新設計は rust-release-distribution に委ねる。
 ---
 
 # GitHub Actions における CI とリリース基盤の設計
@@ -97,10 +97,64 @@ for name, info in needs.items():
 - 依存パッケージの脆弱性監査は週次の `schedule` と `workflow_dispatch` を持つ独立ワークフロー（`security.yml`）へ分離する。
 - 開発依存に低重大度や中重大度の未修正アドバイザリが残る現実を踏まえ、`--prod` と `--audit-level high` を失敗条件、`--ignore-registry-errors` を一時的なレジストリ障害耐性として設定し、全件サマリは `continue-on-error: true` でログ可視化に留める。
 
+## 二層 CI と merge_group の統合検証
+
+大規模リポジトリやモノレポで全テストと重量級ビルドを毎回の PR push で回し続けると待ち時間が膨らみ、逆に PR 側を薄くしすぎると統合境界で不整合が漏れる。
+検証は PR 向けの高速なブランチ検証と、マージ境界向けの完全な統合検証の二層へ分ける。
+
+1. **ブランチ検証（PR の push 時）**：変更されたパッケージとその逆依存パッケージだけを対象にした部分テスト、軽量な型検査、および整合性スクリプトを実行する。
+2. **統合境界の全件検証（`main` への `push`、`merge_group`、`workflow_dispatch`、リリース前検証）**：全パッケージの単体テスト、共有資産テスト、および重量級ビルドを省略せず実行する。
+3. **版数検査対象とテスト対象の分離**：`changes` ジョブでは構造検査や版数検査の対象集合と、逆依存を展開したテスト実行対象集合を別出力に分ける。
+   テストをスキップしてよい条件はルート文書専用ホワイトリストのみの変更へ限定し、未知ファイル、共有資産、CI 定義やテストランナー自身の変更は安全側で全件実行へ倒す。
+   対象パッケージにテストファイルが 0 件のケースも変更判定側で実在確認し、空振り失敗を防ぐ。
+4. **Merge Queue（`merge_group`）の必須設定**：GitHub Ruleset や Branch Protection で Merge Queue を有効化すると、キュー内の検証は `merge_group` イベントで起動する。
+   ワークフローの `on:` に `merge_group:` を書き漏らすと必須チェックが起動せず永久に Pending になる。
+   あわせて `changes` ジョブでは `event_name != 'pull_request'` を常に全件実行側へ倒し、`concurrency.cancel-in-progress` は `pull_request` のみに限定してキュー検証の中断を防ぐ。
+5. **ウォームキャッシュ運用**：キャッシュキーは lockfile のハッシュへ固定し、PR 経路は読み取り専用または前方一致フォールバックで再利用する。
+   基準キャッシュの更新は `main` や `merge_group` 側で行い、キャッシュミス時でも `--locked` や `--frozen-lockfile` により決定論的にビルドできる状態を保つ。
+
+```yaml
+# NG（Merge Queue 有効時に必須チェックが起動せず永久 Pending になり、キュー検証も中断されうる）
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  cancel-in-progress: true
+
+# OK（merge_group で全件検証を起動し、キャンセル対象を pull_request のみへ限定する）
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+## ワークフロー定義の構成検査テスト
+
+CI ワークフローの YAML や変更判定の分岐は、レビューの目視だけでは `merge_group` の抜けや逆依存の記載漏れに気付きにくい。
+判定ロジックを外出しし、ワークフロー定義そのものも標準ライブラリのみの単体テスト対象に含める。
+
+1. **変更判定スクリプトの外出しと境界テスト**：`changes` ジョブの判定処理を YAML のインライン記述から独立した Python スクリプト（標準ライブラリのみ）へ切り出す。
+   純粋関数として分類ロジックを分離しておくと、以下の境界ケースをローカルと CI の双方で高速に回帰検証できる。
+   - 非 PR イベント（`push`、`merge_group`、`workflow_dispatch`）での無条件全件実行。
+   - 単一パッケージ変更時の対象抽出と、クロス依存を持つパッケージ変更時の逆依存展開（版数検査対象へ逆依存を混ぜないことの確認を含む）。
+   - ルート文書ホワイトリストのみ変更時のスキップ、および未知ルートファイル変更時のフェイルクローズ全件実行。
+   - 共有資産や CI 定義変更時の全件フォールバック、差分取得不能時とテスト 0 件パッケージ時の安全処理。
+2. **ワークフロー YAML の静的構成検査**：同じテストスイートからワークフロー YAML を標準ライブラリのみで読み込み、以下の構造不変条件を機械検査する。
+   - `on:` に `pull_request`、`merge_group`、`push`、`workflow_dispatch` が揃い、`paths-ignore` が使われていないこと。
+   - トップレベル `permissions` が `contents: read` のみに絞られ、`concurrency.cancel-in-progress` が `pull_request` 限定であること。
+   - 全ジョブへ `timeout-minutes` が設定され、集約ジョブが `if: always()` と全先行ジョブの `needs` 網羅を持ち、キャッシュキーと lockfile 指定が整合していること。
+
 ## 原則
 
 - 多段階計画の CI は機能実装を待たず基盤 PR（Phase 0）から導入し、`changes` の判定範囲はジョブ内の走査対象と一致させる。
 - 必須ステータスチェックを守るため `paths-ignore` は使わず、`changes`（`fetch-depth: 0` と `--no-renames`）および集約ジョブ（`if: always()`）で安全側スキップを組み立てる。
+- PR の差分部分テストと `main` や `merge_group` の全件検証を二層で分け、Merge Queue 有効時は `on.merge_group` と非 PR イベントの全件フォールバックを必須とする。
+- ワークフロー定義と変更判定ロジック自体を Python 標準ライブラリの単体テストで回帰検証し、設定の劣化やフォールバック漏れを自動検出する。
 - 差分取得不能時や仕様照合対象ドキュメントの変更時は、必ず関連ジョブを実行側へ倒す。
 - `node --check` は 1 回の呼び出しにつき先頭 1 ファイルしか見ない仕様を踏まえ、ファイルごとに個別実行する。
 - 全ワークフローへ最小 `permissions`、`timeout-minutes`、`pull_request` 限定のキャンセル制御、`--locked` を組み込む。
