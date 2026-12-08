@@ -26,7 +26,7 @@ from typing import Any, Sequence
 
 SCHEMA_VERSION = 1
 CLI_NAME = "check_opt_loop"
-CLI_VERSION = "0.13.1"
+CLI_VERSION = "0.13.2"
 CLI_KIND = "cli"
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
