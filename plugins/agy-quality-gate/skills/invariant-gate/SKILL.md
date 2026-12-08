@@ -41,8 +41,17 @@ description: git diff とルール文書を Gemini Decision 1 で一括突合し
 }
 ```
 
-カスタム質問（`.agents/invariants.json` や `--questions-file`）を作成または改訂するときは、条件付きガードの適用境界（特定条件の限定対象など）と網羅的禁止条件を実コードと突き合わせ、`instructions`（冒頭質問と本文）および `criteria`（`true_description` / `false_description`）の双方へ一貫して記述する。
-`instructions` の冒頭質問や本文と `criteria` の間で条件の抜けや範囲の食い違いがあると、Decision 1（自動判定モデル）の偽陽性や偽陰性を招く。
+### カスタム質問の作成と改訂
+
+カスタム質問（`.agents/invariants.json` や `--questions-file`）および対応するルール文書（`AGENTS.md` 等）を作成または改訂するときは、実コードと照合して次を揃える。
+
+1. **全代入と参照の横断照合**：対象フィールドや関数の全代入箇所と参照箇所を `rg` 等で横断確認し、別経路の正当な無条件リセット、初期化（`new` や `Default` 等）、キャンセル専用の単独ガードなどの例外を洗い出す。
+2. **層間の責務境界の書き分け**：`path_globs` が複数層（オーケストレーション層と純粋描画層や純粋ロジック層など）にまたがる場合は、実際に条件を評価する関数と事前計算済みの引数を受け取るだけの関数の責務境界を実コードどおりに書き分け、名指し対象を誤らないようにする。
+   純粋層のみの単一ファイル差分では未変更の呼び出し元ファイルが差分に現れず、未変更対向ファイルの除外条件が働かないため、評価責務を持たない関数を適用対象から切り分けて偽陽性を防ぐ。
+3. **三者の一致記載**：条件付きガードの適用境界（特定条件の限定対象など）、網羅的禁止条件、および上記の除外条件を、対応ルール文書（`AGENTS.md` 等）、`instructions`（冒頭質問と本文）、`criteria`（`true_description` と `false_description`）の三者で一貫して一致させる。
+   三者の間で条件の抜けや範囲の食い違いがあると、Decision 1（自動判定モデル）で偽陽性や偽陰性が生じる。
+
+### 差分取得と送信前ガード
 
 差分取得では `git -c core.quotePath=false diff --no-ext-diff --unified=15` を UTF-8 で実行し、バイナリ差分とロックファイル（`Cargo.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock`、`poetry.lock`）を既定除外する。
 変更ファイルに `.env` 系（`.env.example` 等の雛形を除く）が含まれる場合、または追加行や文脈行に秘密鍵ヘッダ（`BEGIN ... PRIVATE KEY` 等）や主要 API トークン形式（`AIza...`、`ghp_` や `github_pat_` 等の GitHub トークン、`sk-...`、`AKIA...`、`cog_...`）が含まれる場合は、API 送信前に終了コード `2` で遮断する（エラー出力に実値は出さない）。
@@ -96,7 +105,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invarian
 
 1. 出力された `source_file:start_line-end_line` を開き、該当ルールの原文と適用条件（例外規定や対象範囲）を確認する。
 2. `matched_files` の差分と周辺の実コードを読み、ルール違反が実際に成立しているかを一次事実で判定する。
-3. 真陽性であれば修正案または修正を実施し、偽陽性であれば理由を簡潔に記録する（繰り返し偽陽性が出る項目は `.agents/invariants.json` の `path_globs` や `threshold` で調整する）。
+3. 真陽性であれば修正案または修正を実施し、偽陽性であれば理由を簡潔に記録する（繰り返し偽陽性が出る項目は「カスタム質問の作成と改訂」に従い `.agents/invariants.json` の `path_globs`、`threshold`、適用境界や除外条件を調整する）。
 4. 終了コード `2` が返った場合は原因（キー未設定、`.env` や秘密鍵および API トークンの混入、上限超過、安全遮断）を解消してから再実行する。
 
 ## 原則

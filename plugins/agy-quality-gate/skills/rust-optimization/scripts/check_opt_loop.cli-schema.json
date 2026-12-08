@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "check_opt_loop",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "kind": "cli",
   "root_flags": [
     "--cli-schema",
