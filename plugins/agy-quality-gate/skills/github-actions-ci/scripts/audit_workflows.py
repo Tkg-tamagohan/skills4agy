@@ -14,7 +14,7 @@ github-actions-ci スキルが定める決定論的不変条件を Python 標準
 終了コード:
   0: error 級の違反なし
   1: error 級の違反あり
-  2: 引数エラーまたは対象ワークフローなし
+  2: 引数エラー、対象ワークフローなし、または読み込み・UTF-8 デコードエラー
 """
 
 from __future__ import annotations
@@ -27,14 +27,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-TOP_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:(.*)$")
-JOB_KEY_RE = re.compile(r"^  ([A-Za-z0-9_-]+)\s*:(.*)$")
+TOP_KEY_RE = re.compile(r"""^['"]?([A-Za-z0-9_-]+)['"]?\s*:(.*)$""")
+KEY_RE = re.compile(r"""^['"]?([A-Za-z0-9_-]+)['"]?\s*:(.*)$""")
+SEQ_ITEM_RE = re.compile(r"""^-\s+['"]?([A-Za-z0-9_-]+)['"]?(?:\s|$)""")
 AGGREGATE_JOB_RE = re.compile(
     r"(summary|all[-_]?checks|gate|ci[-_]?status|required[-_]?checks)",
     re.IGNORECASE,
 )
 GIT_DIFF_NAMES_RE = re.compile(
-    r"\bgit\s+diff\b[^\n#]*(?:--name-only|--name-status)\b"
+    r"\bgit\s+diff\b[^\n]*(?:--name-only|--name-status)\b"
 )
 NO_RENAMES_RE = re.compile(r"--no-renames\b")
 
@@ -67,7 +68,8 @@ def _strip_comment(line: str) -> str:
         elif ch == '"' and not in_single:
             in_double = not in_double
         elif ch == "#" and not in_single and not in_double:
-            return line[:idx]
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
     return line
 
 
@@ -97,6 +99,7 @@ def _parse_on_triggers(on_section: Optional[Tuple[int, List[Tuple[int, str]]]]) 
     if not on_section:
         return triggers, paths_ignore_lines
     start_line, entries = on_section
+    trigger_indent: Optional[int] = None
     for lineno, content in entries:
         cleaned = _strip_comment(content).strip()
         if not cleaned:
@@ -110,11 +113,17 @@ def _parse_on_triggers(on_section: Optional[Tuple[int, List[Tuple[int, str]]]]) 
                     triggers.add(tok)
             continue
         indent = len(content) - len(content.lstrip(" "))
-        if indent == 2:
-            m = re.match(r"^([A-Za-z0-9_-]+)\s*:", cleaned)
-            if m:
-                triggers.add(m.group(1))
-        if re.search(r"\bpaths-ignore\s*:", cleaned):
+        if trigger_indent is None:
+            trigger_indent = indent
+        if indent == trigger_indent:
+            m_seq = SEQ_ITEM_RE.match(cleaned)
+            if m_seq:
+                triggers.add(m_seq.group(1))
+            else:
+                m_key = KEY_RE.match(cleaned)
+                if m_key:
+                    triggers.add(m_key.group(1))
+        if re.search(r"""['"]?paths-ignore['"]?\s*:""", cleaned):
             paths_ignore_lines.append(lineno)
     return triggers, paths_ignore_lines
 
@@ -123,10 +132,17 @@ def _split_jobs(jobs_section: Optional[Tuple[int, List[Tuple[int, str]]]]) -> Di
     jobs: Dict[str, Tuple[int, List[Tuple[int, str]]]] = {}
     if not jobs_section:
         return jobs
+    job_indent: Optional[int] = None
     current_job: Optional[str] = None
     for lineno, content in jobs_section[1]:
-        if content.startswith("  ") and not content.startswith("   "):
-            m = JOB_KEY_RE.match(content)
+        cleaned = _strip_comment(content).strip()
+        if not cleaned:
+            continue
+        indent = len(content) - len(content.lstrip(" "))
+        if job_indent is None:
+            job_indent = indent
+        if indent == job_indent:
+            m = KEY_RE.match(cleaned)
             if m:
                 current_job = m.group(1)
                 jobs[current_job] = (lineno, [])
@@ -134,6 +150,29 @@ def _split_jobs(jobs_section: Optional[Tuple[int, List[Tuple[int, str]]]]) -> Di
         if current_job is not None:
             jobs[current_job][1].append((lineno, content))
     return jobs
+
+
+def _iter_logical_lines(lines: List[str]) -> List[Tuple[int, str]]:
+    """末尾のバックスラッシュによる行継続を結合した (開始行番号, 論理行) を返す。"""
+    logical: List[Tuple[int, str]] = []
+    buf: List[str] = []
+    start_lineno: Optional[int] = None
+    for idx, raw in enumerate(lines, start=1):
+        cleaned = _strip_comment(raw).rstrip()
+        if start_lineno is None:
+            if not cleaned.strip():
+                continue
+            start_lineno = idx
+        if cleaned.endswith("\\"):
+            buf.append(cleaned[:-1].rstrip())
+        else:
+            buf.append(cleaned.strip() if len(buf) > 0 else cleaned)
+            logical.append((start_lineno, " ".join(part for part in buf if part)))
+            buf = []
+            start_lineno = None
+    if buf and start_lineno is not None:
+        logical.append((start_lineno, " ".join(part for part in buf if part)))
+    return logical
 
 
 def audit_workflow_text(
@@ -185,10 +224,13 @@ def audit_workflow_text(
             )
         )
     else:
-        perm_line, perm_entries = perm_section
+        _, perm_entries = perm_section
         for lineno, content in perm_entries:
             cleaned = _strip_comment(content).strip()
-            if re.search(r"\bwrite-all\b", cleaned) or re.search(r":\s*write\b", cleaned):
+            if (
+                re.search(r"""['"]?write-all['"]?""", cleaned)
+                or re.search(r""":\s*['"]?write\b""", cleaned)
+            ):
                 findings.append(
                     WorkflowFinding(
                         file=file_label,
@@ -223,17 +265,29 @@ def audit_workflow_text(
         has_needs = False
         has_if_always = False
         is_reusable_call = False
-        for lineno, content in job_entries:
+        prop_indent: Optional[int] = None
+        in_if_block = False
+        for _, content in job_entries:
             cleaned = _strip_comment(content).strip()
+            if not cleaned:
+                continue
             indent = len(content) - len(content.lstrip(" "))
-            if indent == 4:
-                if re.match(r"^timeout-minutes\s*:", cleaned):
+            if prop_indent is None:
+                prop_indent = indent
+            if indent == prop_indent:
+                in_if_block = False
+                if re.match(r"""^['"]?timeout-minutes['"]?\s*:""", cleaned):
                     has_timeout = True
-                if re.match(r"^needs\s*:", cleaned):
+                if re.match(r"""^['"]?needs['"]?\s*:""", cleaned):
                     has_needs = True
-                if re.match(r"^uses\s*:", cleaned):
+                if re.match(r"""^['"]?uses['"]?\s*:""", cleaned):
                     is_reusable_call = True
-                if re.match(r"^if\s*:\s*.*\balways\(\)", cleaned):
+                if re.match(r"""^['"]?if['"]?\s*:""", cleaned):
+                    in_if_block = True
+                    if re.search(r"\balways\(\)", cleaned):
+                        has_if_always = True
+            elif in_if_block and indent > prop_indent:
+                if re.search(r"\balways\(\)", cleaned):
                     has_if_always = True
         if not has_timeout and not is_reusable_call:
             findings.append(
@@ -256,14 +310,13 @@ def audit_workflow_text(
                 )
             )
 
-    # 6. git diff --name-only / --name-status without --no-renames
-    for idx, raw in enumerate(lines, start=1):
-        cleaned = _strip_comment(raw)
-        if GIT_DIFF_NAMES_RE.search(cleaned) and not NO_RENAMES_RE.search(cleaned):
+    # 6. git diff --name-only / --name-status without --no-renames (line-continuation aware)
+    for start_lineno, logical_line in _iter_logical_lines(lines):
+        if GIT_DIFF_NAMES_RE.search(logical_line) and not NO_RENAMES_RE.search(logical_line):
             findings.append(
                 WorkflowFinding(
                     file=file_label,
-                    line=idx,
+                    line=start_lineno,
                     rule="GHA-GIT-DIFF-RENAMES",
                     severity="error",
                     message="git diff のファイル列挙に --no-renames が欠落しています（移動元削除の見落とし防止）",
@@ -338,7 +391,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             rel = str(wf.resolve().relative_to(repo)).replace("\\", "/")
         except ValueError:
             rel = str(wf)
-        text = wf.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = wf.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"[ERROR] failed to read workflow {rel}: {exc}", file=sys.stderr)
+            return 2
         all_findings.extend(
             audit_workflow_text(
                 rel, text, require_merge_group=args.require_merge_group

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -126,6 +127,56 @@ class TestCheckFileWrites(unittest.TestCase):
                 rc = cfw.main([str(missing)])
             self.assertEqual(rc, 2)
             self.assertIn("path not found", err_buf.getvalue())
+
+    def test_cfw_09_unreadable_file_reports_read_error_instead_of_binary_skip(self) -> None:
+        """CFW-09: 読み取り不能ファイルはバイナリスキップされず read_error（終了コード 1）を返す。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "locked.md"
+            target.write_text("broken\ufffd\n", encoding="utf-8")
+            with mock.patch.object(Path, "open", side_effect=PermissionError("access denied")):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cfw.main(["--format", "json", str(target)])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["status"], "fail")
+            self.assertEqual(payload["skipped_binary_files"], 0)
+            self.assertEqual(payload["checked_files"], 1)
+            self.assertEqual(payload["findings"][0]["kind"], "read_error")
+
+    def test_cfw_10_scans_tracked_dot_dirs_like_github_and_agents(self) -> None:
+        """CFW-10: .github や .agents 配下は検査対象に含め、.git 等のみ除外する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh_wf = root / ".github" / "workflows" / "ci.yml"
+            gh_wf.parent.mkdir(parents=True)
+            gh_wf.write_text("name: CI\ufffd\n", encoding="utf-8")
+            agents_file = root / ".agents" / "rules.md"
+            agents_file.parent.mkdir(parents=True)
+            agents_file.write_text("normal\n", encoding="utf-8")
+            git_dir = root / ".git"
+            git_dir.mkdir()
+            (git_dir / "ignored.txt").write_text("ignored\ufffd\n", encoding="utf-8")
+
+            result = cfw.check_paths([root])
+            self.assertEqual(result["status"], "fail")
+            self.assertEqual(result["checked_files"], 2)
+            self.assertEqual(len(result["findings"]), 1)
+            self.assertTrue(result["findings"][0]["path"].endswith("ci.yml"))
+
+    def test_cfw_11_utf8_bom_first_line_conflict_marker_detected(self) -> None:
+        """CFW-11: UTF-8 BOM 付きファイルの 1 行目にある競合マーカーを見逃さず検出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "bom_conflict.md"
+            m1 = "<" * 7 + " HEAD"
+            m2 = "=" * 7
+            m3 = ">" * 7 + " main"
+            content = f"{m1}\nleft\n{m2}\nright\n{m3}\n"
+            target.write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+            result = cfw.check_paths([target])
+            self.assertEqual(result["status"], "fail")
+            self.assertEqual([f["line"] for f in result["findings"]], [1, 3, 5])
+            self.assertTrue(all(f["kind"] == "conflict_marker" for f in result["findings"]))
 
 
 if __name__ == "__main__":

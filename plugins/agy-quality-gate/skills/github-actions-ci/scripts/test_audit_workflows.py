@@ -176,6 +176,119 @@ class TestAuditWorkflows(unittest.TestCase):
         self.assertEqual(rc, 0, msg=f"unexpected workflow errors: {payload}")
         self.assertGreaterEqual(payload["workflows_checked"], 1)
 
+    def test_gha_10_valid_yaml_variants_still_detect_violations(self) -> None:
+        """GHA-10: クォート付き \"on\":、シーケンス on:、4 スペースインデント、クォート付き write 権限で違反を検出する。"""
+        yaml_quoted_and_4space = """name: CI
+"on":
+    - push
+    - pull_request
+
+permissions:
+    contents: "write"
+
+concurrency:
+    group: ci
+    cancel-in-progress: true
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - run: echo hi
+    ci-summary:
+        runs-on: ubuntu-latest
+        needs: [build]
+        steps:
+            - run: echo done
+"""
+        findings = aw.audit_workflow_text(
+            "ci.yml", yaml_quoted_and_4space, require_merge_group=True
+        )
+        rules = {f.rule for f in findings}
+        self.assertIn("GHA-MERGE-GROUP", rules)
+        self.assertIn("GHA-TOP-PERMISSIONS", rules)
+        self.assertIn("GHA-CONCURRENCY-CANCEL", rules)
+        self.assertIn("GHA-JOB-TIMEOUT", rules)
+        self.assertIn("GHA-AGGREGATE-ALWAYS", rules)
+
+        # クォート付き "on": 配下の paths-ignore も検出すること
+        yaml_quoted_paths = """name: CI
+'on':
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo ok
+"""
+        self.assertIn(
+            "GHA-PATHS-IGNORE",
+            {f.rule for f in aw.audit_workflow_text("ci.yml", yaml_quoted_paths)},
+        )
+
+    def test_gha_11_compliant_multiline_if_shell_hash_and_line_continuation_no_false_positive(self) -> None:
+        """GHA-11: 複数行 if:、シェル変数展開 #、行継続 \\ を含む規約準拠ワークフローで偽陽性が出ず、欠落時は検出する。"""
+        compliant = """name: CI
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: git diff --name-only ${REF#refs/heads/} --no-renames
+      - run: |
+          git diff --name-only \\
+            --no-renames "$BASE" "$HEAD"
+  ci-summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes]
+    if: >-
+      always() &&
+      !cancelled()
+    steps:
+      - run: echo ok
+"""
+        findings = aw.audit_workflow_text("ci.yml", compliant, require_merge_group=True)
+        self.assertEqual(findings, [])
+
+        # 行継続で git diff \ の次行に --name-only があり --no-renames が欠落していれば検出する
+        missing_no_renames = compliant.replace(
+            'git diff --name-only \\\n            --no-renames "$BASE" "$HEAD"',
+            'git diff \\\n            --name-only "$BASE" "$HEAD"',
+        )
+        bad_findings = aw.audit_workflow_text("ci.yml", missing_no_renames)
+        self.assertIn("GHA-GIT-DIFF-RENAMES", [f.rule for f in bad_findings])
+
+    def test_gha_12_invalid_utf8_workflow_returns_exit_code_2(self) -> None:
+        """GHA-12: 不正な UTF-8 バイト列を含むワークフローは終了コード 2 で失敗する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            wf = Path(tmp) / "broken.yml"
+            wf.write_bytes(b"name: \xff\xfe\n")
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                rc = aw.main(["--workflow", str(wf)])
+            self.assertEqual(rc, 2)
+            self.assertIn("failed to read workflow", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

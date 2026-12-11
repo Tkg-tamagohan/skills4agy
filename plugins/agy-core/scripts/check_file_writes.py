@@ -8,7 +8,7 @@ check_file_writes.py - 文字化け（U+FFFD）およびマージ競合マーカ
 
 終了コード:
   0: 問題なし
-  1: U+FFFD または競合マーカーを検出
+  1: U+FFFD、競合マーカー、UTF-8 不正、または読み取りエラーを検出
   2: 引数エラーまたは対象パス不存在
 
 標準ライブラリのみで動作する。
@@ -32,6 +32,10 @@ DEFAULT_SKIP_DIRS = frozenset(
         ".hg",
         ".svn",
         "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".tox",
         "node_modules",
         ".venv",
         "venv",
@@ -60,28 +64,17 @@ def configure_utf8_stdio() -> None:
                 pass
 
 
-def _is_binary_file(path: Path) -> bool:
-    try:
-        with path.open("rb") as fh:
-            chunk = fh.read(8192)
-        return b"\x00" in chunk
-    except OSError:
-        return True
-
-
 def iter_target_files(paths: Sequence[Path]) -> Iterable[Path]:
     seen: set[Path] = set()
     for raw in paths:
-        if raw.is_file():
+        if raw.is_file() or raw.is_symlink():
             resolved = raw.resolve()
             if resolved not in seen:
                 seen.add(resolved)
                 yield raw
         elif raw.is_dir():
             for root, dirs, files in os.walk(raw):
-                dirs[:] = sorted(
-                    d for d in dirs if d not in DEFAULT_SKIP_DIRS and not d.startswith(".")
-                )
+                dirs[:] = sorted(d for d in dirs if d not in DEFAULT_SKIP_DIRS)
                 for name in sorted(files):
                     candidate = Path(root) / name
                     resolved = candidate.resolve()
@@ -96,15 +89,17 @@ def scan_file(
     check_conflicts: bool = True,
 ) -> tuple[List[Finding], bool]:
     """1 ファイルを検査し (検出一覧, スキップされたか) を返す。"""
-    if _is_binary_file(path):
-        return [], True
     try:
-        raw_bytes = path.read_bytes()
+        with path.open("rb") as fh:
+            head = fh.read(8192)
+            if b"\x00" in head:
+                return [], True
+            raw_bytes = head + fh.read()
     except OSError as exc:
         return [Finding(str(path), 0, "read_error", str(exc))], False
 
     try:
-        text = raw_bytes.decode("utf-8")
+        text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         return [Finding(str(path), 0, "invalid_utf8", str(exc))], False
 
@@ -126,7 +121,7 @@ def check_paths(
     *,
     check_conflicts: bool = True,
 ) -> dict:
-    missing = [str(p) for p in paths if not p.exists()]
+    missing = [str(p) for p in paths if not p.exists() and not p.is_symlink()]
     if missing:
         return {
             "status": "error",
