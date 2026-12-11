@@ -1,6 +1,6 @@
 ---
 name: rust-optimization
-description: Rust の計測駆動パフォーマンス最適化、アロケーション削減、clone や unwrap 除去、LTO や PGO や SIMD、cargo build --timings、clippy 厳格化、参照オラクル固定の 2 段階検証ループ手順。criterion や flamegraph で高速化するときに使用。配布は rust-release-distribution、常駐境界監査は systems-pre-pr-audit、不変条件突合は invariant-gate に委ねる。
+description: Rust の計測駆動パフォーマンス最適化、clone や unwrap 除去、LTO や PGO や SIMD、cargo build --timings、clippy 厳格化、参照オラクル 2 段階検証。criterion や flamegraph による高速化時に使用。配布は rust-release-distribution、常駐監査は systems-pre-pr-audit、不変条件は invariant-gate へ委譲。
 ---
 
 # Rust パフォーマンス最適化と品質改善の手順

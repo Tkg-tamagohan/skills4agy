@@ -1,6 +1,6 @@
 ---
 name: github-actions-ci
-description: GitHub Actions の CI、リリース、定期セキュリティ監査の設計と監査手順。必須チェックを壊さない変更判定スキップ、二層 CI と merge_group 対応、ワークフロー構成検査テスト、権限最小化、リネーム検出や除外対象の盲点対策を扱い、CI やリリースワークフローを構築、改善、レビューするときに使用する。Rust の署名配布、鍵ローテーション、自己更新設計は rust-release-distribution に委ねる。
+description: GitHub Actions の CI、リリース、定期セキュリティ監査の設計と監査手順。必須チェックを壊さない変更判定スキップ、二層 CI と merge_group 対応、ワークフロー構成検査テスト、権限最小化、リネーム検出や除外対象の盲点対策を扱い、CI やリリースワークフローを構築、改善、レビューするときに使用する。
 ---
 
 # GitHub Actions における CI とリリース基盤の設計
@@ -144,10 +144,15 @@ CI ワークフローの YAML や変更判定の分岐は、レビューの目�
    - 単一パッケージ変更時の対象抽出と、クロス依存を持つパッケージ変更時の逆依存展開（版数検査対象へ逆依存を混ぜないことの確認を含む）。
    - ルート文書ホワイトリストのみ変更時のスキップ、および未知ルートファイル変更時のフェイルクローズ全件実行。
    - 共有資産や CI 定義変更時の全件フォールバック、差分取得不能時とテスト 0 件パッケージ時の安全処理。
-2. **ワークフロー YAML の静的構成検査**：同じテストスイートからワークフロー YAML を標準ライブラリのみで読み込み、以下の構造不変条件を機械検査する。
+2. **ワークフロー YAML の静的構成検査**：同じテストスイートまたは同梱の静的監査 CLI（`scripts/audit_workflows.py`）でワークフロー YAML を標準ライブラリのみで読み込み、以下の構造不変条件を機械検査する。
    - `on:` に `pull_request`、`merge_group`、`push`、`workflow_dispatch` が揃い、`paths-ignore` が使われていないこと。
    - トップレベル `permissions` が `contents: read` のみに絞られ、`concurrency.cancel-in-progress` が `pull_request` 限定であること。
    - 全ジョブへ `timeout-minutes` が設定され、集約ジョブが `if: always()` と全先行ジョブの `needs` 網羅を持ち、キャッシュキーと lockfile 指定が整合していること。
+
+```powershell
+$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
+python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/github-actions-ci/scripts/audit_workflows.py" --repo . --require-merge-group --format markdown
+```
 
 ## 原則
 

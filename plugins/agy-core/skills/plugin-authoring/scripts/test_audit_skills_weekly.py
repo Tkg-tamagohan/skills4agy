@@ -1597,6 +1597,97 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                 [{"command": "<unattributed>", "count_28d": 1, "count_7d": 1}],
             )
 
+    def test_wsa_17_shared_decision1_runner_counted_as_skill_script(self) -> None:
+        """WSA-17: プラグイン直下の scripts/decision1/run_decisions.py を紐づくスキルのスクリプトとして計上する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            plugin_dir = repo / "plugins" / "agy-core"
+            runner = plugin_dir / "scripts" / "decision1" / "run_decisions.py"
+            runner.parent.mkdir(parents=True, exist_ok=True)
+            runner.write_text(
+                "import argparse\np = argparse.ArgumentParser()\np.add_argument('--dry-run')\n",
+                encoding="utf-8",
+            )
+            # 紐づくスキル（gemini-decisions-api）と無関係スキル（other-skill）を作成
+            mapped_skill = plugin_dir / "skills" / "gemini-decisions-api"
+            mapped_skill.mkdir(parents=True, exist_ok=True)
+            (mapped_skill / "SKILL.md").write_text(
+                "---\nname: gemini-decisions-api\ndescription: Decisions API。\n---\n"
+                + ("説明行\n" * 105)
+                + "```powershell\npython run_decisions.py --dry-run\n```\n" * 3,
+                encoding="utf-8",
+            )
+            other_skill = plugin_dir / "skills" / "other-skill"
+            other_skill.mkdir(parents=True, exist_ok=True)
+            (other_skill / "SKILL.md").write_text(
+                "---\nname: other-skill\ndescription: その他。\n---\n"
+                + ("説明行\n" * 105)
+                + "```powershell\necho hi\n```\n" * 3,
+                encoding="utf-8",
+            )
+
+            now_dt = asw.parse_iso_datetime("2026-12-11T09:00:00Z")
+            mapped_inv = asw._collect_single_skill(
+                mapped_skill,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/gemini-decisions-api",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            other_inv = asw._collect_single_skill(
+                other_skill,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/other-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            self.assertIsNotNone(mapped_inv)
+            self.assertIsNotNone(other_inv)
+            assert mapped_inv is not None and other_inv is not None
+            self.assertEqual([p.name for p in mapped_inv.non_test_scripts], ["run_decisions.py"])
+            self.assertEqual(other_inv.non_test_scripts, [])
+
+            mapped_tags = asw._assign_skill_tags(
+                mapped_inv,
+                asw.UsageCounter(),
+                usage_complete=True,
+                usage_unavailable=False,
+            )
+            other_tags = asw._assign_skill_tags(
+                other_inv,
+                asw.UsageCounter(),
+                usage_complete=True,
+                usage_unavailable=False,
+            )
+            self.assertNotIn("mechanization_candidate", mapped_tags)
+            self.assertIn("mechanization_candidate", other_tags)
+
+            # 他スキルが共有 run_decisions を import しても横断結合として誤検出されないこと
+            consumer = plugin_dir / "skills" / "consumer-skill"
+            (consumer / "scripts").mkdir(parents=True, exist_ok=True)
+            (consumer / "SKILL.md").write_text(
+                "---\nname: consumer-skill\ndescription: 利用側。\n---\n本文\n",
+                encoding="utf-8",
+            )
+            (consumer / "scripts" / "use_d1.py").write_text(
+                "import run_decisions\n", encoding="utf-8"
+            )
+            consumer_inv = asw._collect_single_skill(
+                consumer,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/consumer-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            assert consumer_inv is not None
+            coupling = asw.analyze_coupling_and_hooks(
+                repo,
+                [mapped_inv, other_inv, consumer_inv],
+                pretool_fallback_7d=0,
+                pretool_fallback_28d=0,
+            )
+            self.assertEqual(coupling["cross_skill_imports"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

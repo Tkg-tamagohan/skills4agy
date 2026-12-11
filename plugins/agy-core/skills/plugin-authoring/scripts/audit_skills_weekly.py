@@ -982,6 +982,15 @@ def _collect_single_skill(
             else:
                 non_tests.append(py)
 
+    # プラグイン直下の共有 Decision 1 CLI（scripts/decision1/run_decisions.py）を
+    # 紐づくスキルの実装スクリプトとして計上する
+    if skill_dir.parent.name == "skills":
+        plugin_dir = skill_dir.parent.parent
+        if PLUGIN_DECISION1_SKILL_MAP.get(plugin_dir.name) == skill_dir.name:
+            shared_runner = plugin_dir / "scripts" / "decision1" / "run_decisions.py"
+            if shared_runner.is_file() and shared_runner not in non_tests:
+                non_tests.append(shared_runner)
+
     test_count = sum(_count_ast_tests(tp) for tp in tests)
     impl_flags_by_script: dict[str, set[str]] = {}
     all_impl_flags: set[str] = set()
@@ -1768,11 +1777,16 @@ def analyze_coupling_and_hooks(
     module_owners: dict[str, list[str]] = defaultdict(list)
     for s in skills:
         for sp in s.non_test_scripts:
+            # プラグイン直下の共有 Decision 1 ランタイムはスキル固有モジュールとして登録しない
+            if sp.parent.name == "decision1":
+                continue
             module_owners[sp.stem].append(s.name)
 
     cross_edges: list[dict[str, str]] = []
     for s in skills:
         for sp in s.non_test_scripts:
+            if sp.parent.name == "decision1":
+                continue
             imported = _extract_imports(sp)
             for mod in sorted(imported):
                 owners = [o for o in module_owners.get(mod, []) if o != s.name]
