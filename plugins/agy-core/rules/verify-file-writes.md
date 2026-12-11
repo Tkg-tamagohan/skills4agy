@@ -11,10 +11,10 @@ description: write_file や edit_file ツールで日本語などマルチバイ
 
 ## 手順
 
-1. `python -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); b=[i+1 for i,l in enumerate(p.read_text('utf-8').splitlines()) if chr(0xFFFD) in l]; print(b); sys.exit(bool(b))" <file>` で置換文字の混入を確認し、見つけたら修正してからコミットする。
-   - PowerShell 5.1 ではシングルクォート内でも外部コマンド引数の二重引用符が剥がれるため、上記のように外側を二重引用符、内側を単一引用符に保つかスクリプトファイル経由で実行する（詳細はスキル `windows-cli-pitfalls` 参照）。
-2. 文書ファイルの編集やレビューをするときは `rg -n "^(<<<<<<<|=======$|>>>>>>>)" <dir>` で競合マーカーの残存を確認する。
-   - `=======` を行頭アンカーなしで検索すると、文中の区切り線を誤検出する。
+1. 編集したファイルまたは対象ディレクトリに対して同梱の検査 CLI を実行し、UTF-8 妥当性、置換文字（U+FFFD）の混入、および競合マーカー（`<<<<<<<`、`=======`、`>>>>>>>`）の残存を一括確認する。
+   - `$env:PYTHONUTF8="1"; python -B "$HOME/.gemini/config/skills4agy/plugins/agy-core/scripts/check_file_writes.py" <file-or-dir...>`
+   - 単一ファイルの文字化けだけを確認したい場合は `--no-conflict-check` を付与し、機械処理が必要な場合は `--format json` を使う。
+2. 異常を検出した箇所（終了コード `1`）は修正してから再実行し、終了コード `0` を確認してコミットする。
 
 ## 対象外
 
