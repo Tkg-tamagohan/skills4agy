@@ -120,9 +120,8 @@ class RustOptimizationSkillTest(unittest.TestCase):
         self.assertIn("## 段階的参照", headings)
 
     def test_ro_04_reference_links_match_existing_non_empty_files(self) -> None:
-        """RO-04: フェンス外リンク集合、期待 4 ファイル集合、実在 .md 集合の完全一致と非空を検証する。"""
+        """RO-04: フェンス外リンク集合、期待 3 ファイル集合、実在 .md 集合の完全一致と非空を検証する。"""
         expected = {
-            "references/memory-and-alloc.md",
             "references/build-and-profiles.md",
             "references/clippy-policy.md",
             "references/two-stage-verification.md",
@@ -148,7 +147,6 @@ class RustOptimizationSkillTest(unittest.TestCase):
     def test_ro_05_reference_files_contain_required_terms(self) -> None:
         """RO-05: 各リファレンスファイルが必須語をすべて含むことを検証する。"""
         required_by_file = {
-            "memory-and-alloc.md": ["with_capacity", "Cow", "SmallVec", "mem::take"],
             "build-and-profiles.md": ["--timings", "codegen-units", "CARGO_TARGET_DIR"],
             "clippy-policy.md": ["unwrap_used", "#[expect", "// SAFETY:"],
             "two-stage-verification.md": [

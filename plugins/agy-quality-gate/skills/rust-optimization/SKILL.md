@@ -14,10 +14,8 @@ Rust プロジェクトで実行速度、メモリ効率、ビルド時間、コ
 - **リリース配布、署名検証、自己更新**：`rust-release-distribution` に委ねる。
 - **常駐サービスと非同期境界の PR 前監査**：`systems-pre-pr-audit` に委ねる。
 - **差分とルール文書の不変条件突合**：`invariant-gate` に委ねる。
-- **新規クレート追加時のライセンス確認**：`library-license` に従う。
 - **テスト設計と ID 管理**：`test-conventions` に従う。
 - **週次脆弱性監査や CI 骨格**：`github-actions-ci` に委ねる。
-- **日本語の技術文書推敲**：対象スキルが利用可能な場合は `japanese-tech-writing` に従う。
 
 ## 参照オラクル固定と 2 段階検証ループ
 
@@ -68,30 +66,6 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/rust-opt
 3. 未収束時は元実装へ戻し、計測結果と棄却理由のみを報告する。
 4. 採用確定時は `v1_ref` を `#[cfg(test)] mod opt_oracle` に残し、回帰オラクルとして維持する（適用対象外条件と撤去基準は `references/two-stage-verification.md` を参照）。
 
-## 最適化の優先順位
-
-局所的な `unsafe` や手動 SIMD へ進む前に、期待利得の高い上位レイヤーから順に検討する。
-
-| 優先度 | レイヤー | 期待利得の目安 | 具体的なアプローチ |
-| --- | --- | --- | --- |
-| 1 | アルゴリズム選択 | 10x〜1000x | 計算量オーダー削減、重複計算の排除、早期終了、バッチ処理化 |
-| 2 | データ構造選定 | 2x〜10x | `LinkedList` を避け `Vec` や `VecDeque` を採用し、小規模集合では `HashMap` より `Vec` 線形探索を検討 |
-| 3 | アロケーション削減 | 2x〜5x | ホットパスの `.clone()` 除去、`Vec::with_capacity` や `String::with_capacity`、`&str` や `&[T]` 借用、`Cow`、`SmallVec`、`std::mem::take` |
-| 4 | キャッシュ局所性 | 1.5x〜3x | `Box` 乱用による間接参照の削減、連続メモリ配置、シーケンシャルアクセス優先 |
-| 5 | 並列化、SIMD、ビルド最適化 | 2x〜8x | CPU バウンドは `rayon` やスレッド、I/O バウンドは `async` を検討し、計測後に LTO、`codegen-units`、PGO、高速ハッシャーを適用 |
-
-## 防ぐべきアンチパターン
-
-- **借用チェッカー回避の `.clone()` 乱用**：読み取り専用の引数は `&String` ではなく `&str`、`&Vec<T>` ではなく `&[T]` を受け取る。
-  - 共有が必要な場合は要件に応じて `Arc<T>` やライフタイム設計を見直す。
-- **回復可能な失敗の `.unwrap()` と `.expect()`**：テストコード外では原則使わない。
-  - `Result` と `?` 演算子で伝播し、ライブラリ層は `thiserror`、アプリ層は `anyhow` 等を使い、必要に応じて `map_err` で文脈を補う。
-- **状態や識別子の文字列化とプリミティブ乱用**：`"processing".to_string()` のようなヒープ確保を避け、`enum`、Newtype、TypeState で不正な状態を型レベルで防ぐ。
-- **ループ内の文字列連結と逐次確保**：`format!` や `+` の反復を避け、`String::with_capacity` や `write!` を使う。
-- **依存クレートの無秩序な追加**：標準ライブラリや既存依存で代替できないか先に確認し、`cargo tree --duplicates` と `cargo audit` で重複と脆弱性を点検する。
-  - 新規クレートを追加する場合は `library-license` に従ってライセンスを確認する。
-- **`unsafe` ブロックの根拠欠落**：計測上ほかに手段がない場合のみ採用し、不変条件を説明する `// SAFETY:` コメントと Miri 等の検証計画を添える。
-
 ## 計測、ビルド診断、ログ節約コマンド
 
 - **実行性能計測**：ベンチマークには `cargo bench`（Criterion 推奨）、CPU プロファイルには `cargo flamegraph` または `samply` を使い、必要に応じてアロケーション追跡を行う。
@@ -106,7 +80,6 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/rust-opt
 
 | 参照ファイル | 読み込むタイミング |
 | --- | --- |
-| [references/memory-and-alloc.md](references/memory-and-alloc.md) | 借用設計、`SmallVec`、アリーナ、`Drop` 順、ゼロコピー設計を詰めるとき |
 | [references/build-and-profiles.md](references/build-and-profiles.md) | `cargo build --timings`、LTO、PGO、`Cargo.toml` プロファイル、ワークスペース分割を見直すとき |
 | [references/clippy-policy.md](references/clippy-policy.md) | `[lints]` や `#[expect]`、`// SAFETY:` の厳格化ルールをプロジェクトへ適用するとき |
 | [references/two-stage-verification.md](references/two-stage-verification.md) | 参照オラクル実装例、適用対象外と撤去基準、`proptest` 生成器、`cargo kani`、アセンブリ計測の注意点を参照するとき |
@@ -134,13 +107,6 @@ Rust 1.97 未満のツールチェーンでは、最終行を `cargo clippy --al
 ### 完了報告に含める 4 項目
 
 1. **計測結果（Before / After）**：実行コマンド、ビルドプロファイル（`--release`）、入力条件、実測値と変化率（Gate 1 指標または代替ベンチ結果を含む）。
-2. **変更サマリー**：適用した最適化レイヤー（優先度 1〜5）と最小差分の意図。
+2. **変更サマリー**：適用した最適化手法と最小差分の意図。
 3. **検証結果**：`check`、`test`、`doc`（ライブラリターゲットがない場合は「対象なし」と明記）、`clippy`、および Gate 2 同値性検証の終了状態。
 4. **未確認範囲とトレードオフ**：可読性、メモリ消費、ビルド時間への影響、`unsafe` や依存変更の有無、および未導入ツールによるスキップ範囲。
-
-## 原則
-
-- 最適化は `--release` の実測ベースラインと参照オラクル固定から始め、同一条件で改善を確認できない差分は残さない。
-- 局所的なマイクロ最適化より先に、アルゴリズム、データ構造、アロケーション削減の順で手を入れる。
-- コンパイル通過だけで満足せず、不要な `.clone()`、`.unwrap()`、過剰な依存追加、無根拠な `unsafe` を持ち込まない。
-- 詳細リファレンスは作業対象の領域だけを読み込み、変更確定前に該当する Cargo 検証とオラクル非改ざん照合をすべて通す。

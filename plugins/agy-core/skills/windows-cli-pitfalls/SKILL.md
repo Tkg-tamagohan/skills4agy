@@ -143,20 +143,3 @@ Get-ChildItem \\.\pipe\ | Where-Object Name -like 'prefix-*'
 
 Git Bash と Windows プロセスを併用する場合、Git Bash では `$TEMP` が `/tmp` 系へ解決され、Windows 側の `%TEMP%`（`C:\Users\<user>\AppData\Local\Temp`）と別の場所を指すことがある。
 一時ファイルをプロセス間で受け渡すときは、`<Artifact Directory Path>/scratch/` やカレントディレクトリ配下など両側から一意に解決できる絶対パスを明示する。
-
-## 原則
-
-- PowerShell 5.1 では `&&` を使わず `;` に分け、`curl` ではなく `curl.exe` を使う。
-- `git diff` 等のネイティブコマンド出力を `Select-Object -First` で途中打ち切りせず、大きな差分は一時 `.patch` ファイルへ書き出して `read_file` で範囲読み込みし、確認後に削除する。
-- 外部コマンドへ複数ファイルを渡す際はワイルドカード（`*.py` 等）を直接書かず `Get-ChildItem` で展開する。
-- 外部コマンド引数へホーム配下のパスを渡すときは、PowerShell と bash の双方で展開される二重引用の `"$HOME/..."` を使う。
-- PowerShell で `.ps1` ラッパーが実行ポリシーで拒否されるコマンドは `.cmd`（例: `pnpm.cmd`）を明示する。
-- 文字化けや `Bad unicode escape` はシェル引数やパイプの文字コードを疑い、`--body-file` や `git commit -F` にはリポジトリ外へ作成した BOM なし UTF-8 一時ファイルを渡して実行後に削除し、GraphQL ミューテーションは Python の `subprocess.run` へ逃がす。
-- Markdown のバッククォートを含む PR 本文や JSON は PowerShell の `"..."` や `@"..."@` で生成せず、`write_file`、`@'...'@`、または Python で BOM なし UTF-8 へ書き出す。
-- PowerShell 5.1 の `>` や `>>` リダイレクトは既定で UTF-16 LE（BOM 付き）を書き出すため使わず、JSON やテキストのファイル保存は Python 側での書き出し、または `[System.IO.File]::WriteAllText` で BOM なし UTF-8 にする。
-- 短いワンライナーは外側を二重引用、内側を単一引用にし、シングルクォート内に二重引用符を含む `--jq` 式や `$`、`\"`、バックスラッシュを含む処理は `scratch/*.py` へ保存して `json.loads` 等で処理する。
-- Python 由来の decode と encode のエラーは `$env:PYTHONUTF8="1"` と `$env:PYTHONIOENCODING="utf-8"` で環境側を直す（共有スクリプト自体に環境依存の差分を入れない）。
-- 状態変更コマンド（`git commit` 等）と読み取り確認コマンドや一般の制御構文は 1 回の `run_command` に連結せず別呼び出しに分け、確認判定とコマンド許可の粒度を保つ（ワークツリーへのローカル `Set-Location`、`origin` の非保護ブランチを明示した通常 `git push origin <branch>`、`if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` の定型連結は `pretool_guard.py` の第 1 段ホワイトリスト対象）。
-- PowerShell 5.1 で BOM なし UTF-8 を読むときは `Get-Content -Encoding UTF8` または `[System.IO.File]::ReadAllText` を使い、`Start-Process -ArgumentList` の空白パスは内側ダブルクォートで囲む。
-- PowerShell 5.1 の `-Command` 等で `.NET` メソッドを呼ぶときは `$ErrorActionPreference = 'Stop'` と `try/finally` で失敗終了させ、リトライ等の例外種別判定では `MethodInvocationException.InnerException` 連鎖を展開する。
-- PS 6/7 混在環境から `powershell.exe` 5.1 を起動するときは `PSModulePath` の PS 6/7 パスを除去し、`Microsoft.PowerShell.Security.psd1` を明示読込する。

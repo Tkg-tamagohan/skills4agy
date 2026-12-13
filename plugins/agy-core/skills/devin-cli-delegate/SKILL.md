@@ -11,7 +11,6 @@ Antigravity の各実行基盤から外部の Devin CLI（`devin -p`）を呼び
 ## 責任範囲の境界
 
 - **利用上の制約**：無料モデルの限定、自動での `--cloud -p` 実行禁止、読み取り専用限定のルールは `external-agent-devin` に委ねる。
-- **Windows シェルと文字コード**：PowerShell 5.1 の構文制限、引用崩れ、`PYTHONUTF8`、一時ファイルパスの扱いは `windows-cli-pitfalls` に委ねる。
 - **監査や並列機能の基本手順**：2 段ファンアウト監査は対象スキルが利用可能な場合は `repo-drift-audit`、動的ワークフローの記法は builtin の `run-workflow`、swarm の進行は builtin の `swarm` に委ねる。
 
 ## 前提と構成の現在地
@@ -111,9 +110,3 @@ Devin CLI が標準出力へ返した調査要約、境界値テスト案、ま�
 | Subagents（`self` など） | メイン会話のコンテキストを汚さず単発の調査を裏で委任するとき | 同時起動数が 1 枠に収まる。組み込みの `research` サブエージェントは読み取り専用かつネットワーク遮断のため `devin` を実行できない。 |
 | Dynamic Workflows（`run_workflow`） | 外部調査の取得後に Antigravity 側で並列編集や多段判定を編成するとき | バッチ分割や `agent(model="flash_lite")` などで同時実行数が上限を超えないよう制御する。 |
 | `/swarm` | 担当パッケージごとのワーカーに外部調査と実装を割り当てるとき | ワーカー間で `devin` の同時起動数を調整する仕組みがないため、ロックファイルなどで同時 2 枠以下を調停し、ファイル編集は担当ワーカーが行う。 |
-
-## 原則
-
-- ローカル実行時は既定として `swe-2-max` を明示し、`*-lightning`、期間限定無料の `swe-2-flash-*`、および自動の `--cloud -p` は使わない。
-- `devin -p` は `--permission-mode auto` かつ `--prompt-file` 経由の標準出力回収にとどめ、編集作業は Antigravity 側で行う。
-- 複数タスクの一括調査は Python スクリプト側で並列数を 2 以下に制御し、Antigravity 側のクォータ消費とセッション上限超過を同時に防ぐ。

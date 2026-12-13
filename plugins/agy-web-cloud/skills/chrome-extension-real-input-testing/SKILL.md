@@ -96,9 +96,3 @@ Windows ホストの DPI スケーリング（`window.devicePixelRatio`）と、
 - 拡張が `yt-frame-scrub:step` のような CustomEvent を `document` 上で発行するなら、そのイベントとオーバーレイの opacity を数値証拠として記録すると検証しやすい。
 - ボットウォールが出ない環境では未ログインでも実動画が読み込まれることがある。
   interstitial が出た場合のみ回避策を挟む。
-
-## 原則
-
-- 拡張を reload したらタブもリロードし、stale な content script のまま検証しない。
-- イベントが届かないときは、まず覆いや visibility の環境要因と拡張の不具合を切り分ける。
-- main world の偽装は isolated world に届かないため、検証には DOM 属性か実状態を使う。

@@ -69,7 +69,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-pr-review/skills/pr-review-t
 2. **`in_progress` または `stale_commit`**：解析中または前コミット結果残存の状態のため、一定時間待機して同じ `--commit-sha` で再照会する。
 3. **`not_found`（HTTP 404）**：Devin Review が未起動の状態であるため、待機や再照会、コマンドによる手動起動は行わず、初回 `not_found` の時点で自動ループを停止して手動起動や対象外判断をユーザーへ確認する。
 4. **`fallback_github_only`（環境変数未設定）**：Devin API キーまたは組織 ID が未登録のため終了コード `0` でフォールバックし、従来の GitHub GraphQL 監視のみを継続する。
-5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--require-configured` 指定時の認証情報未設定で返る `config_error`（終了コード `2`、対象ルールが利用可能な場合は `scoped-secret-provisioning` に従い設定を案内）、未知ステータス、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
+5. **`config_error`、`unknown_status`、`auth_error`、`rate_limited`、`api_error`**：`--require-configured` 指定時の認証情報未設定で返る `config_error`（終了コード `2`、用途専用の最小スコープでの設定を案内）、未知ステータス、またはエラーのため、自動ループを継続せず `review_status` や `retry_after_seconds` を確認して再試行または人間確認を判断する。
 
 ## PR 内再発防止策ブロック形式と採択基準
 

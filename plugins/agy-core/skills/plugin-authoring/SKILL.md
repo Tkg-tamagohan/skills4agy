@@ -13,8 +13,6 @@ description: skills4agy の 5 プラグインへのルールやスキル追加�
 
 ## 責任範囲の境界
 
-- **文章の文体**：日本語の本文は、対象スキルが利用可能な場合は `japanese-tech-writing` に従う。
-  - 本スキルは文体を定めない。
 - **リポジトリ固有の手順**：作業対象リポジトリにしか関係しない手順は本スキルの対象外とし、そのリポジトリの `.agents/skills/`、`.agents/rules/`、または `AGENTS.md` に置く。
 - **生成と記帳の機械化**：命名規約の検査、テンプレートの複写、README 収録一覧への行追加、`plugins/<plugin>/plugin.json` の version バンプは `scripts/new_entry.py` が担う。
   - 置き場所と粒度の判断、description と本文の執筆だけがモデルの仕事である。

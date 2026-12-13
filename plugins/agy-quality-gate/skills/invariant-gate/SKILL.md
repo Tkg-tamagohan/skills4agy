@@ -14,9 +14,6 @@ description: git diff とルール文書を Gemini Decision 1 で一括突合し
   - 本スキルは `git diff` とルール文書の突合に特化し、REST 送信と事前検証の共通処理はプラグイン共通ランタイム `scripts/decision1/run_decisions.py` を再利用する。
 - **常駐システム境界の監査観点**：`systems-pre-pr-audit` に委ねる。
   - `--preset systems-pre-pr`（または `--rules`）で同スキルの Markdown を追加投入できる。
-- **API キーの発行と環境変数設定**：対象ルールが利用可能な場合は `scoped-secret-provisioning` に委ねる。
-  - 環境変数 `GEMINI_API_KEY` を前提とし、CLI 引数やファイルへ平文で渡さない。
-- **Windows シェルの文字コードと引用作法**：対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 
 ## 3 層のルール収集と差分ガード
 
@@ -107,9 +104,3 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invarian
 2. `matched_files` の差分と周辺の実コードを読み、ルール違反が実際に成立しているかを一次事実で判定する。
 3. 真陽性であれば修正案または修正を実施し、偽陽性であれば理由を簡潔に記録する（繰り返し偽陽性が出る項目は「カスタム質問の作成と改訂」に従い `.agents/invariants.json` の `path_globs`、`threshold`、適用境界や除外条件を調整する）。
 4. 終了コード `2` が返った場合は原因（キー未設定、`.env` や秘密鍵および API トークンの混入、上限超過、安全遮断）を解消してから再実行する。
-
-## 原則
-
-- 送信前の秘密情報遮断と上限チェックを迂回せず、超過時は `--paths` や `--rules` で分割して実行する。
-- 一次スクリーニングの確率だけで違反を断定せず、候補となったルール原文と実コードを必ず照合してから報告または修正する。
-- API キーは環境変数 `GEMINI_API_KEY` のみから読み込み、コマンド履歴やログへ露出させない。

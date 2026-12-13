@@ -12,7 +12,6 @@ description: 終了済み会話のトランスクリプト、作成物、docs、
 
 - **進行中セッションの引き継ぎ**：現在の会話を区切って次セッションへ渡すメモの作成は `session-handoff` に委ねる。
 - **過去セッション横断の定量監査**：蓄積されたセッション群のトークン消費、キャッシュ率、行動指標の集計は `session-context-audit` に委ねる。
-- **Windows シェルの実行制約**：UTF-8 環境変数や引用符の扱いに関する回避策は `windows-cli-pitfalls` に委ねる。
 
 ## 手順
 
@@ -56,9 +55,4 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-log-sear
 - **検索対象**：`os.scandir` で直接列挙する `brain/<uuid>/.system_generated/logs/transcript.jsonl` と `brain/<uuid>/*.md`、および `--repo` 指定時の `docs/*.md` と `git log`（直近 200 件）。
 - **厳格ブロックリスト**：`.system_generated/logs/chunks/`、`.system_generated/steps/`、`conversation_summaries.db*`、`conversations/*.db*`、`*.pb`、`oauth_creds.json`、`google_accounts.json`、および実値の `.env*` は列挙しない。
 - **ノイズ除外と先行マスク**：`read_file`、`view_file`、`read_board`、`update_focus`、`update_steps`、定型 exit-0 短小出力、本スクリプト自身の呼び出し履歴は索引から省き、窓分割や抜粋切り出しの前段でシークレットと Bearer トークンを `[REDACTED]` へマスクする。
-
-## 原則
-
-- 外部 API 呼び出しや永続インデックス DB を作らず、実行ごとのステートレス走査にとどめる。
-- UI の巻き戻しによる `step_index` 重複に影響されないよう、同定と復元順序には物理行 `line_idx` と UTC 正規化時刻を使う。
-- `--budget-tokens` は出力の上限として扱い、超過時は一致範囲を保ったまま外側余白を縮小する（余白 0 の一致範囲のみでも収まらない場合のみ主ヒット件数と一致保持を優先して警告を出す）。
+- **同定基準と予算超過時**：UI 巻き戻しによる `step_index` 重複を避けるため同定と復元順序には物理行 `line_idx` と UTC 正規化時刻を使い、`--budget-tokens` 超過時は一致範囲を保ったまま外側余白を縮小する（余白 0 でも収まらない場合のみ主ヒット件数と一致保持を優先して警告を出す）。
