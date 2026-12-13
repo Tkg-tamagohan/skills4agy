@@ -33,7 +33,7 @@ if str(_DECISIONS_SCRIPTS_DIR) not in sys.path:
 import decision_hygiene  # noqa: E402
 
 CLI_NAME = "preflight_systems_audit"
-CLI_VERSION = "0.14.0"
+CLI_VERSION = "0.15.0"
 CLI_KIND = "cli"
 SCHEMA_VERSION = 1
 

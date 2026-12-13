@@ -16,7 +16,7 @@ description: 再利用可能なルールやスキル(SKILL.md)を新規作成す
    - `agy-pr-review`：PR レビュー指摘トリアージ、GitHub スレッド整理、Devin Review 状態確認。
    - `agy-quality-gate`：PR 前監査、不変条件検査、ドリフト、テスト整理、CI、配布、PreToolUse 保護。
    - `agy-spec-writing`：要件定義、仕様レビュー、日本語技術文書、ユーザー作業手順書。
-   - `agy-web-cloud`：UI 文言基準、Chrome 拡張、Cloudflare Pages、日本近傍リージョン。
+   - `agy-web-cloud`：UI 文言基準、Chrome 拡張、日本近傍リージョン。
 3. スキル `plugin-authoring`（`plugins/agy-core/skills/plugin-authoring`）を呼び出し、作成、`check_plugin.py --version-base origin/main`、`sync_shared_runtime.py --check`、PR 作成を進める。
 4. PR マージ後に本番稼働先（`~/.gemini/config/skills4agy`）で `git pull --ff-only origin main` を実行した次のターンから自動的に読み込まれることをユーザーへ伝える。
 
