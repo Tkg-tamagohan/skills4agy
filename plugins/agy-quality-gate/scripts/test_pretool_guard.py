@@ -2025,7 +2025,7 @@ class TestPretoolGuard(unittest.TestCase):
         existing_script_cmds = [
             "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --dry-run",
             "python plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py --input candidates.json --dry-run",
-            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root . --format json",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root . --format json",
             "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --transcript transcript.jsonl --dry-run",
             'python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --stats-only "keyword"',
             "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --dry-run",
@@ -2102,13 +2102,13 @@ class TestPretoolGuard(unittest.TestCase):
         rejected_cmds = [
             "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo ../outside --dry-run",
             "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py docs --repo=../outside --dry-run",
-            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root ../outside --format json",
-            "python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root=../outside --format json",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root ../outside --format json",
+            "python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root=../outside --format json",
             "python plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py --app-data-dir ../outside --dry-run",
             "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --app-data-dir ../outside --stats-only term",
             "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --repo ../outside --stats-only term",
             "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir ../outside --dry-run",
-            'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "" --format json',
+            'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root "" --format json',
             "python plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py --app-data-dir= --dry-run",
             "python plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py --app-data-dir ~/.ssh --stats-only term",
         ]
@@ -2118,10 +2118,9 @@ class TestPretoolGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp)
-            (wt / "plugins" / "agy-quality-gate" / "skills" / "codebase-contract-extract" / "scripts").mkdir(parents=True)
             (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts").mkdir(parents=True)
             (wt / ".git").mkdir()
-            (wt / "plugins" / "agy-quality-gate" / "skills" / "codebase-contract-extract" / "scripts" / "discover_contract_scope.py").write_text(
+            (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "discover_contract_scope.py").write_text(
                 "# stub\n", encoding="utf-8"
             )
             (wt / "plugins" / "agy-quality-gate" / "skills" / "repo-drift-audit" / "scripts" / "screen_drift_decision1.py").write_text(
@@ -2145,7 +2144,7 @@ class TestPretoolGuard(unittest.TestCase):
                 if created_real_symlink:
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            f'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
+                            f'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
                             cwd=str(wt),
                         )
                     )
@@ -2162,7 +2161,7 @@ class TestPretoolGuard(unittest.TestCase):
                 ):
                     self.assertIsNone(
                         pg.evaluate_stage1(
-                            f'python plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
+                            f'python plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py --root "{sym_target}" --format json',
                             cwd=str(wt),
                         )
                     )
@@ -3072,7 +3071,7 @@ class TestPretoolGuard(unittest.TestCase):
                     / "plugins"
                     / "agy-quality-gate"
                     / "skills"
-                    / "codebase-contract-extract"
+                    / "repo-drift-audit"
                     / "scripts"
                     / "discover_contract_scope.py"
                 )

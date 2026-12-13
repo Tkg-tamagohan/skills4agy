@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.14.0"
+CLI_VERSION = "0.15.0"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -135,7 +135,7 @@ TRUSTED_PLUGIN_SCRIPTS = frozenset(
         "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py",
         "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py",
         "plugins/agy-quality-gate/skills/test-suite-pruning/scripts/screen_tests_decision1.py",
-        "plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py",
+        "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py",
         "plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py",
         "plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py",
         "plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py",
@@ -163,7 +163,7 @@ TRUSTED_SCRIPT_DIR_OPTS: dict[str, frozenset[str]] = {
     "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py": frozenset(
         {"--repo"}
     ),
-    "plugins/agy-quality-gate/skills/codebase-contract-extract/scripts/discover_contract_scope.py": frozenset(
+    "plugins/agy-quality-gate/skills/repo-drift-audit/scripts/discover_contract_scope.py": frozenset(
         {"--root"}
     ),
     "plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py": frozenset(
