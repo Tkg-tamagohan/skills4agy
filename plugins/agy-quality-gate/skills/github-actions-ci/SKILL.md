@@ -12,9 +12,6 @@ CI やリリースワークフローにおける未検査領域、暗黙の素�
 
 - **並列監査の構成**：複数のサブエージェントやワークスペースでリポジトリ全体を走査する進行は `repo-drift-audit` に委ねる。
 - **テスト記述規約**：テストを仕様書から作成する原則と ID 採番表は `test-conventions` に委ねる。
-- **新規パッケージ導入**：CI 改善のために Action 以外の外部パッケージやツールを導入するときは `library-license` に従う。
-- **シークレット登録依頼**：署名鍵などの Secrets 登録をユーザーへ案内する手順は、対象ルールが利用可能な場合は `scoped-secret-provisioning` に委ねる。
-- **Windows ローカル検証のシェル罠**：PowerShell の引用規則や文字コード対策は、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
 - **Rust の署名配布と自己更新設計**：ワークフロー骨格、権限最小化、言語非依存の原子的公開順序は本スキルが担い、公開鍵埋め込み、鍵ローテーション、ドライラン一時鍵と埋め込み鍵の整合、Windows 向け Rust パッケージング罠、リリースランブック構成は `rust-release-distribution` に委ねる。
 
 ## 必須チェックを壊さない変更ファイル別スキップ
@@ -153,14 +150,3 @@ CI ワークフローの YAML や変更判定の分岐は、レビューの目�
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 python -B "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/github-actions-ci/scripts/audit_workflows.py" --repo . --require-merge-group --format markdown
 ```
-
-## 原則
-
-- 多段階計画の CI は機能実装を待たず基盤 PR（Phase 0）から導入し、`changes` の判定範囲はジョブ内の走査対象と一致させる。
-- 必須ステータスチェックを守るため `paths-ignore` は使わず、`changes`（`fetch-depth: 0` と `--no-renames`）および集約ジョブ（`if: always()`）で安全側スキップを組み立てる。
-- PR の差分部分テストと `main` や `merge_group` の全件検証を二層で分け、Merge Queue 有効時は `on.merge_group` と非 PR イベントの全件フォールバックを必須とする。
-- ワークフロー定義と変更判定ロジック自体を Python 標準ライブラリの単体テストで回帰検証し、設定の劣化やフォールバック漏れを自動検出する。
-- 差分取得不能時や仕様照合対象ドキュメントの変更時は、必ず関連ジョブを実行側へ倒す。
-- `node --check` は 1 回の呼び出しにつき先頭 1 ファイルしか見ない仕様を踏まえ、ファイルごとに個別実行する。
-- 全ワークフローへ最小 `permissions`、`timeout-minutes`、`pull_request` 限定のキャンセル制御、`--locked` を組み込む。
-- リリースは `preflight`（`source_sha` 固定、本番タグ検証、`dry_run` 鍵分離）と公開直前検証の二段で守り、Windows 向けスクリプト検証は `windows-latest` と `python -W error` で押さえ、脆弱性監査は PR と分離して定期実行する。

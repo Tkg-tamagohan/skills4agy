@@ -11,9 +11,7 @@ description: 既存コードベースの公開仕様、不変条件、副作用�
 ## 責任範囲の境界
 
 - **既存文書との乖離監査と大規模整理**：ドキュメントとの整合確認やリファクタ計画への展開は `repo-drift-audit` に委ねる。
-- **Devin CLI への外部委任**：無料枠モデル `swe-2-max` での呼び出し手順と並列制限は、対象スキル・ルールが利用可能な場合は `devin-cli-delegate` とルール `external-agent-devin` に委ねる。
-- **サブエージェントの終了管理**：`invoke_subagent` 完了後の解放手順は、対象ルールが利用可能な場合は `subagent-cleanup` に委ねる。
-- **Windows シェルと UTF-8**：PowerShell 5.1 の構文制限と `PYTHONUTF8` 設定は、対象スキルが利用可能な場合は `windows-cli-pitfalls` に委ねる。
+- **Devin CLI への外部委任**：無料枠モデル `swe-2-max` での呼び出し手順と並列制限は、対象スキルが利用可能な場合は `devin-cli-delegate` に委ねる。
 
 ## 出力先と量産禁止の制約
 
@@ -57,9 +55,3 @@ Step 1 の JSON 出力に含まれる `requires_approval` と `recommended_mode`
 1. 各出力の `interface`、`invariants`、`side_effects` について、該当なしが `["None"]` であることを確認する。
 2. すべての項目末尾に `[file:symbol_or_flag]` 形式の引用が付いているか点検し、引用を欠く記述やディレクトリ名から推測した記述は削除または実コードで再確認する。
 3. 引用中のファイルパス、シンボル名、CLI フラグ名が実際のチャンク内ファイルに存在することを照合してから、`references/extract-prompt.md` の Markdown テンプレートで既定の出力先へ出力する。
-
-## 原則
-
-- 対象範囲の確定とチャンク分割は `discover_contract_scope.py` で決定論的に行い、テストや秘密ファイルを読まない。
-- ディレクトリ名やファイル名から仕様を推測せず、確認できたコード実体と `[file:symbol_or_flag]` 引用だけを出力する。
-- ディレクトリ別 `README.md` の一括生成は行わず、出力は `<Artifact Directory Path>/scratch/contract-<slug>.md` またはチャット本文の単一箇所へ集約する。

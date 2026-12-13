@@ -1,6 +1,6 @@
 ---
 name: session-context-audit
-description: Antigravity 過去ログを横断解析し、トークン消費、キャッシュ率、ルール遵守、品質非退行と Decision 1 層別比較を集計する手順。導入効果の定量確認や消費過多の診断時に使用する。引き継ぎメモ作成は session-handoff、可視化形式選択は対象スキルが利用可能な場合は output-format-escalation に委ねる。
+description: Antigravity 過去ログを横断解析し、トークン消費、キャッシュ率、ルール遵守、品質非退行と Decision 1 層別比較を集計する手順。導入効果の定量確認や消費過多の診断時に使用する。引き継ぎメモ作成は session-handoff に委ねる。
 ---
 
 # 過去セッションのコンテキスト監査と効果測定
@@ -14,9 +14,6 @@ description: Antigravity 過去ログを横断解析し、トークン消費、�
 - **進行中セッションの引き継ぎ**：現在の会話を区切って次セッションへ渡す軽量メモ作成は `session-handoff` に委ねる。
 - **過去セッションの語句検索**：別会話で下した決定、却下案、エラー原因の原文を探す作業は `session-log-search` に委ねる。
 - **Decisions API の一般仕様**：エンドポイント仕様や質問型の詳細は `gemini-decisions-api` に委ねる。
-- **API キーの発行と登録**：`GEMINI_API_KEY` の取得と環境変数設定の案内は `scoped-secret-provisioning` に委ねる。
-- **Windows シェルの実行制約**：UTF-8 設定やパス引用の回避策は `windows-cli-pitfalls` に委ねる。
-- **出力形式の選択と使い捨て納品**：Markdown 表から対話的可視化へ上げる判断と使い捨て成果物の扱いは、対象スキルが利用可能な場合は `output-format-escalation` に委ねる。
 - **HTML ウィジェットの作成規約**：単一ファイル HTML の構成とテーマ変数は builtin の `generative_ui` に委ねる。
 
 ## 前提とするログ仕様（2026-11 版）
@@ -55,7 +52,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-
    - ファイルへ保存するときは PowerShell 5.1 の `>` リダイレクト（UTF-16 LE BOM 出力）を使わず、`--output <path>` で BOM なし UTF-8（LF 改行）として直接書き出す（詳細は `windows-cli-pitfalls` を参照）。
 
 3. タスク種別の交絡バイアスを除いた比較や文脈不足の兆候を見たいときは、先に `--dry-run` でチャンク数と推定文字数を確かめてから `--classify-decision1` を実行する。
-   - 1 チャンクは `--chunk-size`（範囲 `1`〜`200`、既定 `100`）と `160,000` 文字上限、および総ペイロード文字数上限 `280,000`（256K トークン上限対策）で分割され、既定の `--max-chunks` は `10`、出力トークンは `0` である。
+   - 1 チャンクは `--chunk-size`（範囲 `1`〜`200`、既定 `100`）と `160,000` 文字上限、および総ペイロード文字数上限 `280,000`（256K トークン上限対策）で分割され、既定の `--max-chunks` は `10`（超過時は比較バイアス防止のため切り捨てず停止）、出力トークンは `0` である。
    - 採用信頼度閾値の既定値は全 3 指標とも `0.70` であり、`--min-confidence` 単独明示時は全指標へその値を適用し、`--task-type-min-confidence` 指定時は `task_type` のみ個別に上書きできる。
    - 親セッション 200 件規模なら、既定の `--chunk-size 100` で 2〜3 チャンク（入力トークン目安数万〜十数万、実アカウントの無料枠対象可否は実行前に `--dry-run` で規模確認すること）で完了し、小チャンク分割が必要な場合のみ `--chunk-size 40` などを指定する。
    - 安全フィルタ遮断時は該当チャンクのみ最大深さ 2 で二分再送し（連続二分下限 `min(10, max(1, chunk_size // 2))`）、隔離できない最小単位だけを `blocked` とする。
@@ -88,7 +85,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-context-
 ### インタラクティブ HTML レポートの構成ガイド（使い捨て運用）
 
 Before/After の多軸比較やモデル別フィルタを操作して確認したいときは、専用ジェネレータをリポジトリへ常設せず、`--format json` の出力を入力にして使い捨て HTML Artifact を作成する。
-形式選択と配置先は対象スキルが利用可能な場合は `output-format-escalation`、テーマ変数や描画規約は builtin の `generative_ui` に従う。
+使い捨て配置は `AGENTS.md`、テーマ変数や描画規約は builtin の `generative_ui` に従う。
 
 - **Before/After 3 軸 KPI カード**：`comparison.before` と `comparison.after`（および `*_with_edits`）の P50 と `delta_pct` を恩恵、行動、対価の 3 軸で並べる。
 - **モデル別フィルタと `[low-n]` バッジ**：`comparison.by_model` をモデル名で絞り込み、`low_sample: true` の行へ注意バッジを表示する。
@@ -110,9 +107,4 @@ Before/After の多軸比較やモデル別フィルタを操作して確認し�
 - **判断基準**：初回編集前コンテキストやピークの P50 が下がり、同時に `turns_to_first_edit` の悪化や `edit_error_rate`、`redundant_reread_rate`、`context_starvation` の急増がない状態を有効とみなす。
 - **交絡対策**：モデル構成比や作業内容の偏りを無視して単一数値だけで結論付けず、編集あり限定、主要モデル別、`by_task_type`、および `[low-n]` 注記を並べて判断する。
 - **Decision 1 の揺らぎ検証**：`--classify-decision1` の一括実行ではチャンク境界の違いによる数件の判定揺らぎが生じ得るため、重要指標は After 単独および Before 単独の実行結果とも照合して揺らぎ幅を併記する。
-
-## 原則
-
-- 既定レポート（Markdown、JSON、標準エラー）には生プロンプト、`thinking`、ファイル本文、フルパス、シークレットを含めない。
-- 過去ログの自然比較には交絡が残るため、全件平均ではなく中央値（P50）、P90、モデル別内訳、編集あり層を併記して解釈する。
-- Decision 1 はオプトインに留め、`--max-chunks` 超過時は比較バイアスを防ぐため切り捨てずに停止する。
+- **非露出と代表値**：既定レポート（Markdown、JSON、標準エラー）には生プロンプト、`thinking`、ファイル本文、フルパス、シークレットを含めず、全件平均ではなく中央値（P50）、P90、モデル別内訳、編集あり層を併記して解釈する。

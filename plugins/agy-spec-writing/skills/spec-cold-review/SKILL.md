@@ -11,17 +11,12 @@ description: 仕様書や実装計画をコールドリーダー視点で読み�
 ## 責任範囲の境界
 
 - **要件定義と決定記録**：協議項目の提示、推奨案の決定、決定記録ファイルへの保存は `requirements-definition` に委ねる。
-- **文章の文体と機械検査**：日本語の推敲規範と `slop_lint.py` の運用は `japanese-tech-writing` に委ねる。
 - **Decisions API の詳細仕様**：API の制約やオプション仕様は、対象スキルが利用可能な場合は `gemini-decisions-api` に委ねる。
-- **外部 CLI 委任と制約**：`devin -p` のモデル限定、環境変数、同時枠制御は、対象スキルおよび対象ルールが利用可能な場合は `devin-cli-delegate` と `external-agent-devin` に委ねる。
-- **サブエージェントの後始末**：使い切った `research` サブエージェントの終了手順は、対象ルールが利用可能な場合は `subagent-cleanup` に委ねる。
+- **外部 CLI 委任**：`devin -p` によるクォータ温存経路の実行手順は、対象スキルが利用可能な場合は `devin-cli-delegate` に委ねる。
 
 ## 事前準備と観点の参照
 
-監査に入る前に、問いの基準とプロンプトの型を次の 2 文書で確認する。
-
-- 設計の説得力と代替案の枠組みは [heilmeier-and-triz.md](references/heilmeier-and-triz.md) を参照する。
-- レビュアーへ渡す定型文面と出力規約は [cold-review-prompts.md](references/cold-review-prompts.md) を参照する。
+監査に入る前に、レビュアーへ渡す定型文面、観点（ハイルマイヤーの 8 つの問いと TRIZ 規則）、および出力規約を [cold-review-prompts.md](references/cold-review-prompts.md) で確認する。
 
 ## 手順
 
@@ -76,9 +71,3 @@ devin --model swe-2-max -p --prompt-file "<Artifact Directory Path>\scratch\cold
 
 1. **言い換えのずれに反論しない**：Agent A または第 1 節の言い換えが書き手の意図とずれた場合、読み手の誤読として言い争わず、該当箇所の文書表現を書き直して明瞭にする。
 2. **1 回限りの再監査上限（1-Audit Convergence Cap）**：修正後の再監査は最大 1 回までとし、2 回目の改訂後になお残る軽微な指摘は受容済みトレードオフとして扱い、実装または協議工程へ進む。
-
-## 原則
-
-- 事前知識のない読者が正しく言い換えられない仕様書は、実装者にも誤解されるとみなす。
-- 仕様の節と実装計画の節は境界を分けて監査し、不要な細部への逸脱と未決事項の見逃しを同時に防ぐ。
-- 設計に真の矛盾がないときは無理な再設計を求めず、指摘の往復は最大 1 回の再監査で打ち切る。
