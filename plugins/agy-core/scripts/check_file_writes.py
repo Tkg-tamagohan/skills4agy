@@ -19,13 +19,48 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, List, Sequence
 
-CONFLICT_MARKER_RE = re.compile(r"^(<<<<<<<|=======$|>>>>>>>)")
+def _is_conflict_start(line: str) -> bool:
+    return line == "<<<<<<<" or line.startswith("<<<<<<< ")
+
+
+def _is_conflict_mid(line: str) -> bool:
+    return line == "======="
+
+
+def _is_conflict_end(line: str) -> bool:
+    return line == ">>>>>>>" or line.startswith(">>>>>>> ")
+
+
+def detect_conflict_marker_lines(lines: Sequence[str]) -> list[int]:
+    """3 種セット状態機械でマージ競合マーカー行番号一覧（1 始まり、昇順）を返す。"""
+    hits: list[int] = []
+    in_conflict = False
+    pending_mids: list[int] = []
+
+    for idx, line in enumerate(lines, start=1):
+        if _is_conflict_start(line):
+            hits.append(idx)
+            in_conflict = True
+            pending_mids = []
+        elif _is_conflict_mid(line):
+            if in_conflict:
+                pending_mids.append(idx)
+        elif _is_conflict_end(line):
+            if in_conflict and pending_mids:
+                hits.extend(pending_mids)
+            hits.append(idx)
+            in_conflict = False
+            pending_mids = []
+
+    hits.sort()
+    return hits
+
+
 DEFAULT_SKIP_DIRS = frozenset(
     {
         ".git",
@@ -83,6 +118,33 @@ def iter_target_files(paths: Sequence[Path]) -> Iterable[Path]:
                         yield candidate
 
 
+KNOWN_TEXT_SUFFIXES = frozenset(
+    {
+        ".md",
+        ".py",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".txt",
+        ".toml",
+        ".ps1",
+        ".sh",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".css",
+        ".html",
+        ".xml",
+        ".csv",
+        ".ini",
+        ".cfg",
+    }
+)
+_UTF16_32_BOMS: tuple[bytes, ...] = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
+
+
 def scan_file(
     path: Path,
     *,
@@ -92,24 +154,33 @@ def scan_file(
     try:
         with path.open("rb") as fh:
             head = fh.read(8192)
-            if b"\x00" in head:
+            has_utf16_32_bom = head.startswith(_UTF16_32_BOMS)
+            is_known_text = path.suffix.lower() in KNOWN_TEXT_SUFFIXES
+            if not has_utf16_32_bom and not is_known_text and b"\x00" in head:
                 return [], True
             raw_bytes = head + fh.read()
     except OSError as exc:
         return [Finding(str(path), 0, "read_error", str(exc))], False
+
+    if has_utf16_32_bom or (is_known_text and b"\x00" in raw_bytes):
+        return [Finding(str(path), 0, "invalid_utf8", "UTF-16/UTF-32 or NUL bytes in text file")], False
 
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         return [Finding(str(path), 0, "invalid_utf8", str(exc))], False
 
+    lines = text.splitlines()
+    conflict_lines: set[int] = (
+        set(detect_conflict_marker_lines(lines)) if check_conflicts else set()
+    )
     findings: List[Finding] = []
-    for idx, line in enumerate(text.splitlines(), start=1):
+    for idx, line in enumerate(lines, start=1):
         if "\ufffd" in line:
             findings.append(
                 Finding(str(path), idx, "replacement_char", line[:120])
             )
-        if check_conflicts and CONFLICT_MARKER_RE.match(line):
+        if idx in conflict_lines:
             findings.append(
                 Finding(str(path), idx, "conflict_marker", line[:120])
             )

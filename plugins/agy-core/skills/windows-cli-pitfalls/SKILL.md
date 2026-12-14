@@ -1,145 +1,44 @@
 ---
 name: windows-cli-pitfalls
-description: Windows 上の PowerShell と Git Bash におけるシェル罠と回避策。セッション非永続性、UTF-8 と cp932 文字コード、PowerShell 5.1 構文と curl エイリアス、パスとワイルドカード展開、外部コマンド引用符剥離、BOM なし UTF-8 ファイル渡し、.NET 例外展開と PSModulePath 汚染を扱い、Windows でコマンドやスクリプトを組むときに使用する。
+description: Windows 上の PowerShell と Git Bash におけるシェル罠と回避策。セッション非永続性、UTF-8 と cp932 文字コード、PowerShell 5.1 構文と外部コマンド引用符剥離、.NET 例外展開、PSModulePath 汚染、Git Bash と %TEMP% 差異を扱い、Windows でコマンドやスクリプトを組むときに使用する。
 ---
 
 # Windows CLI の文字コードとシェルの罠
 
-Windows 上の `run_command` は既定で PowerShell で動作し、スクリプトによっては Git Bash 系のシェルも併用される。
-セッション非永続性、PowerShell 5.1 の構文差異、既定文字コードが cp932 の Python、引用規則、パス差異が重なり、日本語や環境変数を含む操作で特有の失敗を起こす。
-対処は場面ごとに決まっているため、症状から原因へ辿れる形でまとめる。
+Windows 上の `run_command` は既定で PowerShell 5.1 で動作し、スクリプトによっては Git Bash も併用される。
+定型罠（裸の `curl`、外部コマンド引数の `~/`、ネイティブ出力への `Select-Object -First`、`>` や `Set-Content -Encoding UTF8`、`gh pr --body` 直渡し）は `pretool_guard.py` が即時案内するため、本スキルではフックで捕捉できない構文、文字コード、ランタイム固有の罠と回避策をまとめる。
+詳細な NG / OK コード例と `scratch/inspect_pr.py` の雛形は [references/ps51-examples.md](references/ps51-examples.md) を参照する。
 
 ## 責任範囲の境界
 
-- 本スキルは AGY の `run_command`（PowerShell）およびローカルスクリプト実行における文字コード、クォート、シェル構文の罠を扱う。
+- 本スキルは AGY の `run_command`（PowerShell）およびローカルスクリプト実行における文字コード、クォート、シェル構文、`.NET` / モジュール環境の罠を扱う。
 
-## PowerShell セッションの独立性と環境変数
+## セッション非永続性、PowerShell 5.1 構文、および実行ポリシー
 
-`run_command` は呼び出しごとに新しい PowerShell セッションで動作するため、カレントディレクトリの移動や環境変数の設定は次回のコマンドへ引き継がれない。
-また、Bash 形式の `VAR=val command` は PowerShell では構文エラーやコマンド認識失敗になるため、セミコロンで区切って `$env:VAR` を設定する。
+- `run_command` は呼び出しごとに新セッションとなるため、ディレクトリ移動や環境変数設定は同一コマンド内で `;` 区切りの `$env:VAR="val"; ...` とする（`&&` や Bash 形式 `VAR=val cmd` は PowerShell 5.1 で失敗する）。
+- 実行ポリシーが `Restricted` 等の環境で `pnpm` 等の `.ps1` ラッパーが拒否されるときは `pnpm.cmd` のように `.cmd` シムを明示する。
+- PowerShell は外部コマンド引数のワイルドカード（`scripts/*.py`）を展開しないため、`(Get-ChildItem scripts\*.py).FullName` を使うかコマンド側の探索機能を使う。
 
-```powershell
-# NG（Bash 形式は PowerShell で失敗する）
-CLOUDFLARE_ACCOUNT_ID=123 npx -y cf@1.0.0-beta.29 pages list
-# OK（同一呼び出し内で $env: を設定してから実行する）
-$env:CLOUDFLARE_ACCOUNT_ID="123"; npx -y cf@1.0.0-beta.29 pages list
-```
+## Python UTF-8 モードとパイプ文字化け
 
-## Windows PowerShell 5.1 の演算子とエイリアス
+- Windows の Python はロケールが cp932 既定のため、`$env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"` を設定して実行する。
+- PowerShell 5.1 はパイプラインへ文字列を渡す際に `$OutputEncoding`（既定 US-ASCII）で変換して日本語を破壊するため、Python へ UTF-8 標準入力を渡すときはパイプを使わず `subprocess.run(..., input=..., encoding="utf-8")` を使う。
+- PowerShell 5.1 の `Get-Content` で BOM なし UTF-8 を読むときは `Get-Content -Encoding UTF8` または `[System.IO.File]::ReadAllText($path, [System.Text.UTF8Encoding]::new($false))` を使う。
 
-Windows 標準の PowerShell 5.1 ではコマンド連結演算子 `&&` が使えず構文エラーになるため、`;` を使うか、成功時だけ続行したい処理は `if ($LASTEXITCODE -eq 0)` や別々の `run_command` に分ける。
-また、`curl` は PowerShell では `Invoke-WebRequest` のエイリアスに割り当てられているため、HTTP クライアントとして curl を呼ぶときは必ず `curl.exe` を明示する。
+## 外部コマンド引数の引用符剥離、バッククォート、および GraphQL 変数
 
-```powershell
-# NG（PowerShell 5.1 で構文エラーになる連結や、エイリアス展開される curl）
-git status && curl -s https://example.com
-# OK
-git status; curl.exe -s https://example.com
-```
+- PowerShell 5.1 はネイティブ実行ファイル（`gh.exe`、`python.exe` 等）へ引数を渡す際に `'...'` の内側であっても `"` を剥離する（`gh --jq '... split("\n") ...'` や `python -c '... "utf-8" ...'` が破損する）。
+  短いワンライナーは外側 `"`、内側 `'` とし、複雑な `--jq` や `$`、`\`、バッククォートを含む処理は `<Artifact Directory Path>/scratch/` へ `.py` を書いて実行する。
+- 二重引用 `"..."` や `@"..."@` は Markdown のバッククォート（`` `n ``、`` `t `` 等）を制御文字へ展開するため、一時ファイル生成には `write_file`、`@'...'@`、または Python を使い、`gh api graphql` の日本語本文も Python の `subprocess.run` と `json.dumps` 経由で渡す。
 
-## npm 系の .ps1 ラッパーと ExecutionPolicy
+## Start-Process 引用、.NET 例外展開、および PSModulePath 汚染
 
-PowerShell の実行ポリシーが `Restricted` などの環境では、`pnpm` のように同名の `.ps1` ラッパーを持つ CLI をそのまま呼ぶと `pnpm.ps1 cannot be loaded because running scripts is disabled on this system`（`UnauthorizedAccess`）で失敗する。
-バッチシム側（`.cmd`）を明示して実行する。
+- `Start-Process -ArgumentList` へ空白を含むパス（`C:\Program Files\...` 等）を渡すときは、要素内を内側ダブルクォートで囲む。
+- `-Command` 実行では `.NET` メソッド例外後も既定では後続文が走り終了コード 0 になるため、冒頭で `$ErrorActionPreference = 'Stop'` を設定し `try/finally` で後処理と失敗終了を両立させる。
+- `.NET` メソッド例外は `System.Management.Automation.MethodInvocationException` に包まれるため、原因種別やリトライ判定では `$_.Exception` 単体ではなく `.InnerException` 連鎖を展開して照合する。
+- PowerShell 6/7（`pwsh`）配下や混在環境から `powershell.exe`（5.1）を起動すると引き継いだ `PSModulePath` で `Get-Acl` / `Set-Acl` 等のセキュリティモジュール読込が壊れるため、起動直後に PS 6/7 既定パスを除去して `$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1` を明示インポートする。
 
-```powershell
-# NG（pnpm.ps1 が実行ポリシーで拒否される環境がある）
-pnpm check; pnpm test
-# OK（.cmd を明示する）
-pnpm.cmd check; pnpm.cmd test
-```
+## バックスラッシュ多段引用と Git Bash の一時ディレクトリ差異
 
-## PowerShell におけるワイルドカード引数の非展開
-
-POSIX シェル（bash や zsh）とは異なり、PowerShell は `python.exe` などの外部コマンドへ渡す引数中のワイルドカード（`scripts/*.py` 等）を展開しない。
-`python -m py_compile scripts/*.py` をそのまま実行すると、リテラル文字列 `scripts/*.py` を開こうとして `[Errno 22] Invalid argument` で失敗する。
-`Get-ChildItem` でファイルパス列を展開してから渡すか、`unittest discover` のようにコマンド側の探索機能を使う。
-
-```powershell
-# NG（リテラルの "scripts/*.py" がそのまま python.exe へ渡る）
-python -m py_compile scripts/*.py
-# OK（Get-ChildItem で展開した配列を渡す）
-python -m py_compile (Get-ChildItem scripts\*.py).FullName
-```
-
-## PowerShell におけるチルダ（~）引数の非展開
-
-PowerShell は `Set-Location` などのコマンドレットでは `~` をホームディレクトリへ解決するが、`python.exe` などの外部コマンドへ渡す引数中の `~/` は展開しない。
-そのため `python ~/.gemini/...` や `--rules ~/.gemini/...` を実行するとリテラル文字列が渡り、`[Errno 2] No such file or directory` やファイル未検出エラーで失敗する。
-外部コマンドへホーム配下のパスを渡すときは二重引用符で囲んだ `"$HOME/..."` を使う（単一引用 `'$HOME/...'` は変数展開されず、無引用は空白を含むユーザー名で引数が分割される）。
-
-```powershell
-# NG（外部コマンド引数中の ~ は展開されず Errno 2 で失敗する）
-python ~/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py --dry-run
-# OK（二重引用の "$HOME/..." は PowerShell と bash の双方で展開される）
-python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py" --dry-run
-```
-
-## Python の既定文字コード
-
-Windows の Python はロケールが cp932 のままだと、UTF-8 ファイルの `read_text()` で `UnicodeDecodeError` になる。
-スクリプトを直す必要はなく、環境変数で UTF-8 モードにする。
-
-```powershell
-$env:PYTHONUTF8="1"; python scripts/some_script.py
-```
-
-同様に、stdout へ日本語や絵文字を出すと `UnicodeEncodeError` になることがある。
-環境変数 `PYTHONIOENCODING` を `"utf-8"` に設定するか、スクリプト内で `sys.stdout.reconfigure(encoding="utf-8")` する。
-また、PowerShell 5.1 はパイプラインへ文字列を渡す際に `$OutputEncoding`（既定は US-ASCII）でエンコードするため、日本語を含むファイルをパイプで渡すと文字化けする。
-Python スクリプトの標準入力へ UTF-8 テキストを渡すときはパイプを使わず、Python 側の `subprocess.run(..., input=..., encoding="utf-8")` で渡す。
-
-## gh CLI へのマルチバイト本文とバッククォート
-
-`gh api graphql -f query='...日本語...'` の形で日本語本文を渡すと UTF-8 が壊れ、`Bad unicode escape` というエラーで失敗する。
-また、`gh pr create` などで PowerShell やシェルの引数にバッククォートを含む文字列を直接渡すと展開されて本文が欠落する。
-PR や Issue の本文は一時ファイルに書き出して `--body-file` で渡し、GraphQL ミューテーションは Python から `subprocess.run` で呼び、`json.dumps` で本文を JSON 文字列化して渡す。
-`git commit -F <temp_file>` や `gh pr comment --body-file <temp_file>` へ渡す日本語一時ファイルはリポジトリ外（`$env:TEMP` や `<Artifact Directory Path>/scratch/`）へ UTF-8（BOM なし）で作成し、実行後に削除する。
-PowerShell 5.1 の `Set-Content -Encoding UTF8` と `Out-File -Encoding UTF8` は先頭へ BOM（`\ufeff`）を付与するため使わず、さらに `>` と `>>` のリダイレクトは既定で UTF-16 LE（BOM 付き）を書き出して後続の UTF-8 読込を壊す。
-ファイルへ書き出すときはこれらを使わず、Python 側で `encoding="utf-8"` 指定のファイル出力を行うか、`[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))` で BOM なし UTF-8 として書き出す。
-PowerShell 5.1 の二重引用文字列 `"..."` やヒアストリング `@"..."@` は、一時ファイル書き出し時でも Markdown のバッククォート（`` `a ``、`` `b ``、`` `f ``、`` `n ``、`` `r ``、`` `t ``、`` `v ``、`` `0 ``）を ASCII 制御文字へ展開し、PR 本文や JSON 返信を破壊する。
-Markdown 本文や JSON を生成するときは `write_file`、単一引用ヒアストリング `@'...'@`、または Python を使い、二重引用符や `@"..."@` を通さない（詳細なコード例は `references/ps51-examples.md` を参照する）。
-
-## PowerShell 5.1 における外部コマンド引数の引用符剥離と $ 展開
-
-Windows PowerShell 5.1 はネイティブ実行ファイル（`gh.exe`、`python.exe` 等）へ引数を渡す際に文字列中の `"` を再エスケープしないため、**シングルクォート `'...'` の内側であっても**引数から `"` が剥離する。
-この挙動により、`gh ... --jq '... split("\n") ...'` は `unexpected token "\\"` で失敗し、`python -c '... read_text("utf-8") ...'` は `"` が消えて `SyntaxError` になる。
-また、PowerShell のエスケープ文字はバックスラッシュではなくバッククォートであるため、二重引用 `"..."` の内側に `\$owner` のような GraphQL 変数や `\"` を書いても PowerShell が解釈し、`Variable reference is not valid` や `SyntaxError: unterminated string literal` を起こす。
-短いワンライナーでは外側を二重引用 `"`、内側を単一引用 `'` にして `"` の剥離を防ぐ。
-`--jq` の複雑な整形や二重引用を含む処理、あるいは `$` や正規表現のバックスラッシュ、バッククォートを含む処理は `<Artifact Directory Path>/scratch/` 配下へ `.py` ファイルとして保存し、`gh ... --json` の出力を `json.loads` で処理する。
-具体的な NG と OK の対比および `scratch/inspect_pr.py` の例は `references/ps51-examples.md` を参照する。
-
-## PowerShell 5.1 の UTF-8 読み取り、Start-Process 引用、.NET 例外
-
-PowerShell 5.1 の `Get-Content` は既定エンコーディングがシステムロケール（日本語環境では cp932）のため、BOM なし UTF-8 を読むときは `Get-Content -Encoding UTF8` または `[System.IO.File]::ReadAllText($path, [System.Text.UTF8Encoding]::new($false))` を使う。
-`Start-Process -ArgumentList` へ空白を含むパス（`C:\Program Files\...` 等）をそのまま渡すと引数分割されるため、要素内を内側ダブルクォートで囲む。
-PowerShell 5.1 の `-Command` 等では `.NET` メソッド（`TcpClient.Connect` 等）が例外を投げても既定では後続文が実行され終了コード 0 になるため、冒頭で `$ErrorActionPreference = 'Stop'` を設定し `try/finally` で後処理と失敗終了を両立させる。
-また、`.NET` メソッド例外は `System.Management.Automation.MethodInvocationException` に包まれるため、リトライや原因種別の判定では `$_.Exception` 単体ではなく `.InnerException` 連鎖を展開して照合する。
-PowerShell 6/7（`pwsh`）配下や混在環境から Windows PowerShell 5.1（`powershell.exe`）を起動すると引き継いだ `PSModulePath` で `Get-Acl` や `Set-Acl` 等のセキュリティモジュール読込が壊れるため、起動直後に既定配置の PS 6/7 パス（独自の 5.1 モジュールパスに `PowerShell` を含む場合やカスタム配置の `pwsh` がある場合は固有パスで絞る）を除去し `$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1` を明示インポートする。
-UTF-8 読み取り、空白パス保護、`.NET` 例外の失敗終了、`PSModulePath` 整理の具体例は `references/ps51-examples.md` を参照する。
-
-## Select-Object -First による上流コマンドの非ゼロ終了
-
-`git diff | Select-Object -First 50` のように上流のネイティブコマンド出力を `Select-Object -First N` で途中打ち切りすると、パイプ閉鎖により上流側が書き込み失敗を起こして終了コード `1` を返すことがある。
-大きな差分を確認するときはパイプで打ち切らず、リポジトリ外（`$env:TEMP` や `<Artifact Directory Path>/scratch/`）の一時 `.patch` ファイルへ書き出してから `read_file`（`StartLine` と `EndLine` 指定）で範囲読み込みし、確認後に削除する。
-
-```powershell
-# NG（パイプ閉鎖により git diff が終了コード 1 を返し得る）
-git diff main..HEAD | Select-Object -First 50
-# OK（一時 .patch ファイルへ書き出して read_file で範囲読み込みし、確認後に Remove-Item $patch）
-$patch = Join-Path $env:TEMP "review.patch"
-git -c core.quotePath=false diff --output="$patch" main..HEAD
-```
-
-## バックスラッシュを含む引数と一時ディレクトリ
-
-`\\.\pipe\<name>` のような named pipe 名や Windows の絶対パスをコマンド列の多段引用の中に書くと、エスケープ処理でバックスラッシュが潰れる。
-対処は、対象の処理を `<Artifact Directory Path>/scratch/` などにスクリプトファイル（`.ps1` や `.py`）として書き出してからそのファイルを実行すること。
-
-```powershell
-# list_pipes.ps1（ファイルに保存してから実行する）
-Get-ChildItem \\.\pipe\ | Where-Object Name -like 'prefix-*'
-```
-
-Git Bash と Windows プロセスを併用する場合、Git Bash では `$TEMP` が `/tmp` 系へ解決され、Windows 側の `%TEMP%`（`C:\Users\<user>\AppData\Local\Temp`）と別の場所を指すことがある。
-一時ファイルをプロセス間で受け渡すときは、`<Artifact Directory Path>/scratch/` やカレントディレクトリ配下など両側から一意に解決できる絶対パスを明示する。
+- `\\.\pipe\<name>` や Windows 絶対パスを多段引用コマンドへ埋め込むとバックスラッシュが潰れるため、`<Artifact Directory Path>/scratch/` へ `.ps1` または `.py` ファイルとして保存してから実行する。
+- Git Bash では `$TEMP` が `/tmp` 系へ解決され Windows 側の `%TEMP%` と一致しないため、プロセス間で一時ファイルを受け渡すときは `<Artifact Directory Path>/scratch/` やカレントディレクトリ配下の絶対パスを明示する。

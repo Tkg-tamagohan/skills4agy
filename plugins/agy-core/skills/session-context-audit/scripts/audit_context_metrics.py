@@ -33,7 +33,7 @@ import run_decisions  # noqa: E402
 
 DEFAULT_APP_DATA_DIR = Path.home() / ".gemini" / "antigravity"
 CLI_NAME = "audit_context_metrics"
-CLI_VERSION = "0.9.0"
+CLI_VERSION = "0.11.0"
 CLI_KIND = "cli"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,

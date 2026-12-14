@@ -150,4 +150,5 @@ Antigravity のプラグイン仕様（builtin スキル `agy-customizations` �
 - [ ] `plugin.json` の `version` を変更の種類に応じて上げた
 - [ ] `README.md` の収録一覧と構成の説明を追随させた
 - [ ] `hooks.json` を変更した場合は構文と参照スクリプトの相対パスを `check_plugin.py` で確認し、`README.md` の構成説明と同期させた
+- [ ] エントリの廃止、統合、移管や規約改訂時は `register-to-skills4agy.md`（日本語役割語とフック種別）、`plugin-authoring/` 補助ガイド 4 ファイル、対象 `plugin.json`（`description` と `suggestedPrompts`）、および `README.md` を横断確認した
 - [ ] `docs/*.md` にチェックリスト付きの計画書を置く場合は `状態: 進行中`、`状態: 完了`、`状態: 中断` の行を付け、全項目完了後に `進行中` のまま残していないか `check_plugin.py` で確認した

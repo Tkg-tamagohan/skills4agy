@@ -38,5 +38,20 @@
         "timeout": 5
       }
     ]
+  },
+  "post-write-guard": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/post_write_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }

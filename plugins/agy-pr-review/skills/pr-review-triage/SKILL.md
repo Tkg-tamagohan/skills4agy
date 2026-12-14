@@ -47,7 +47,7 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 1. 作業を複数セッション（`/boost`、`/swarm`、`/plan` 等）やワーカーへ分けるときは、排他ファイル境界と事前公開 API インターフェースを計画書に明記する。
 2. 有効な再発防止策を 1 件以上回収した場合は、`pr_guardrails.py extract --input pr.json --format brief` の出力を計画書、再開プロンプト、およびワーカーブリーフへ組み込む。
 3. 同一ワーキングツリーで並行実行する後続プロンプトには、未コミット差分を完了とみなさず先行コミットまたは完了連絡を基準とすること、先行未確定の間は非依存タスクのみ進めることを明記する。
-4. Swarm ワーカーのブリーフには作業内容に応じ、`windows-cli-pitfalls`、`verify-file-writes`、`test-conventions` の絶対パス（利用可能なもの）を渡す。
+4. Swarm ワーカーのブリーフには作業内容に応じ、`windows-cli-pitfalls`、`test-conventions` の絶対パス（利用可能なもの）を渡す。
 5. 他セッション完了後の統合検証では、前回検証時刻と変更ファイルの更新時刻または `git diff` を比較し、更新があればデルタを精査して全標準検証コマンドを再実行する。
 6. 実装完了後かつ PR 更新前に、有効な再発防止策がある場合は `pr_ops.py invariant-check --base origin/main --strict-guardrails`（コミット済み差分のみ時は `--committed-only`）を実行し、新差分が過去制約を破っていないか一次検査する。
 
