@@ -6227,7 +6227,8 @@ def _detect_unsafe_raw_devin(
         args = tokens[1:]
         has_cloud = False
         has_prompt_mode = False
-        has_version_or_help = False
+        has_help = False
+        has_version = False
         explicit_model: str | None = None
         disallowed_model: str | None = None
         disallowed_perm_mode: str | None = None
@@ -6240,8 +6241,10 @@ def _detect_unsafe_raw_devin(
             low = tok.lower()
             if low == "--cloud" or low.startswith("--cloud="):
                 has_cloud = True
-            elif low in ("--version", "-v", "--help", "-h") or tok == "-V":
-                has_version_or_help = True
+            elif low in ("--help", "-h"):
+                has_help = True
+            elif low in ("--version", "-v") or tok == "-V":
+                has_version = True
             elif low in ("-p", "--prompt", "--prompt-file") or low.startswith(
                 ("--prompt=", "--prompt-file=", "-p=")
             ):
@@ -6298,7 +6301,8 @@ def _detect_unsafe_raw_devin(
                 "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
             )
         is_readonly_preflight = not has_prompt_mode and (
-            has_version_or_help
+            has_help
+            or (has_version and not positionals)
             or positionals == ["auth", "status"]
             or positionals == ["models", "list"]
         )

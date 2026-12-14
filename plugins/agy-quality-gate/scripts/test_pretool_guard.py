@@ -4470,6 +4470,9 @@ class TestPretoolGuard(unittest.TestCase):
             'devin --model swe-2-max --permission-mode=bypass -p "hello"',
             "devin list",
             "devin.exe list --all",
+            "devin list -v",
+            "devin acp -v",
+            "devin exec -v",
         ]
         for cmd in deny_cmds:
             with self.subTest(deny_cmd=cmd):
@@ -4524,6 +4527,15 @@ class TestPretoolGuard(unittest.TestCase):
                 )
 
         # --cwd 指定時でも --prompt-file / --output-dir は呼び出し元 cwd 基準で境界検査される
+        script_abs = (
+            repo_root
+            / "plugins"
+            / "agy-core"
+            / "skills"
+            / "devin-cli-delegate"
+            / "scripts"
+            / "run_devin_delegate.py"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
             sub_dir = tmp_root / "sub"
@@ -4531,15 +4543,28 @@ class TestPretoolGuard(unittest.TestCase):
             secret_tok = "ghp_" + "A" * 36
             (tmp_root / "leak.txt").write_text(f"token={secret_tok}\n", encoding="utf-8")
             (tmp_root / "ok_prompt.txt").write_text("safe prompt\n", encoding="utf-8")
+            (tmp_root / "scratch").mkdir()
+
+            # 陽性対照: 呼び出し元 cwd に安全なプロンプトと --output-dir があり --cwd sub を併用すると allow
+            cmd_cwd_ok = (
+                f'python "{script_abs}" '
+                "--prompt-file ok_prompt.txt --cwd sub --output-dir scratch/out --dry-run"
+            )
+            res_cwd_ok = pg.evaluate_stage1(cmd_cwd_ok, cwd=str(tmp_root), posix_shell=False)
+            self.assertIsNotNone(res_cwd_ok)
+            assert res_cwd_ok is not None
+            self.assertEqual(res_cwd_ok[0], "allow")
+
+            # 陰性対照: 呼び出し元 cwd の秘密混入プロンプトや symlink scratch は --cwd sub でもすり抜けない
             cmd_cwd_leak = (
-                "python plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py "
+                f'python "{script_abs}" '
                 "--prompt-file leak.txt --cwd sub --dry-run"
             )
             self.assertIsNone(
                 pg.evaluate_stage1(cmd_cwd_leak, cwd=str(tmp_root), posix_shell=False)
             )
             cmd_cwd_symlink = (
-                "python plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py "
+                f'python "{script_abs}" '
                 "--prompt-file ok_prompt.txt --cwd sub --output-dir scratch/out"
             )
             with mock.patch.object(
