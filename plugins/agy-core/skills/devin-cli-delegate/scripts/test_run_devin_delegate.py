@@ -432,6 +432,81 @@ class TestRunDevinDelegate(unittest.TestCase):
             self.assertIn("access denied for test", err_perm)
             self.assertNotIn("Traceback", err_perm)
 
+    def test_rdd_edge_output_dir_empty_nul_and_error_masking(self) -> None:
+        """RDD-EDGE-03: --output-dir の空文字・空白・NUL バイトを拒否し、mkdir 失敗時の秘密値をマスクする。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / "prompt.txt"
+            prompt_file.write_text("safe prompt\n", encoding="utf-8")
+            called = False
+
+            def fake_runner(cmd, **kwargs):
+                nonlocal called
+                called = True
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+            # 空文字列・空白のみ・NUL バイトは通常実行・--dry-run ともに終了コード 2 で拒否
+            invalid_cases = [
+                ["--prompt-file", str(prompt_file), "--cwd", tmp, "--output-dir", ""],
+                ["--prompt-file", str(prompt_file), "--cwd", tmp, "--output-dir", "   "],
+                [
+                    "--prompt-file",
+                    str(prompt_file),
+                    "--cwd",
+                    tmp,
+                    "--output-dir",
+                    f"{tmp}/bad\x00dir",
+                ],
+                [
+                    "--prompt-file",
+                    str(prompt_file),
+                    "--cwd",
+                    tmp,
+                    "--output-dir",
+                    f"{tmp}/bad\x00dir",
+                    "--dry-run",
+                ],
+            ]
+            for argv in invalid_cases:
+                rc, out, err = self._run_cli(argv, runner=fake_runner)
+                self.assertEqual(rc, 2, msg=f"argv={argv}")
+                self.assertEqual(out, "", msg=f"argv={argv}")
+                self.assertFalse(called, msg=f"argv={argv}")
+                self.assertIn("ERROR:", err, msg=f"argv={argv}")
+                self.assertIn("--output-dir", err, msg=f"argv={argv}")
+                self.assertNotIn("Traceback", err, msg=f"argv={argv}")
+
+            # mkdir 失敗例外に環境変数シークレットが含まれても stderr 出力でマスクされる
+            secret_val = "devin_secret_token_987654321"
+            secret_out = Path(tmp) / "masked_dir"
+            orig_mkdir = Path.mkdir
+
+            def failing_mkdir_with_secret(self_path, *args, **kwargs):
+                if self_path == Path(os.path.abspath(str(secret_out))):
+                    raise PermissionError(f"denied with token {secret_val}")
+                return orig_mkdir(self_path, *args, **kwargs)
+
+            with mock.patch.object(
+                Path, "mkdir", autospec=True, side_effect=failing_mkdir_with_secret
+            ):
+                rc_mask, out_mask, err_mask = self._run_cli(
+                    [
+                        "--prompt-file",
+                        str(prompt_file),
+                        "--cwd",
+                        tmp,
+                        "--output-dir",
+                        str(secret_out),
+                    ],
+                    env={"DEVIN_API_KEY": secret_val},
+                    runner=fake_runner,
+                )
+            self.assertEqual(rc_mask, 2)
+            self.assertEqual(out_mask, "")
+            self.assertFalse(called)
+            self.assertNotIn(secret_val, err_mask)
+            self.assertIn("[REDACTED]", err_mask)
+            self.assertNotIn("Traceback", err_mask)
+
 
 if __name__ == "__main__":
     unittest.main()

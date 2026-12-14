@@ -317,15 +317,22 @@ def _validate_inputs(
 
     output_dir: Path | None = None
     if output_dir_raw is not None:
-        out_candidate = Path(output_dir_raw)
-        if _has_reparse_in_path(out_candidate):
+        if not output_dir_raw.strip():
+            errors.append("--output-dir に空文字列または空白のみは指定できません。")
+        elif "\x00" in output_dir_raw:
             errors.append(
-                f"--output-dir にシンボリックリンクまたはリパースポイントを含めることはできません: {out_candidate}"
+                "--output-dir に不正な制御文字（NUL）を含めることはできません。"
             )
-        elif out_candidate.exists() and not out_candidate.is_dir():
-            errors.append(f"--output-dir がディレクトリではありません: {out_candidate}")
         else:
-            output_dir = Path(os.path.abspath(str(out_candidate)))
+            out_candidate = Path(output_dir_raw)
+            if _has_reparse_in_path(out_candidate):
+                errors.append(
+                    f"--output-dir にシンボリックリンクまたはリパースポイントを含めることはできません: {out_candidate}"
+                )
+            elif out_candidate.exists() and not out_candidate.is_dir():
+                errors.append(f"--output-dir がディレクトリではありません: {out_candidate}")
+            else:
+                output_dir = Path(os.path.abspath(str(out_candidate)))
 
     validated_prompts: list[tuple[Path, int]] = []
     for raw_pf in prompt_files_raw:
@@ -629,9 +636,10 @@ def main(
     if output_dir is not None:
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
+            err_detail = _sanitize_stderr_summary(f"{output_dir}: {exc}", environ)
             print(
-                f"[{CLI_NAME}] ERROR: --output-dir の作成に失敗しました ({output_dir}): {exc}",
+                f"[{CLI_NAME}] ERROR: --output-dir の作成に失敗しました ({err_detail})",
                 file=sys.stderr,
             )
             return 2
