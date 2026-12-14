@@ -1688,6 +1688,397 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             )
             self.assertEqual(coupling["cross_skill_imports"], [])
 
+    def test_asw_bp_01_boilerplate_ratio_boundaries(self) -> None:
+        """ASW-BP-01: ボイラープレート比率 >= 0.20 かつ >= 400 文字でタグ付与、未満境界は非付与。"""
+        now_dt = asw.parse_iso_datetime("2026-12-14T00:00:00Z")
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            skills_root = repo / "plugins" / "agy-core" / "skills"
+
+            # 1) 超過（boilerplate >= 400 かつ ratio >= 0.20）-> タグ付与
+            over_dir = skills_root / "over-skill"
+            over_dir.mkdir(parents=True)
+            (over_dir / "SKILL.md").write_text(
+                "---\nname: over-skill\ndescription: 超過テスト。\n---\n"
+                "# 見出し\n\n" + ("本文です。" * 40) + "\n\n"
+                "## 責任範囲の境界\n\n" + ("境界の説明です。" * 35) + "\n\n"
+                "## 原則\n\n" + ("原則の繰り返しです。" * 25) + "\n",
+                encoding="utf-8",
+            )
+            inv_over = asw._collect_single_skill(
+                over_dir,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/over-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            assert inv_over is not None
+            self.assertGreaterEqual(inv_over.boilerplate_chars, 400)
+            self.assertGreaterEqual(inv_over.boilerplate_ratio, 0.20)
+            tags_over = asw._assign_skill_tags(
+                inv_over, asw.UsageCounter(), usage_complete=True, usage_unavailable=False
+            )
+            self.assertIn("high_boilerplate_ratio", tags_over)
+
+            # 2) ratio >= 0.20 だが boilerplate_chars < 400 -> 非付与
+            short_dir = skills_root / "short-skill"
+            short_dir.mkdir(parents=True)
+            (short_dir / "SKILL.md").write_text(
+                "---\nname: short-skill\ndescription: 短文テスト。\n---\n"
+                "# 見出し\n短い本文。\n\n## 責任範囲の境界\n" + ("あ" * 100) + "\n",
+                encoding="utf-8",
+            )
+            inv_short = asw._collect_single_skill(
+                short_dir,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/short-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            assert inv_short is not None
+            self.assertLess(inv_short.boilerplate_chars, 400)
+            tags_short = asw._assign_skill_tags(
+                inv_short, asw.UsageCounter(), usage_complete=True, usage_unavailable=False
+            )
+            self.assertNotIn("high_boilerplate_ratio", tags_short)
+
+            # 3) boilerplate_chars >= 400 だが ratio < 0.20 -> 非付与
+            long_dir = skills_root / "long-skill"
+            long_dir.mkdir(parents=True)
+            (long_dir / "SKILL.md").write_text(
+                "---\nname: long-skill\ndescription: 長文テスト。\n---\n"
+                "# 見出し\n\n" + ("本体の手順。" * 500) + "\n\n"
+                "## 責任範囲の境界\n\n" + ("境界の説明。" * 75) + "\n",
+                encoding="utf-8",
+            )
+            inv_long = asw._collect_single_skill(
+                long_dir,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/long-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            assert inv_long is not None
+            self.assertGreaterEqual(inv_long.boilerplate_chars, 400)
+            self.assertLess(inv_long.boilerplate_ratio, 0.20)
+            tags_long = asw._assign_skill_tags(
+                inv_long, asw.UsageCounter(), usage_complete=True, usage_unavailable=False
+            )
+            self.assertNotIn("high_boilerplate_ratio", tags_long)
+
+    def test_asw_bp_02_orthogonal_delegation_and_adjacent_exceptions(self) -> None:
+        """ASW-BP-02: 直交リスト検出と session-handoff 系の隣接例外を検証する。"""
+        now_dt = asw.parse_iso_datetime("2026-12-14T00:00:00Z")
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            skills_root = repo / "plugins" / "agy-core" / "skills"
+
+            bad_dir = skills_root / "sample-skill"
+            bad_dir.mkdir(parents=True)
+            (bad_dir / "SKILL.md").write_text(
+                "---\nname: sample-skill\ndescription: テスト。\n---\n"
+                "# 見出し\n\n## 責任範囲の境界\n"
+                "- Windows 罠は `windows-cli-pitfalls` に委ねる。\n"
+                "- 文体は `japanese-tech-writing` に委ねる。\n",
+                encoding="utf-8",
+            )
+            inv_bad = asw._collect_single_skill(
+                bad_dir,
+                repo_root=repo,
+                git_rel_path="plugins/agy-core/skills/sample-skill",
+                now_dt=now_dt,
+                use_git=False,
+            )
+            assert inv_bad is not None
+            self.assertEqual(
+                inv_bad.orthogonal_delegation_hits,
+                ["japanese-tech-writing", "windows-cli-pitfalls"],
+            )
+            tags_bad = asw._assign_skill_tags(
+                inv_bad, asw.UsageCounter(), usage_complete=True, usage_unavailable=False
+            )
+            self.assertIn("orthogonal_delegation_boilerplate", tags_bad)
+
+            # 隣接例外: session-handoff ⇄ session-phase-split および session-context-audit ⇄ session-handoff
+            sh_dir = skills_root / "session-handoff"
+            sh_dir.mkdir(parents=True)
+            (sh_dir / "SKILL.md").write_text(
+                "---\nname: session-handoff\ndescription: 引き継ぎ。\n---\n"
+                "# 見出し\n\n## 責任範囲の境界\n"
+                "- 移行判断は `session-phase-split` に委ねる。\n",
+                encoding="utf-8",
+            )
+            sca_dir = skills_root / "session-context-audit"
+            sca_dir.mkdir(parents=True)
+            (sca_dir / "SKILL.md").write_text(
+                "---\nname: session-context-audit\ndescription: 監査。\n---\n"
+                "# 見出し\n\n## 責任範囲の境界\n"
+                "- 引き継ぎは `session-handoff` に委ねる。\n",
+                encoding="utf-8",
+            )
+            for sdir, rel in (
+                (sh_dir, "plugins/agy-core/skills/session-handoff"),
+                (sca_dir, "plugins/agy-core/skills/session-context-audit"),
+            ):
+                inv_ok = asw._collect_single_skill(
+                    sdir, repo_root=repo, git_rel_path=rel, now_dt=now_dt, use_git=False
+                )
+                assert inv_ok is not None
+                self.assertEqual(inv_ok.orthogonal_delegation_hits, [])
+                tags_ok = asw._assign_skill_tags(
+                    inv_ok, asw.UsageCounter(), usage_complete=True, usage_unavailable=False
+                )
+                self.assertNotIn("orthogonal_delegation_boilerplate", tags_ok)
+
+    def test_asw_bp_03_and_04_hook_rule_overlap_enabled_vs_disabled(self) -> None:
+        """ASW-BP-03/04: enabled: true フック重複ヒント検出と enabled: false フック非検出を検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            core = repo / "plugins" / "agy-core"
+            qg = repo / "plugins" / "agy-quality-gate"
+            (core / "rules").mkdir(parents=True)
+            (qg / "scripts").mkdir(parents=True)
+            (core / "plugin.json").write_text(
+                json.dumps({"name": "agy-core", "version": "0.1.0", "description": "core"}),
+                encoding="utf-8",
+            )
+            (qg / "plugin.json").write_text(
+                json.dumps({"name": "agy-quality-gate", "version": "0.1.0", "description": "qg"}),
+                encoding="utf-8",
+            )
+            (core / "rules" / "AGENTS.md").write_text(
+                "# AGENTS\n\n- 200 行超の全文読込は禁止。\n- git reset --hard は事前確認。\n- U+FFFD を検査する。\n",
+                encoding="utf-8",
+            )
+            (qg / "hooks.json").write_text(
+                json.dumps(
+                    {
+                        "read-file-guard": {
+                            "enabled": True,
+                            "PreToolUse": [
+                                {
+                                    "matcher": "read_file",
+                                    "hooks": [{"type": "command", "command": "python scripts/read_file_guard.py", "timeout": 5}],
+                                }
+                            ],
+                        },
+                        "post-write-guard": {
+                            "enabled": False,
+                            "PostToolUse": [
+                                {
+                                    "matcher": "write_file|edit_file",
+                                    "hooks": [{"type": "command", "command": "python scripts/post_write_guard.py", "timeout": 5}],
+                                }
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = asw.analyze_coupling_and_hooks(
+                repo, [], pretool_fallback_7d=0, pretool_fallback_28d=0
+            )
+            hints = res["hook_rule_overlap_hints"]
+            # ASW-BP-03: enabled: true の read_file_guard.py は検出
+            self.assertEqual(len(hints), 1)
+            self.assertEqual(hints[0]["script"], "read_file_guard.py")
+            self.assertEqual(hints[0]["line"], 3)
+            self.assertEqual(hints[0]["keyword"], "200 行")
+            # ASW-BP-04: enabled: false の post_write_guard.py は非検出
+            self.assertFalse(any(h["script"] == "post_write_guard.py" for h in hints))
+
+    def test_asw_bp_05_and_06_markdown_report_and_exit_code_zero(self) -> None:
+        """ASW-BP-05/06: Markdown レポート出力（## フック重複点検ヒント）と警告時の終了コード 0 維持を検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            core = repo / "plugins" / "agy-core"
+            qg = repo / "plugins" / "agy-quality-gate"
+            (core / "rules").mkdir(parents=True)
+            (core / "skills" / "demo-skill").mkdir(parents=True)
+            qg.mkdir(parents=True)
+            (core / "plugin.json").write_text(
+                json.dumps({"name": "agy-core", "version": "0.1.0", "description": "core"}),
+                encoding="utf-8",
+            )
+            (qg / "plugin.json").write_text(
+                json.dumps({"name": "agy-quality-gate", "version": "0.1.0", "description": "qg"}),
+                encoding="utf-8",
+            )
+            (core / "rules" / "AGENTS.md").write_text(
+                "# AGENTS\n- 競合マーカーを目視確認する。\n", encoding="utf-8"
+            )
+            (core / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: デモ。\n---\n"
+                "# デモ\n\n## 責任範囲の境界\n"
+                "- `windows-cli-pitfalls` に委ねる。\n" + ("定型説明。" * 90) + "\n",
+                encoding="utf-8",
+            )
+            (qg / "hooks.json").write_text(
+                json.dumps(
+                    {
+                        "post-write-guard": {
+                            "enabled": True,
+                            "PostToolUse": [
+                                {
+                                    "matcher": "write_file|edit_file",
+                                    "hooks": [{"type": "command", "command": "python scripts/post_write_guard.py", "timeout": 5}],
+                                }
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                rc = asw.main(
+                    [
+                        "--repo",
+                        str(repo),
+                        "--prod-root",
+                        str(repo),
+                        "--app-data-dir",
+                        str(repo / "no_app_data"),
+                        "--no-git",
+                        "--format",
+                        "markdown",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            md = out_buf.getvalue()
+            self.assertIn("## フック重複点検ヒント", md)
+            self.assertIn("post_write_guard.py", md)
+            self.assertIn("high_boilerplate_ratio", md)
+            self.assertIn("orthogonal_delegation_boilerplate", md)
+
+    def test_asw_bp_07_aux_guides_stale_identifier_and_obsolete_convention(self) -> None:
+        """ASW-BP-07: 補助ガイドと register-to-skills4agy.md の旧規約・未登録識別子を検出する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            pa_dir = repo / "plugins" / "agy-core" / "skills" / "plugin-authoring"
+            rules_dir = repo / "plugins" / "agy-core" / "rules"
+            pa_dir.mkdir(parents=True)
+            rules_dir.mkdir(parents=True)
+            (repo / "plugins" / "agy-core" / "plugin.json").write_text(
+                json.dumps({"name": "agy-core", "version": "0.1.0", "description": "core"}),
+                encoding="utf-8",
+            )
+            (pa_dir / "SKILL.md").write_text(
+                "---\nname: plugin-authoring\ndescription: 保守。\n---\n# 見出し\n",
+                encoding="utf-8",
+            )
+            (pa_dir / "guidelines.md").write_text(
+                "# 指針\n必要なら `## 原則` を置く。\n旧ルール `verify-file-writes` を参照する。\n"
+                "直交スキルへの委譲文を本文に書く。\n",
+                encoding="utf-8",
+            )
+            (pa_dir / "skill-template.md").write_text(
+                "# テンプレ\n\n## 原則\n\n- 箇条\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "register-to-skills4agy.md").write_text(
+                "---\ntrigger: model_decision\ndescription: 登録。\n---\n"
+                "- `external-agent-devin` を含む。\n",
+                encoding="utf-8",
+            )
+            blind = asw.check_doc_hygiene_blind_spots(repo)
+            stale = blind["aux_guide_stale_refs"]
+            details = {(item["file"], item["kind"], item["detail"]) for item in stale}
+            self.assertIn(
+                (
+                    "plugins/agy-core/skills/plugin-authoring/guidelines.md",
+                    "unregistered_identifier",
+                    "verify-file-writes",
+                ),
+                details,
+            )
+            self.assertIn(
+                (
+                    "plugins/agy-core/skills/plugin-authoring/guidelines.md",
+                    "obsolete_convention",
+                    "既定見出し ## 原則",
+                ),
+                details,
+            )
+            self.assertIn(
+                (
+                    "plugins/agy-core/skills/plugin-authoring/guidelines.md",
+                    "obsolete_convention",
+                    "直交委譲の本文記載推奨",
+                ),
+                details,
+            )
+            self.assertIn(
+                (
+                    "plugins/agy-core/skills/plugin-authoring/skill-template.md",
+                    "obsolete_convention",
+                    "既定見出し ## 原則",
+                ),
+                details,
+            )
+            self.assertIn(
+                (
+                    "plugins/agy-core/rules/register-to-skills4agy.md",
+                    "unregistered_identifier",
+                    "external-agent-devin",
+                ),
+                details,
+            )
+
+    def test_asw_bp_08_plugin_json_stale_identifier_residue(self) -> None:
+        """ASW-BP-08: plugin.json（description / suggestedPrompts）の未登録識別子残留を検出する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            p_dir = repo / "plugins" / "agy-core"
+            (p_dir / "skills" / "plugin-authoring").mkdir(parents=True)
+            (p_dir / "skills" / "plugin-authoring" / "SKILL.md").write_text(
+                "---\nname: plugin-authoring\ndescription: 保守。\n---\n# 見出し\n",
+                encoding="utf-8",
+            )
+            (p_dir / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "name": "agy-core",
+                        "version": "0.1.0",
+                        "description": "廃止済みの verify-file-writes と plugin-authoring を含む説明",
+                        "suggestedPrompts": [
+                            "廃止された codebase-contract-extract を実行してください"
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            blind = asw.check_doc_hygiene_blind_spots(repo)
+            pj_stale = blind["plugin_json_stale_refs"]
+            found = {(item["field"], item["identifier"]) for item in pj_stale}
+            self.assertEqual(
+                found,
+                {
+                    ("description", "verify-file-writes"),
+                    ("suggestedPrompts[0]", "codebase-contract-extract"),
+                },
+            )
+
+    def test_asw_bp_edge_fenced_headings_ignored_in_boilerplate_metrics(self) -> None:
+        """フェンスコードブロック内の ## 原則 見出しをボイラープレートとして誤加算しない。"""
+        doc = (
+            "---\n"
+            "name: sample-skill\n"
+            "description: テスト用スキル。\n"
+            "---\n\n"
+            "# 見出し\n\n"
+            "## 手順\n\n"
+            "```markdown\n"
+            "## 原則\n\n"
+            + ("あ" * 500)
+            + "\n```\n\n"
+            "通常本文テキスト。\n"
+        )
+        _, bp_chars, bp_ratio = asw._compute_boilerplate_metrics(doc)
+        self.assertEqual(bp_chars, 0)
+        self.assertEqual(bp_ratio, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

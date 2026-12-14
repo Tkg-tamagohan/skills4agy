@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "run_devin_delegate",
+  "version": "0.11.0",
+  "kind": "cli",
+  "root_flags": [
+    "--cli-schema",
+    "--cwd",
+    "--dry-run",
+    "--format",
+    "--help",
+    "--max-prompt-chars",
+    "--max-workers",
+    "--model",
+    "--output-dir",
+    "--prompt-file",
+    "--respect-workspace-trust-false",
+    "--timeout",
+    "--version"
+  ],
+  "subcommands": {}
+}

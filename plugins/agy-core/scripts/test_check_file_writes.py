@@ -178,6 +178,24 @@ class TestCheckFileWrites(unittest.TestCase):
             self.assertEqual([f["line"] for f in result["findings"]], [1, 3, 5])
             self.assertTrue(all(f["kind"] == "conflict_marker" for f in result["findings"]))
 
+    def test_cfw_12_ignores_markdown_setext_heading_underline_and_detects_standalone_start_end(
+        self,
+    ) -> None:
+        """CFW-12: Setext 見出し下線（単独 =======）は誤検出せず、単独 <<<<<<< / >>>>>>> は検出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            setext = Path(tmp) / "setext.md"
+            setext.write_text("Title\n" + "=" * 7 + "\n本文\n", encoding="utf-8")
+            res_ok = cfw.check_paths([setext])
+            self.assertEqual(res_ok["status"], "pass")
+            self.assertEqual(res_ok["findings"], [])
+
+            solo = Path(tmp) / "solo.md"
+            solo.write_text("<" * 7 + " HEAD\nbody\n", encoding="utf-8")
+            res_ng = cfw.check_paths([solo])
+            self.assertEqual(res_ng["status"], "fail")
+            self.assertEqual([f["line"] for f in res_ng["findings"]], [1])
+            self.assertEqual(res_ng["findings"][0]["kind"], "conflict_marker")
+
 
 if __name__ == "__main__":
     unittest.main()

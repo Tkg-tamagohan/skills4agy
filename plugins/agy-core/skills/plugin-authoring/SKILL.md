@@ -49,6 +49,11 @@ description: skills4agy の 5 プラグインへのルールやスキル追加�
 
 統合や分離を判断するときも `guidelines.md` の基準に従う。
 改名や移動を含む変更では、README、他ファイルからの参照、および該当する `plugins/<plugin>/plugin.json` のバージョンをあわせて更新する。
+スキルまたはルールの廃止、統合、移管、または `guidelines.md` の規約改訂を行うときは、英語識別子の `rg` 検索に加えて次の 3 領域を横断目視確認する。
+
+- `plugins/agy-core/rules/register-to-skills4agy.md` の機能別 5 プラグイン振り分け基準（日本語の役割語およびフック種別の表記を含む）
+- `plugins/agy-core/skills/plugin-authoring/` 配下の補助ガイド 4 ファイル（`guidelines.md`、`weekly-audit-guide.md`、`skill-template.md`、`rule-template.md`）
+- 変更対象プラグインの `plugin.json`（`description` と `suggestedPrompts`）およびルート `README.md`
 
 ### コンテキスト制御ルール改訂時の PDCA 判定チェックリスト（任意）
 

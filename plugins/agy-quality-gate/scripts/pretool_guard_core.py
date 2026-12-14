@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.15.0"
+CLI_VERSION = "0.16.0"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -139,9 +139,13 @@ TRUSTED_PLUGIN_SCRIPTS = frozenset(
         "plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py",
         "plugins/agy-core/skills/session-log-search/scripts/search_session_logs.py",
         "plugins/agy-core/skills/session-context-audit/scripts/audit_context_metrics.py",
+        "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py",
     }
 )
 TRUSTED_SCRIPT_DIR_OPTS: dict[str, frozenset[str]] = {
+    "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py": frozenset(
+        {"--cwd", "--output-dir"}
+    ),
     "plugins/agy-core/skills/plugin-authoring/scripts/audit_skills_weekly.py": frozenset(
         {"--repo", "--prod-root", "--app-data-dir"}
     ),
@@ -4356,6 +4360,7 @@ def _is_trusted_plugin_script(
         "--backlog",
         "--transcript",
         "--plans-json",
+        "--prompt-file",
     }
     dir_opts = TRUSTED_SCRIPT_DIR_OPTS.get(rel_posix, frozenset())
     is_drift_screen = (
@@ -4514,6 +4519,15 @@ def _is_trusted_plugin_script(
             )
             if dir_cand is None:
                 return False
+            if (
+                rel_posix
+                == "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py"
+                and opt_name == "--output-dir"
+            ):
+                if not _is_safe_temp_output_path(
+                    opt_val or "", cwd=effective_script_cwd
+                ):
+                    return False
             if rel_posix in PLUGIN_AUTHORING_ROOT_SCRIPTS:
                 try:
                     real_dir_cand = Path(os.path.realpath(dir_cand))
@@ -6141,6 +6155,451 @@ POWERSHELL_UTF16_REDIRECT_REASON = (
     '`encoding="utf-8"` 書込を使用してください'
 )
 
+DEVIN_ALLOWED_MODELS: frozenset[str] = frozenset(
+    {"swe-2-medium", "swe-2-high", "swe-2-max"}
+)
+DEVIN_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--model",
+        "-m",
+        "--prompt",
+        "-p",
+        "--prompt-file",
+        "--permission-mode",
+        "--respect-workspace-trust",
+        "--format",
+        "--cwd",
+    }
+)
+
+PS51_KNOWN_NATIVE_COMMANDS: frozenset[str] = frozenset(
+    {
+        "python",
+        "python3",
+        "git",
+        "rg",
+        "gh",
+        "node",
+        "npm",
+        "cargo",
+        "curl.exe",
+        "devin",
+    }
+)
+PS51_BOM_CMDLETS: frozenset[str] = frozenset({"set-content", "out-file", "add-content"})
+PS51_SELECT_CMDLETS: frozenset[str] = frozenset({"select-object", "select"})
+PS51_CURL_REASON = (
+    "PowerShell 5.1 の curl は Invoke-WebRequest エイリアスです。curl.exe を使用してください"
+)
+PS51_TILDE_REASON = (
+    'PowerShell は外部コマンド引数の ~/ を展開しません。"$HOME/..." を使用してください'
+)
+PS51_SELECT_FIRST_REASON = (
+    "ネイティブコマンド出力への Select-Object -First は終了コード 1 を誘発します。"
+    "コマンド側の件数制限オプション（-n / -m 等）を使用してください"
+)
+PS51_UTF8_BOM_REASON = (
+    "PowerShell 5.1 の -Encoding UTF8 は BOM 付き UTF-8 を出力します。"
+    'Python の encoding="utf-8" または [IO.File]::WriteAllText(..., [Text.UTF8Encoding]::new($false)) を使用してください'
+)
+PS51_GH_BODY_REASON = (
+    "gh pr の --body へ日本語やバッククォートを直渡しすると PowerShell で破損します。"
+    "UTF-8 ファイルへ書いて --body-file を使用してください"
+)
+
+
+def _detect_unsafe_raw_devin(
+    segments: list[list[str]], *, posix_shell: bool = False
+) -> str | None:
+    """生の devin コマンドに対する危険・課金リスク指定を検知し 1 行理由を返す。"""
+    for tokens in segments:
+        if not tokens:
+            continue
+        if _command_basename(tokens[0], posix_shell=posix_shell) != "devin":
+            continue
+        args = tokens[1:]
+        has_cloud = False
+        has_prompt_mode = False
+        disallowed_model: str | None = None
+        first_positional: str | None = None
+
+        i = 0
+        n = len(args)
+        while i < n:
+            tok = args[i]
+            low = tok.lower()
+            if low == "--cloud" or low.startswith("--cloud="):
+                has_cloud = True
+            elif low in ("-p", "--prompt", "--prompt-file") or low.startswith(
+                ("--prompt=", "--prompt-file=")
+            ):
+                has_prompt_mode = True
+                if low in ("--prompt", "--prompt-file") and i + 1 < n:
+                    i += 1
+            elif low.startswith(("--model=", "-m=")):
+                val = tok.split("=", 1)[1].strip()
+                if val not in DEVIN_ALLOWED_MODELS:
+                    disallowed_model = val or "(empty)"
+            elif low in ("--model", "-m"):
+                val = args[i + 1].strip() if i + 1 < n else ""
+                if i + 1 < n:
+                    i += 1
+                if val not in DEVIN_ALLOWED_MODELS:
+                    disallowed_model = val or "(empty)"
+            elif tok.startswith("-"):
+                if low in DEVIN_VALUE_FLAGS and "=" not in tok and i + 1 < n:
+                    i += 1
+            else:
+                if first_positional is None:
+                    first_positional = low
+            i += 1
+
+        if has_cloud and has_prompt_mode:
+            return (
+                "生 devin コマンドでの --cloud と非対話プロンプト併用は課金リスクのため禁止です。"
+                "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
+            )
+        if disallowed_model is not None:
+            return (
+                f"生 devin コマンドの非許可モデル（{disallowed_model}）を遮断しました。"
+                "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
+            )
+        if first_positional == "list" and not has_prompt_mode:
+            return (
+                "devin list は非対話シェルで入力待ちハングを起こすため禁止です。"
+                "事前確認は devin auth status / devin models list、委任は run_devin_delegate.py を使用してください"
+            )
+    return None
+
+
+def _split_ps51_pipelines(command: str, *, posix_shell: bool) -> list[list[str]]:
+    """引用符と # コメントを尊重し、トップレベル文ごとのパイプライン配列を返す。"""
+    pipelines: list[list[str]] = []
+    cur_pipeline: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+
+    def flush_stage() -> None:
+        seg = "".join(buf).strip()
+        buf.clear()
+        if seg:
+            cur_pipeline.append(seg)
+
+    def flush_pipeline() -> None:
+        flush_stage()
+        if cur_pipeline:
+            pipelines.append(list(cur_pipeline))
+            cur_pipeline.clear()
+
+    while i < n:
+        ch = command[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                if not posix_shell and i + 1 < n and command[i + 1] == "'":
+                    buf.append(command[i + 1])
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == "`" and not posix_shell and i + 1 < n:
+                buf.append(command[i + 1])
+                i += 2
+                continue
+            if ch == "\\" and posix_shell and i + 1 < n:
+                buf.append(command[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        if ch == "`" and not posix_shell and i + 1 < n:
+            if command[i + 1] in ("\r", "\n"):
+                i += 2
+                if i < n and command[i - 1] == "\r" and command[i] == "\n":
+                    i += 1
+                buf.append(" ")
+                continue
+            buf.append(ch)
+            buf.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "\\" and posix_shell and i + 1 < n:
+            buf.append(ch)
+            buf.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or command[i - 1] in " \t\r\n;|&("):
+            nl = command.find("\n", i)
+            if nl == -1:
+                break
+            flush_pipeline()
+            i = nl + 1
+            continue
+        if ch in (";", "\n", "\r"):
+            flush_pipeline()
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and command[i + 1] == "&":
+            flush_pipeline()
+            i += 2
+            continue
+        if ch == "|":
+            if i + 1 < n and command[i + 1] == "|":
+                flush_pipeline()
+                i += 2
+                continue
+            flush_stage()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+
+    flush_pipeline()
+    return pipelines
+
+
+def _tokenize_ps51_stage(stage: str) -> list[tuple[str, str, str]]:
+    """ステージ文字列を (raw_token, decoded_token, quote_kind) のリストへ分解する。
+
+    quote_kind は 'none' | 'single' | 'double' | 'mixed'。
+    """
+    tokens: list[tuple[str, str, str]] = []
+    raw_buf: list[str] = []
+    dec_buf: list[str] = []
+    quote_kind: str | None = None
+    in_token = False
+    active_quote: str | None = None
+    i = 0
+    n = len(stage)
+
+    def mark_quote(kind: str) -> None:
+        nonlocal quote_kind
+        if quote_kind is None:
+            quote_kind = kind
+        elif quote_kind != kind:
+            quote_kind = "mixed"
+
+    while i < n:
+        ch = stage[i]
+        if active_quote is not None:
+            raw_buf.append(ch)
+            if active_quote == "'":
+                if ch == "'":
+                    if i + 1 < n and stage[i + 1] == "'":
+                        raw_buf.append("'")
+                        dec_buf.append("'")
+                        i += 2
+                        continue
+                    active_quote = None
+                else:
+                    dec_buf.append(ch)
+            else:
+                if ch == "`" and i + 1 < n:
+                    raw_buf.append(stage[i + 1])
+                    dec_buf.append(ch)
+                    dec_buf.append(stage[i + 1])
+                    i += 2
+                    continue
+                if ch == '"':
+                    active_quote = None
+                else:
+                    dec_buf.append(ch)
+            i += 1
+            continue
+
+        if ch.isspace():
+            if in_token:
+                tokens.append(("".join(raw_buf), "".join(dec_buf), quote_kind or "none"))
+                raw_buf.clear()
+                dec_buf.clear()
+                quote_kind = None
+                in_token = False
+            i += 1
+            continue
+
+        in_token = True
+        if ch == "'":
+            active_quote = "'"
+            mark_quote("single")
+            raw_buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            active_quote = '"'
+            mark_quote("double")
+            raw_buf.append(ch)
+            i += 1
+            continue
+        if ch == "`" and i + 1 < n:
+            mark_quote("none")
+            raw_buf.append(ch)
+            raw_buf.append(stage[i + 1])
+            dec_buf.append(ch)
+            dec_buf.append(stage[i + 1])
+            i += 2
+            continue
+        mark_quote("none")
+        raw_buf.append(ch)
+        dec_buf.append(ch)
+        i += 1
+
+    if in_token:
+        tokens.append(("".join(raw_buf), "".join(dec_buf), quote_kind or "none"))
+    return tokens
+
+
+def _ps51_stage_head(tokens: list[tuple[str, str, str]]) -> tuple[str, list[tuple[str, str, str]]]:
+    """先頭の & 演算子を剥がし、(小文字コマンドベース名, 残りトークン) を返す。"""
+    idx = 0
+    while idx < len(tokens) and tokens[idx][1] == "&" and tokens[idx][2] == "none":
+        idx += 1
+    if idx >= len(tokens):
+        return ("", [])
+    head_dec = tokens[idx][1]
+    base = head_dec.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return (base, tokens[idx + 1 :])
+
+
+def _is_ps51_known_native(head_base: str) -> bool:
+    if not head_base:
+        return False
+    if head_base in PS51_KNOWN_NATIVE_COMMANDS:
+        return True
+    if head_base.endswith(".exe") and head_base[:-4] in PS51_KNOWN_NATIVE_COMMANDS:
+        return True
+    return False
+
+
+def _token_has_unexpanded_tilde(raw: str, decoded: str, quote_kind: str) -> bool:
+    if quote_kind in ("none", "single") and decoded.startswith(("~/", "~\\")):
+        return True
+    if "=" in raw and not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", decoded):
+        _, raw_rhs = raw.split("=", 1)
+        if raw_rhs.startswith(("~/", "~\\")):
+            return True
+        if len(raw_rhs) >= 2 and raw_rhs[0] == "'" and raw_rhs[-1] == "'":
+            inner = raw_rhs[1:-1].replace("''", "'")
+            if inner.startswith(("~/", "~\\")):
+                return True
+    return False
+
+
+def _detect_powershell_51_traps(
+    command: str, *, posix_shell: bool = False
+) -> str | None:
+    """PowerShell 5.1 定型罠（パターン 1, 2, 3, 4b, 5）を検知し 1 行理由を返す。"""
+    if posix_shell and not POWERSHELL_SYNTAX_HINT_RE.search(command):
+        return None
+
+    pipelines = _split_ps51_pipelines(command, posix_shell=posix_shell)
+    for pipeline in pipelines:
+        parsed_stages: list[tuple[str, list[tuple[str, str, str]]]] = []
+        for stage in pipeline:
+            toks = _tokenize_ps51_stage(stage)
+            if not toks:
+                continue
+            head_base, rest = _ps51_stage_head(toks)
+            if not head_base:
+                continue
+            parsed_stages.append((head_base, rest))
+
+        for stage_idx, (head_base, rest) in enumerate(parsed_stages):
+            # パターン 1: 裸の curl エイリアス（.exe なし、pwsh 明示呼出内は head_base="pwsh" で自動除外）
+            if head_base == "curl":
+                return PS51_CURL_REASON
+
+            # パターン 2: 既知ネイティブ外部コマンド引数の未展開 ~/
+            if _is_ps51_known_native(head_base):
+                for raw_tok, dec, qkind in rest:
+                    if _token_has_unexpanded_tilde(raw_tok, dec, qkind):
+                        return PS51_TILDE_REASON
+
+            # パターン 3: ネイティブコマンド出力への Select-Object -First
+            if stage_idx > 0 and head_base in PS51_SELECT_CMDLETS:
+                prev_head = parsed_stages[stage_idx - 1][0]
+                if _is_ps51_known_native(prev_head):
+                    for _, dec, _ in rest:
+                        low_arg = dec.lower()
+                        if low_arg == "-first" or low_arg.startswith("-first:"):
+                            return PS51_SELECT_FIRST_REASON
+
+            # パターン 4b: Set-Content / Out-File / Add-Content の -Encoding UTF8
+            if head_base in PS51_BOM_CMDLETS:
+                r_idx = 0
+                r_len = len(rest)
+                while r_idx < r_len:
+                    _, dec, _ = rest[r_idx]
+                    low_arg = dec.lower()
+                    if low_arg == "-encoding" and r_idx + 1 < r_len:
+                        enc_val = rest[r_idx + 1][1].strip("'\"").lower()
+                        if enc_val == "utf8":
+                            return PS51_UTF8_BOM_REASON
+                        r_idx += 2
+                        continue
+                    if low_arg.startswith("-encoding:"):
+                        enc_val = low_arg.split(":", 1)[1].strip("'\"")
+                        if enc_val == "utf8":
+                            return PS51_UTF8_BOM_REASON
+                    r_idx += 1
+
+            # パターン 5: gh pr create/edit/comment の非 ASCII / バッククォート直渡し --body / -b
+            if head_base in ("gh", "gh.exe") and len(rest) >= 2:
+                if rest[0][1].lower() == "pr" and rest[1][1].lower() in (
+                    "create",
+                    "edit",
+                    "comment",
+                ):
+                    g_idx = 2
+                    g_len = len(rest)
+                    while g_idx < g_len:
+                        raw_t, dec_t, _ = rest[g_idx]
+                        body_val: str | None = None
+                        body_raw: str | None = None
+                        if dec_t in ("--body", "-b") and g_idx + 1 < g_len:
+                            body_raw = rest[g_idx + 1][0]
+                            body_val = rest[g_idx + 1][1]
+                            g_idx += 2
+                        elif dec_t.startswith("--body="):
+                            body_val = dec_t.split("=", 1)[1]
+                            body_raw = raw_t.split("=", 1)[1] if "=" in raw_t else body_val
+                            g_idx += 1
+                        elif dec_t.startswith("-b="):
+                            body_val = dec_t.split("=", 1)[1]
+                            body_raw = raw_t.split("=", 1)[1] if "=" in raw_t else body_val
+                            g_idx += 1
+                        else:
+                            g_idx += 1
+                            continue
+
+                        if body_val is not None:
+                            has_non_ascii = any(ord(ch) > 127 for ch in body_val)
+                            has_backtick = "`" in body_val or (
+                                body_raw is not None and "`" in body_raw
+                            )
+                            if has_non_ascii or has_backtick:
+                                return PS51_GH_BODY_REASON
+
+    return None
+
 
 def _detect_powershell_utf16_redirect(
     command: str,
@@ -6407,6 +6866,15 @@ def evaluate_stage1(
                 "force_ask",
                 f"Requires explicit confirmation: dynamic execution or obfuscated syntax detected in /teamwork ({dynamic_reason}).",
             )
+        devin_reason = _detect_unsafe_raw_devin(segments, posix_shell=posix_shell)
+        if devin_reason is not None:
+            return ("deny", devin_reason)
+        ps51_scan_text = stripped_for_scan if herestring_bodies else command
+        ps51_reason = _detect_powershell_51_traps(
+            ps51_scan_text, posix_shell=posix_shell
+        )
+        if ps51_reason is not None:
+            return ("deny", ps51_reason)
         ps_redirect_reason, ps_redirect_ambiguous = _detect_powershell_utf16_redirect(
             push_scan_text,
             posix_shell=posix_shell,
@@ -6420,6 +6888,17 @@ def evaluate_stage1(
             "allow",
             "Allowed in active /teamwork subagent session (safety blacklists passed).",
         )
+
+    devin_reason = _detect_unsafe_raw_devin(segments, posix_shell=posix_shell)
+    if devin_reason is not None:
+        return ("deny", devin_reason)
+
+    ps51_scan_text = stripped_for_scan if herestring_bodies else command
+    ps51_reason = _detect_powershell_51_traps(
+        ps51_scan_text, posix_shell=posix_shell
+    )
+    if ps51_reason is not None:
+        return ("deny", ps51_reason)
 
     if not secret_hits and not _has_env_dump(segments):
         allowed, includes_push = _classify_whitelisted_command(

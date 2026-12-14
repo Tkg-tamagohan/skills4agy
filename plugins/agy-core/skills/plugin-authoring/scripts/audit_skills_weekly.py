@@ -223,6 +223,64 @@ FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 JAPANESE_CHUNK_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]{2,}")
 ASCII_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,}")
 BACKTICK_PATH_RE = re.compile(r"`([^`\n]+)`")
+BACKTICK_KEBAB_IDENT_RE = re.compile(r"`([a-z][a-z0-9]+(?:-[a-z0-9]+)+)`")
+PLAIN_KEBAB_IDENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])([a-z][a-z0-9]+(?:-[a-z0-9]+)+)(?![A-Za-z0-9_/-])"
+)
+
+BOILERPLATE_RATIO_THRESHOLD = 0.20
+BOILERPLATE_MIN_CHARS = 400
+BOILERPLATE_HEADING_PREFIXES: tuple[str, ...] = (
+    "## 責任範囲の境界",
+    "## 原則",
+    "## 基本原則",
+    "## 監査設計の基本姿勢",
+    "## まとめ",
+)
+ORTHOGONAL_DELEGATION_TARGETS: frozenset[str] = frozenset(
+    {
+        "windows-cli-pitfalls",
+        "japanese-tech-writing",
+        "subagent-cleanup",
+        "verify-file-writes",
+        "scoped-secret-provisioning",
+        "library-license",
+        "external-agent-devin",
+        "session-phase-split",
+        "session-handoff",
+    }
+)
+ORTHOGONAL_ADJACENT_EXCEPTIONS: dict[str, frozenset[str]] = {
+    "session-handoff": frozenset(
+        {"session-phase-split", "session-context-audit", "session-log-search"}
+    ),
+    "session-context-audit": frozenset(
+        {"session-handoff", "session-log-search", "session-phase-split"}
+    ),
+    "session-log-search": frozenset(
+        {"session-handoff", "session-context-audit", "session-phase-split"}
+    ),
+}
+HOOK_RULE_OVERLAP_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "read_file_guard.py": ("200 行", "ロックファイル"),
+    "pretool_guard.py": ("git reset --hard", "force push"),
+    "post_write_guard.py": ("U+FFFD", "競合マーカー"),
+    "subagent_cleanup_guard.py": ("manage_subagents",),
+}
+AUX_GUIDE_RELATIVE_PATHS: tuple[str, ...] = (
+    "plugins/agy-core/skills/plugin-authoring/guidelines.md",
+    "plugins/agy-core/skills/plugin-authoring/weekly-audit-guide.md",
+    "plugins/agy-core/skills/plugin-authoring/skill-template.md",
+    "plugins/agy-core/skills/plugin-authoring/rule-template.md",
+    "plugins/agy-core/rules/register-to-skills4agy.md",
+)
+BUILTIN_ALLOWED_KEBAB_IDENTS: frozenset[str] = frozenset(
+    {"agy-customizations", "run-workflow"}
+)
+OBSOLETE_GUIDE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("既定見出し ## 原則", re.compile(r"(?m)^##\s+原則\s*$|必要なら\s*`##\s*原則`")),
+    ("直交委譲の本文記載推奨", re.compile(r"直交スキルへの委譲文を本文")),
+)
 
 
 class AuditError(Exception):
@@ -246,6 +304,10 @@ class SkillInventory:
     last_commit_iso: Optional[str] = None
     doc_only_flags: list[str] = field(default_factory=list)
     implemented_flags: list[str] = field(default_factory=list)
+    body_chars: int = 0
+    boilerplate_chars: int = 0
+    boilerplate_ratio: float = 0.0
+    orthogonal_delegation_hits: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -869,6 +931,55 @@ def _git_last_commit_info(
     return days, dt.isoformat()
 
 
+def _strip_frontmatter(text: str) -> str:
+    """先頭の YAML frontmatter（--- ... ---）を除いた本文文字列を返す。"""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return text
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            return "".join(lines[idx + 1 :])
+    return text
+
+
+def _compute_boilerplate_metrics(text: str) -> tuple[int, int, float]:
+    """SKILL.md の (body_chars, boilerplate_chars, boilerplate_ratio) を算出する。"""
+    body = _strip_frontmatter(text)
+    body_chars = len(body)
+    lines = body.splitlines()
+    boilerplate_lines: list[str] = []
+    in_boilerplate = False
+    in_fence = False
+    for line in lines:
+        if FENCE_RE.match(line):
+            in_fence = not in_fence
+            if in_boilerplate:
+                boilerplate_lines.append(line)
+            continue
+        if not in_fence and line.startswith("## "):
+            in_boilerplate = any(
+                line.strip() == prefix or line.startswith(prefix + " ")
+                for prefix in BOILERPLATE_HEADING_PREFIXES
+            )
+        if in_boilerplate:
+            boilerplate_lines.append(line)
+    boilerplate_chars = len("\n".join(boilerplate_lines))
+    ratio = round(boilerplate_chars / max(body_chars, 1), 4)
+    return body_chars, boilerplate_chars, ratio
+
+
+def _detect_orthogonal_delegation_hits(skill_name: str, boundary_text: str) -> list[str]:
+    """## 責任範囲の境界 内の直交委譲ターゲット（隣接例外除く）を抽出する。"""
+    if not boundary_text:
+        return []
+    exempt = ORTHOGONAL_ADJACENT_EXCEPTIONS.get(skill_name, frozenset()) | {skill_name}
+    hits: set[str] = set()
+    for ident in PLAIN_KEBAB_IDENT_RE.findall(boundary_text):
+        if ident in ORTHOGONAL_DELEGATION_TARGETS and ident not in exempt:
+            hits.add(ident)
+    return sorted(hits)
+
+
 def _extract_section(text: str, heading_prefix: str) -> str:
     lines = text.splitlines()
     captured: list[str] = []
@@ -969,6 +1080,8 @@ def _collect_single_skill(
     desc = str(fm.get("description") or "")
     body_lines = len(text.splitlines())
     boundary_text = _extract_section(text, "## 責任範囲の境界")
+    body_chars, boilerplate_chars, boilerplate_ratio = _compute_boilerplate_metrics(text)
+    orthogonal_hits = _detect_orthogonal_delegation_hits(skill_dir.name, boundary_text)
     steps, blocks = _count_structure_metrics(text)
     stamps = sorted(set(VERSION_STAMP_RE.findall(text)))
 
@@ -1034,6 +1147,10 @@ def _collect_single_skill(
         last_commit_iso=last_commit_iso,
         doc_only_flags=doc_only,
         implemented_flags=sorted(impl_flags),
+        body_chars=body_chars,
+        boilerplate_chars=boilerplate_chars,
+        boilerplate_ratio=boilerplate_ratio,
+        orthogonal_delegation_hits=orthogonal_hits,
     )
 
 
@@ -1857,19 +1974,132 @@ def analyze_coupling_and_hooks(
         except (OSError, json.JSONDecodeError) as exc:
             hooks_error = str(exc)
 
+    hook_rule_overlap_hints = _detect_hook_rule_overlap_hints(repo_root, hooks_summary)
+
     return {
         "cross_skill_imports": cross_edges,
         "hooks_exists": bool(hooks_paths),
         "hooks": hooks_summary,
         "hooks_error": hooks_error,
+        "hook_rule_overlap_hints": hook_rule_overlap_hints,
         "pretool_fallback_7d": pretool_fallback_7d,
         "pretool_fallback_28d": pretool_fallback_28d,
         "pretool_fallback_top_commands": list(pretool_fallback_top_commands or ()),
     }
 
 
-def check_doc_hygiene_blind_spots(repo_root: Path) -> dict[str, Any]:
-    """REVIEW.md 除外対象パスと .sloplintignore の存在切れを検査する。"""
+def _extract_hook_script_names(commands: Sequence[str]) -> list[str]:
+    names: list[str] = []
+    for cmd in commands:
+        for m in re.finditer(r"([A-Za-z0-9_.-]+\.py)\b", cmd):
+            bn = m.group(1).rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            if bn not in names:
+                names.append(bn)
+    return names
+
+
+def _detect_hook_rule_overlap_hints(
+    repo_root: Path, hooks_summary: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """enabled: true のフックと AGENTS.md / rules/*.md の二重記載候補を抽出する。"""
+    active_scripts: list[tuple[str, str]] = []
+    for h in hooks_summary:
+        if not h.get("enabled", False):
+            continue
+        hname = str(h.get("name") or "")
+        for sname in _extract_hook_script_names(h.get("commands") or ()):
+            if sname in HOOK_RULE_OVERLAP_KEYWORDS:
+                active_scripts.append((hname, sname))
+    if not active_scripts:
+        return []
+
+    rule_files: list[Path] = []
+    plugin_roots = _iter_plugin_roots_for_inventory(repo_root)
+    if plugin_roots:
+        for pr in plugin_roots:
+            rules_dir = pr / "rules"
+            if rules_dir.is_dir():
+                rule_files.extend(sorted(rules_dir.glob("*.md")))
+    else:
+        rules_dir = repo_root / "rules"
+        if rules_dir.is_dir():
+            rule_files.extend(sorted(rules_dir.glob("*.md")))
+        agents_md = repo_root / "AGENTS.md"
+        if agents_md.is_file():
+            rule_files.append(agents_md)
+
+    hints: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int, str]] = set()
+    for rf in rule_files:
+        try:
+            rel = rf.relative_to(repo_root).as_posix()
+            lines = rf.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for hook_name, script_name in active_scripts:
+            keywords = HOOK_RULE_OVERLAP_KEYWORDS[script_name]
+            for line_no, line in enumerate(lines, start=1):
+                low_line = line.lower()
+                for kw in keywords:
+                    if kw.lower() in low_line:
+                        key = (script_name, rel, line_no, kw)
+                        if key not in seen:
+                            seen.add(key)
+                            hints.append(
+                                {
+                                    "hook": hook_name,
+                                    "script": script_name,
+                                    "file": rel,
+                                    "line": line_no,
+                                    "keyword": kw,
+                                }
+                            )
+    return hints
+
+
+def _discover_registered_entry_names(
+    repo_root: Path,
+) -> tuple[set[str], set[str], set[str]]:
+    """リポジトリ内の登録済み (skill 名, rule 名, plugin 名) 集合を返す。"""
+    skills: set[str] = set()
+    rules: set[str] = set()
+    plugins: set[str] = set()
+    plugin_roots = _iter_plugin_roots_for_inventory(repo_root)
+    if plugin_roots:
+        for pr in plugin_roots:
+            plugins.add(pr.name)
+            s_dir = pr / "skills"
+            if s_dir.is_dir():
+                for sd in s_dir.iterdir():
+                    if sd.is_dir() and (sd / "SKILL.md").is_file():
+                        skills.add(sd.name)
+            r_dir = pr / "rules"
+            if r_dir.is_dir():
+                for rf in r_dir.glob("*.md"):
+                    if rf.stem not in IGNORED_RULE_STEMS:
+                        rules.add(rf.stem)
+    else:
+        s_dir = repo_root / "skills"
+        if s_dir.is_dir():
+            for sd in s_dir.iterdir():
+                if sd.is_dir() and (sd / "SKILL.md").is_file():
+                    skills.add(sd.name)
+        r_dir = repo_root / "rules"
+        if r_dir.is_dir():
+            for rf in r_dir.glob("*.md"):
+                if rf.stem not in IGNORED_RULE_STEMS:
+                    rules.add(rf.stem)
+    return skills, rules, plugins
+
+
+def check_doc_hygiene_blind_spots(
+    repo_root: Path,
+    *,
+    known_skills: Optional[set[str]] = None,
+    known_rules: Optional[set[str]] = None,
+    known_plugins: Optional[set[str]] = None,
+) -> dict[str, Any]:
+    """REVIEW.md 除外対象、.sloplintignore、補助ガイド、および plugin.json の残留識別子・旧規約を検査する。"""
     missing_review_exclusions: list[str] = []
     review_path = repo_root / "REVIEW.md"
     if review_path.is_file():
@@ -1908,9 +2138,91 @@ def check_doc_hygiene_blind_spots(repo_root: Path) -> dict[str, Any]:
                 if not (repo_root / pat).exists():
                     missing_slop_ignores.append(line)
 
+    if known_skills is None or known_rules is None or known_plugins is None:
+        d_skills, d_rules, d_plugins = _discover_registered_entry_names(repo_root)
+        valid_entries = (
+            (d_skills if known_skills is None else known_skills)
+            | (d_rules if known_rules is None else known_rules)
+            | (d_plugins if known_plugins is None else known_plugins)
+            | BUILTIN_ALLOWED_KEBAB_IDENTS
+        )
+    else:
+        valid_entries = known_skills | known_rules | known_plugins | BUILTIN_ALLOWED_KEBAB_IDENTS
+
+    aux_guide_stale_refs: list[dict[str, Any]] = []
+    for rel_path in AUX_GUIDE_RELATIVE_PATHS:
+        guide_path = repo_root / rel_path
+        if not guide_path.is_file():
+            continue
+        try:
+            g_text = guide_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        in_fence = False
+        for line_no, line in enumerate(g_text.splitlines(), start=1):
+            if FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for m in BACKTICK_KEBAB_IDENT_RE.finditer(line):
+                ident = m.group(1)
+                if ident not in valid_entries:
+                    aux_guide_stale_refs.append(
+                        {
+                            "file": rel_path,
+                            "line": line_no,
+                            "kind": "unregistered_identifier",
+                            "detail": ident,
+                        }
+                    )
+            for label, pat in OBSOLETE_GUIDE_PATTERNS:
+                if pat.search(line):
+                    aux_guide_stale_refs.append(
+                        {
+                            "file": rel_path,
+                            "line": line_no,
+                            "kind": "obsolete_convention",
+                            "detail": label,
+                        }
+                    )
+
+    plugin_json_stale_refs: list[dict[str, Any]] = []
+    for pr in _iter_plugin_roots_for_inventory(repo_root):
+        pj = pr / "plugin.json"
+        if not pj.is_file():
+            continue
+        try:
+            data = json.loads(pj.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        rel_pj = pj.relative_to(repo_root).as_posix()
+        fields_to_check: list[tuple[str, str]] = []
+        if isinstance(data.get("description"), str):
+            fields_to_check.append(("description", data["description"]))
+        prompts = data.get("suggestedPrompts")
+        if isinstance(prompts, list):
+            for idx, item in enumerate(prompts):
+                if isinstance(item, str):
+                    fields_to_check.append((f"suggestedPrompts[{idx}]", item))
+        for field_name, field_val in fields_to_check:
+            for ident in sorted(set(PLAIN_KEBAB_IDENT_RE.findall(field_val))):
+                if ident not in valid_entries:
+                    plugin_json_stale_refs.append(
+                        {
+                            "file": rel_pj,
+                            "field": field_name,
+                            "identifier": ident,
+                        }
+                    )
+
     return {
         "missing_review_exclusions": missing_review_exclusions,
         "missing_slop_ignores": missing_slop_ignores,
+        "aux_guide_stale_refs": aux_guide_stale_refs,
+        "plugin_json_stale_refs": plugin_json_stale_refs,
     }
 
 
@@ -2177,6 +2489,13 @@ def _assign_skill_tags(
         tags.append("mechanization_candidate")
     if skill.doc_only_flags:
         tags.append("flag_drift_candidate")
+    if (
+        skill.boilerplate_ratio >= BOILERPLATE_RATIO_THRESHOLD
+        and skill.boilerplate_chars >= BOILERPLATE_MIN_CHARS
+    ):
+        tags.append("high_boilerplate_ratio")
+    if skill.orthogonal_delegation_hits:
+        tags.append("orthogonal_delegation_boilerplate")
     return tags
 
 
@@ -2267,6 +2586,10 @@ def build_weekly_report(
                 "version_stamps": s.version_stamps,
                 "staleness_days": s.staleness_days,
                 "doc_only_flags": s.doc_only_flags,
+                "body_chars": s.body_chars,
+                "boilerplate_chars": s.boilerplate_chars,
+                "boilerplate_ratio": s.boilerplate_ratio,
+                "orthogonal_delegation_hits": s.orthogonal_delegation_hits,
                 "tags": tags,
             }
         )
@@ -2321,7 +2644,12 @@ def build_weekly_report(
         pretool_fallback_28d=tx_data["pretool_fallback_28d"],
         pretool_fallback_top_commands=tx_data.get("pretool_fallback_top_commands", []),
     )
-    hygiene_blind_spots = check_doc_hygiene_blind_spots(repo_root)
+    hygiene_blind_spots = check_doc_hygiene_blind_spots(
+        repo_root,
+        known_skills={s.name for s in skills},
+        known_rules={r.name for r in rules},
+        known_plugins=set(plugin_names),
+    )
     git_sync = check_git_sync(repo_root, prod_root, use_git=use_git)
     context_audit = (
         run_context_audit_summary(app_data_dir, now_dt=now_dt, days=days)
@@ -2393,6 +2721,16 @@ def build_weekly_report(
             r["name"]
             for r in skill_rows
             if "split_body_candidate" in r["tags"]
+        ],
+        "high_boilerplate_skills": [
+            r["name"]
+            for r in skill_rows
+            if "high_boilerplate_ratio" in r["tags"]
+        ],
+        "orthogonal_delegation_skills": [
+            r["name"]
+            for r in skill_rows
+            if "orthogonal_delegation_boilerplate" in r["tags"]
         ],
     }
 
@@ -2619,6 +2957,8 @@ def render_markdown(report: dict[str, Any]) -> str:
 
     missing_rev = blind["missing_review_exclusions"]
     missing_slop = blind["missing_slop_ignores"]
+    aux_stale = blind.get("aux_guide_stale_refs") or []
+    pj_stale = blind.get("plugin_json_stale_refs") or []
     lines.append(
         f"- **REVIEW.md / .sloplintignore 実在切れ**: REVIEW={len(missing_rev)} 件, sloplintignore={len(missing_slop)} 件"
     )
@@ -2626,6 +2966,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"  - REVIEW.md 除外切れ: `{p}`")
     for p in missing_slop:
         lines.append(f"  - .sloplintignore 切れ: `{p}`")
+    lines.append(
+        f"- **補助ガイド・`register-to-skills4agy.md` 残留識別子/旧規約**: {len(aux_stale)} 件"
+    )
+    for item in aux_stale:
+        lines.append(
+            f"  - `{item['file']}:L{item['line']}` [{item['kind']}]: `{item['detail']}`"
+        )
+    lines.append(
+        f"- **`plugin.json` 残留識別子**: {len(pj_stale)} 件"
+    )
+    for item in pj_stale:
+        lines.append(
+            f"  - `{item['file']}` (`{item['field']}`): `{item['identifier']}`"
+        )
 
     if not gs.get("skipped"):
         repo_g = gs.get("repo", {})
@@ -2642,6 +2996,17 @@ def render_markdown(report: dict[str, Any]) -> str:
                 ),
             ]
         )
+
+    overlap_hints = ch.get("hook_rule_overlap_hints") or []
+    lines.extend(["", "## フック重複点検ヒント", ""])
+    if overlap_hints:
+        for h in overlap_hints:
+            lines.append(
+                f"- `{h['script']}` (`{h['hook']}`) ⇄ `{h['file']}:L{h['line']}`（キーワード: `{h['keyword']}`）"
+            )
+    else:
+        lines.append("- なし")
+    lines.append("")
 
     return "\n".join(lines) + "\n"
 

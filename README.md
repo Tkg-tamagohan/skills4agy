@@ -7,23 +7,22 @@ Antigravity セッション向けに機能別の 5 プラグイン（`agy-core`�
 ### agy-core
 
 全セッション共通の基盤ルール、セッション管理、Devin CLI 委任、Decision 1 API、プラグイン保守をまとめたプラグインです。
+書込後の文字化けや競合マーカーを自動検査するフック（`post_write_guard.py`）は `agy-quality-gate/hooks.json` へ集約しているため、`agy-core` を単体利用する環境では同梱の手動一括検査 CLI（`plugins/agy-core/scripts/check_file_writes.py`）を使用します。
 
 #### ルール
 
 | ルール | 読み込まれる状況 |
 | --- | --- |
-| `external-agent-devin` | Antigravity から外部の Devin CLI を呼び出す際の無料モデル限定と読み取り専用制約 |
 | `register-to-skills4agy` | 再利用可能なルールやスキルを新規作成し、5 プラグインへ振り分けて保存、共有する |
 | `scope-and-iteration-guard` | 複数段階の開発や改修に着手するとき、自律実行プロンプトを作成するとき、または検証や修正が 2 ラウンド以上に反復するとき |
 | `session-phase-split` | 要件定義、設計、実装、テストなどの開発フェーズが切り替わる、または作業が長期化する |
 | `subagent-cleanup` | 使い切った非 browser サブエージェントの完了後終了手順 |
-| `verify-file-writes` | `write_file` や `edit_file` でマルチバイト文字を含むファイルを大きく更新する、または文書をレビューする |
 
 #### スキル
 
 | スキル | 内容 |
 | --- | --- |
-| `devin-cli-delegate` | Antigravity の各実行基盤から Devin CLI（ローカル非対話）へ軽量タスクを委任し統合する手順 |
+| `devin-cli-delegate` | ラッパー CLI（`run_devin_delegate.py`）経由で Devin CLI の無料枠モデルへ軽量タスクを委任し統合する手順 |
 | `gemini-decisions-api` | Gemini Decision 1（Decisions API）による一括確率判定の実装手順とバッチ検証 CLI |
 | `plugin-authoring` | `skills4agy` の 5 プラグインにルールやスキルを追加、変更、共有ランタイム同期、構造検査、および週次 SKILL 監査を実行する手順 |
 | `session-context-audit` | 過去セッションの transcript.jsonl を横断解析し、コンテキスト消費、キャッシュヒット率、ルール遵守、品質代理指標の前後比較と Decision 1 タスク層別診断を行う手順と CLI |
@@ -44,7 +43,7 @@ PR レビュー指摘トリアージと Devin Review 状態確認をまとめた
 
 ### agy-quality-gate
 
-PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設計、`PreToolUse`・`PreInvocation` 安全ガードレールをまとめたプラグインです。
+PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設計、`PreToolUse`・`PostToolUse`・`PreInvocation` 安全ガードレールをまとめたプラグインです。
 
 #### ルール
 
@@ -115,7 +114,7 @@ Web UI の簡潔な文言基準、MV3 Chrome 拡張の実 UI テスト、日本�
 
 - `shared/`: 共有ランタイムの原本（`decision1_runtime/`、`audit_runtime/`）であり、`sync_shared_runtime.py` で各プラグインの `scripts/` へ同期する
 - `plugins/<plugin>/plugin.json`: 各プラグインのマニフェスト
-- `plugins/agy-quality-gate/hooks.json`: ツール実行前ガードレール（`PreToolUse`）と Teamwork 反復上限ガード（`PreInvocation`）を定義するライフサイクルフック設定（`enabled` で切り替え可能）
+- `plugins/agy-quality-gate/hooks.json`: ツール実行前ガードレール（`PreToolUse`）、書込後整合ガード（`PostToolUse`: `post_write_guard.py`）、および Teamwork 反復上限ガード（`PreInvocation`）を定義するライフサイクルフック設定（`enabled` で切り替え可能）
 - `plugins/agy-core/rules/AGENTS.md`: 全セッションで常時読み込まれる共通ルール
 - `plugins/<plugin>/rules/*.md`: `trigger: model_decision` により状況に応じて読み込まれるルール
 - `plugins/<plugin>/skills/<name>/SKILL.md`: 専門手順やリファレンス、補助スクリプトをまとめたスキル

@@ -13,7 +13,8 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 
 以下のパスに対する変更は、影響範囲と障害コストが大きいため重点的に精査する。
 
-- `plugins/agy-quality-gate/hooks.json`、`plugins/agy-quality-gate/scripts/pretool_guard.py`（全 `run_command` 実行前のガードレール、タイムアウト 15 秒）
+- `plugins/agy-quality-gate/hooks.json`、`plugins/agy-quality-gate/scripts/pretool_guard.py`（および `pretool_guard_core.py`）、`plugins/agy-quality-gate/scripts/post_write_guard.py`（全 `run_command` 実行前および `write_file`/`edit_file` 実行後のガードレール）
+- `plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py`（Devin CLI 安全実行ラッパー、モデル許可、秘密情報フェイルクローズ遮断、同時実行制御）
 - `shared/decision1_runtime/decision_hygiene.py`、`decision_common.py`、`run_decisions.py`、`shared/audit_runtime/argparse_flag_audit.py`、および各 `plugins/*/scripts/{decision1,audit_runtime}/` 配下の同期先（複数プラグインから参照される共有モジュール）
 - `plugins/agy-pr-review/skills/pr-review-triage/scripts/pr_ops.py`、`check_devin_review.py`、`pr_guardrails.py`、`triage_decision1.py`（Git 操作、GraphQL 更新、Devin API 連携）
 - `.github/workflows/ci.yml`、`.github/scripts/detect_ci_changes.py`、`plugins/agy-core/skills/plugin-authoring/scripts/check_plugin.py`、`check_hygiene.py`、`new_entry.py`、`run_all_tests.py`、`sync_shared_runtime.py`（CI とプラグイン検証、共有ランタイム同期）
