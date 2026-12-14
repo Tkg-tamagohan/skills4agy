@@ -196,6 +196,19 @@ class TestCheckFileWrites(unittest.TestCase):
             self.assertEqual([f["line"] for f in res_ng["findings"]], [1])
             self.assertEqual(res_ng["findings"][0]["kind"], "conflict_marker")
 
+    def test_cfw_13_detects_utf16_text_files_as_invalid_utf8(self) -> None:
+        """CFW-13: UTF-16 LE/BE 書込テキストファイルをバイナリスキップせず invalid_utf8 として検出する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            bom_md = Path(tmp) / "utf16.md"
+            bom_md.write_bytes("テスト\n".encode("utf-16"))
+            nobom_py = Path(tmp) / "utf16_nobom.py"
+            nobom_py.write_bytes("x = 1\n".encode("utf-16-le"))
+            result = cfw.check_paths([bom_md, nobom_py])
+            self.assertEqual(result["status"], "fail")
+            self.assertEqual(result["skipped_binary_files"], 0)
+            self.assertEqual(len(result["findings"]), 2)
+            self.assertTrue(all(f["kind"] == "invalid_utf8" for f in result["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

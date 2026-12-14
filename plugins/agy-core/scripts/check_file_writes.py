@@ -118,6 +118,33 @@ def iter_target_files(paths: Sequence[Path]) -> Iterable[Path]:
                         yield candidate
 
 
+KNOWN_TEXT_SUFFIXES = frozenset(
+    {
+        ".md",
+        ".py",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".txt",
+        ".toml",
+        ".ps1",
+        ".sh",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".css",
+        ".html",
+        ".xml",
+        ".csv",
+        ".ini",
+        ".cfg",
+    }
+)
+_UTF16_32_BOMS: tuple[bytes, ...] = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
+
+
 def scan_file(
     path: Path,
     *,
@@ -127,11 +154,16 @@ def scan_file(
     try:
         with path.open("rb") as fh:
             head = fh.read(8192)
-            if b"\x00" in head:
+            has_utf16_32_bom = head.startswith(_UTF16_32_BOMS)
+            is_known_text = path.suffix.lower() in KNOWN_TEXT_SUFFIXES
+            if not has_utf16_32_bom and not is_known_text and b"\x00" in head:
                 return [], True
             raw_bytes = head + fh.read()
     except OSError as exc:
         return [Finding(str(path), 0, "read_error", str(exc))], False
+
+    if has_utf16_32_bom or (is_known_text and b"\x00" in raw_bytes):
+        return [Finding(str(path), 0, "invalid_utf8", "UTF-16/UTF-32 or NUL bytes in text file")], False
 
     try:
         text = raw_bytes.decode("utf-8-sig")

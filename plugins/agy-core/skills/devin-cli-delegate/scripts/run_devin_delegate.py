@@ -19,12 +19,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 from typing import Any, Callable, Sequence
+from urllib.parse import quote as url_quote
 
 _PLUGIN_DECISION1_DIR = Path(__file__).resolve().parents[3] / "scripts" / "decision1"
 if str(_PLUGIN_DECISION1_DIR) not in sys.path:
@@ -178,8 +180,13 @@ def _detect_prompt_secrets(text: str, env: dict[str, str]) -> list[str]:
             break
     for env_name in _SECRET_ENV_NAMES:
         val = env.get(env_name, "")
-        if len(val) >= 8 and val in text:
-            hits.append(f"環境変数シークレット ({env_name})")
+        if len(val) >= 8:
+            if val in text:
+                hits.append(f"環境変数シークレット ({env_name})")
+                continue
+            quoted = url_quote(val, safe="")
+            if quoted != val and quoted in text:
+                hits.append(f"環境変数シークレット ({env_name})")
     # 重複除去（順序維持）
     seen: set[str] = set()
     unique: list[str] = []
@@ -412,6 +419,9 @@ def _run_single_job(
         prompt_file=prompt_file,
         respect_workspace_trust_false=respect_workspace_trust_false,
     )
+    resolved_exe = shutil.which("devin", path=child_env.get("PATH"))
+    if resolved_exe:
+        cmd[0] = resolved_exe
     started = time.monotonic()
     timed_out = False
     exit_code = 1
@@ -596,7 +606,8 @@ def main(
     )
     if errors:
         for err in errors:
-            print(f"[{CLI_NAME}] ERROR: {err}", file=sys.stderr)
+            safe_err = _sanitize_stderr_summary(err, environ) or err
+            print(f"[{CLI_NAME}] ERROR: {safe_err}", file=sys.stderr)
         return 2
 
     prompt_paths = [p for p, _ in validated_prompts]

@@ -362,6 +362,27 @@ class TestPostWriteGuard(unittest.TestCase):
             self.assertNotIn("rel_bad.md:L11", msg)
             self.assertIn("(他 2 件)", msg)
 
+    def test_pwg_edge_utf16_text_files_detected_as_invalid_utf8(self) -> None:
+        """UTF-16 LE/BE 書込テキストファイルがバイナリ誤認されず invalid_utf8 として検知される。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            bom_md = Path(tmp) / "bom_utf16.md"
+            bom_md.write_bytes("見出し\n".encode("utf-16"))
+            rc1, out1, _ = self._run_hook(_make_hook_stdin(bom_md))
+            self.assertEqual(rc1, 0)
+            self.assertIn("bom_utf16.md [invalid_utf8]", json.loads(out1)["overwriteResult"])
+
+            nobom_py = Path(tmp) / "nobom_utf16.py"
+            nobom_py.write_bytes("x = 'hello'\n".encode("utf-16-le"))
+            rc2, out2, _ = self._run_hook(_make_hook_stdin(nobom_py))
+            self.assertEqual(rc2, 0)
+            self.assertIn("nobom_utf16.py [invalid_utf8]", json.loads(out2)["overwriteResult"])
+
+            bom_dat = Path(tmp) / "custom_utf16.dat"
+            bom_dat.write_bytes("abc\n".encode("utf-16"))
+            rc3, out3, _ = self._run_hook(_make_hook_stdin(bom_dat))
+            self.assertEqual(rc3, 0)
+            self.assertIn("custom_utf16.dat [invalid_utf8]", json.loads(out3)["overwriteResult"])
+
 
 if __name__ == "__main__":
     unittest.main()

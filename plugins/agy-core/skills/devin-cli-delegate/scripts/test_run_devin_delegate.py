@@ -507,6 +507,64 @@ class TestRunDevinDelegate(unittest.TestCase):
             self.assertIn("[REDACTED]", err_mask)
             self.assertNotIn("Traceback", err_mask)
 
+    def test_rdd_edge_url_encoded_secret_blocked_and_validation_stderr_masked_and_which_resolved(
+        self,
+    ) -> None:
+        """RDD-EDGE-04: URL エンコード済み環境変数シークレット遮断、検証エラー出力マスク、shutil.which 解決を検証する。"""
+        from urllib.parse import quote as url_quote
+
+        called = False
+        captured_cmds: list[list[str]] = []
+
+        def fake_runner(cmd, **kwargs):
+            nonlocal called
+            called = True
+            captured_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_secret = "tok/" + "abc+def=987654"
+            encoded_secret = url_quote(env_secret, safe="")
+            prompt_enc = Path(tmp) / "enc_prompt.txt"
+            prompt_enc.write_text(
+                f"https://example.com/?token={encoded_secret}\n", encoding="utf-8"
+            )
+            rc_enc, _, err_enc = self._run_cli(
+                ["--prompt-file", str(prompt_enc), "--cwd", tmp],
+                env={"DEVIN_API_KEY": env_secret},
+                runner=fake_runner,
+            )
+            self.assertEqual(rc_enc, 2)
+            self.assertFalse(called)
+            self.assertNotIn(env_secret, err_enc)
+            self.assertNotIn(encoded_secret, err_enc)
+
+            # _validate_inputs の stderr 出力もマスクされる
+            rc_val, _, err_val = self._run_cli(
+                ["--prompt-file", f"missing_{encoded_secret}.txt", "--cwd", tmp],
+                env={"DEVIN_API_KEY": env_secret},
+                runner=fake_runner,
+            )
+            self.assertEqual(rc_val, 2)
+            self.assertFalse(called)
+            self.assertNotIn(env_secret, err_val)
+            self.assertNotIn(encoded_secret, err_val)
+            self.assertIn("[REDACTED]", err_val)
+
+            # shutil.which がパスを返した場合は cmd[0] に反映される
+            ok_prompt = Path(tmp) / "ok.txt"
+            ok_prompt.write_text("safe task\n", encoding="utf-8")
+            with mock.patch.object(
+                rdd.shutil, "which", return_value=r"C:\mock\bin\devin.cmd"
+            ):
+                rc_which, _, err_which = self._run_cli(
+                    ["--prompt-file", str(ok_prompt), "--cwd", tmp],
+                    env={"PATH": r"C:\mock\bin"},
+                    runner=fake_runner,
+                )
+            self.assertEqual(rc_which, 0, err_which)
+            self.assertEqual(captured_cmds[0][0], r"C:\mock\bin\devin.cmd")
+
 
 if __name__ == "__main__":
     unittest.main()

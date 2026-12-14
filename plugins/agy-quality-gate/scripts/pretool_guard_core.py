@@ -4503,8 +4503,15 @@ def _is_trusted_plugin_script(
         elif opt_name in input_opts:
             if opt_val is None or not opt_val.strip():
                 return False
+            # run_devin_delegate.py の --prompt-file は --cwd ではなくプロセス起動元 cwd 基準で解決される
+            opt_cwd = (
+                cwd
+                if rel_posix
+                == "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py"
+                else effective_script_cwd
+            )
             if opt_val != "-" and not _is_safe_non_secret_existing_file(
-                opt_val, cwd=effective_script_cwd
+                opt_val, cwd=opt_cwd
             ):
                 return False
         elif opt_name == "--base":
@@ -4514,19 +4521,19 @@ def _is_trusted_plugin_script(
             if opt_val != rd.DEFAULT_ENDPOINT:
                 return False
         elif opt_name in dir_opts:
-            dir_cand = _is_safe_trusted_dir_opt_value(
-                opt_val or "", base_cwd=base_dir_for_opts
-            )
-            if dir_cand is None:
-                return False
-            if (
+            is_devin_output_dir = (
                 rel_posix
                 == "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py"
                 and opt_name == "--output-dir"
-            ):
-                if not _is_safe_temp_output_path(
-                    opt_val or "", cwd=effective_script_cwd
-                ):
+            )
+            dir_cand = _is_safe_trusted_dir_opt_value(
+                opt_val or "",
+                base_cwd=base_cwd if is_devin_output_dir else base_dir_for_opts,
+            )
+            if dir_cand is None:
+                return False
+            if is_devin_output_dir:
+                if not _is_safe_temp_output_path(opt_val or "", cwd=cwd):
                     return False
             if rel_posix in PLUGIN_AUTHORING_ROOT_SCRIPTS:
                 try:
@@ -6220,8 +6227,11 @@ def _detect_unsafe_raw_devin(
         args = tokens[1:]
         has_cloud = False
         has_prompt_mode = False
+        has_version_or_help = False
+        explicit_model: str | None = None
         disallowed_model: str | None = None
-        first_positional: str | None = None
+        disallowed_perm_mode: str | None = None
+        positionals: list[str] = []
 
         i = 0
         n = len(args)
@@ -6230,33 +6240,51 @@ def _detect_unsafe_raw_devin(
             low = tok.lower()
             if low == "--cloud" or low.startswith("--cloud="):
                 has_cloud = True
+            elif low in ("--version", "-v", "--help", "-h") or tok == "-V":
+                has_version_or_help = True
             elif low in ("-p", "--prompt", "--prompt-file") or low.startswith(
-                ("--prompt=", "--prompt-file=")
+                ("--prompt=", "--prompt-file=", "-p=")
             ):
                 has_prompt_mode = True
                 if low in ("--prompt", "--prompt-file") and i + 1 < n:
                     i += 1
-            elif low.startswith(("--model=", "-m=")):
+            elif low.startswith("--model="):
                 val = tok.split("=", 1)[1].strip()
+                explicit_model = val or "(empty)"
                 if val not in DEVIN_ALLOWED_MODELS:
                     disallowed_model = val or "(empty)"
             elif low in ("--model", "-m"):
                 val = args[i + 1].strip() if i + 1 < n else ""
                 if i + 1 < n:
                     i += 1
+                explicit_model = val or "(empty)"
                 if val not in DEVIN_ALLOWED_MODELS:
                     disallowed_model = val or "(empty)"
+            elif low.startswith("-m") and not low.startswith("--") and len(tok) > 2:
+                val = tok[2:].lstrip("=").strip()
+                explicit_model = val or "(empty)"
+                if val not in DEVIN_ALLOWED_MODELS:
+                    disallowed_model = val or "(empty)"
+            elif low.startswith("--permission-mode="):
+                val = tok.split("=", 1)[1].strip().lower()
+                if val != "auto":
+                    disallowed_perm_mode = val or "(empty)"
+            elif low == "--permission-mode":
+                val = args[i + 1].strip().lower() if i + 1 < n else ""
+                if i + 1 < n:
+                    i += 1
+                if val != "auto":
+                    disallowed_perm_mode = val or "(empty)"
             elif tok.startswith("-"):
                 if low in DEVIN_VALUE_FLAGS and "=" not in tok and i + 1 < n:
                     i += 1
             else:
-                if first_positional is None:
-                    first_positional = low
+                positionals.append(low)
             i += 1
 
-        if has_cloud and has_prompt_mode:
+        if has_cloud:
             return (
-                "生 devin コマンドでの --cloud と非対話プロンプト併用は課金リスクのため禁止です。"
+                "生 devin コマンドの --cloud 実行は課金・対話ハングリスクのため禁止です。"
                 "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
             )
         if disallowed_model is not None:
@@ -6264,10 +6292,30 @@ def _detect_unsafe_raw_devin(
                 f"生 devin コマンドの非許可モデル（{disallowed_model}）を遮断しました。"
                 "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
             )
-        if first_positional == "list" and not has_prompt_mode:
+        if disallowed_perm_mode is not None:
             return (
-                "devin list は非対話シェルで入力待ちハングを起こすため禁止です。"
-                "事前確認は devin auth status / devin models list、委任は run_devin_delegate.py を使用してください"
+                f"生 devin コマンドの非許可 --permission-mode（{disallowed_perm_mode}）を遮断しました。"
+                "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
+            )
+        is_readonly_preflight = not has_prompt_mode and (
+            has_version_or_help
+            or positionals == ["auth", "status"]
+            or positionals == ["models", "list"]
+        )
+        if not has_prompt_mode and not is_readonly_preflight:
+            if positionals and positionals[0] == "list":
+                return (
+                    "devin list は非対話シェルで入力待ちハングを起こすため禁止です。"
+                    "事前確認は devin auth status / devin models list、委任は run_devin_delegate.py を使用してください"
+                )
+            return (
+                "生 devin コマンドの対話・未指定実行はハングまたは課金リスクのため禁止です。"
+                "事前確認は devin --version / auth status / models list、委任は run_devin_delegate.py を使用してください"
+            )
+        if has_prompt_mode and explicit_model is None:
+            return (
+                "生 devin コマンドで --model 未指定の非対話実行は課金リスクのため禁止です。"
+                "plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py を使用してください"
             )
     return None
 
@@ -6489,17 +6537,228 @@ def _is_ps51_known_native(head_base: str) -> bool:
     return False
 
 
-def _token_has_unexpanded_tilde(raw: str, decoded: str, quote_kind: str) -> bool:
+PS51_NON_PATH_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "rg": frozenset(
+        {
+            "-e",
+            "--regexp",
+            "-g",
+            "--glob",
+            "--iglob",
+            "-t",
+            "--type",
+            "-T",
+            "--type-not",
+            "-M",
+            "--max-columns",
+            "-r",
+            "--replace",
+            "-A",
+            "--after-context",
+            "-B",
+            "--before-context",
+            "-C",
+            "--context",
+            "-m",
+            "--max-count",
+            "--colors",
+            "--encoding",
+            "--engine",
+            "--sort",
+            "--sortr",
+        }
+    ),
+    "git": frozenset(
+        {
+            "-m",
+            "--message",
+            "-S",
+            "-G",
+            "--grep",
+            "--grep-reflog",
+            "--author",
+            "--committer",
+            "--format",
+            "--pretty",
+            "-e",
+            "-n",
+            "--max-count",
+            "--since",
+            "--until",
+            "--after",
+            "--before",
+        }
+    ),
+    "gh": frozenset(
+        {
+            "--title",
+            "-t",
+            "--body",
+            "-b",
+            "--search",
+            "-S",
+            "-q",
+            "--jq",
+            "--template",
+            "-H",
+            "--header",
+            "-L",
+            "--limit",
+            "-s",
+            "--state",
+            "-a",
+            "--assignee",
+            "-l",
+            "--label",
+            "-B",
+            "--base",
+            "--head",
+            "-R",
+            "--repo",
+        }
+    ),
+    "python": frozenset({"-c", "-m"}),
+    "python3": frozenset({"-c", "-m"}),
+    "node": frozenset({"-e", "--eval", "-p", "--print"}),
+    "curl": frozenset(
+        {
+            "-d",
+            "--data",
+            "--data-raw",
+            "--data-binary",
+            "--data-urlencode",
+            "-H",
+            "--header",
+            "-A",
+            "--user-agent",
+            "-u",
+            "--user",
+            "-X",
+            "--request",
+        }
+    ),
+    "devin": frozenset({"-p", "--prompt", "--model", "-m", "--permission-mode", "--format"}),
+}
+PS51_GIT_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--exec-path",
+        "--config-env",
+    }
+)
+
+
+def _token_has_unexpanded_tilde(
+    raw: str, decoded: str, quote_kind: str, *, allow_bare_key_eq: bool = False
+) -> bool:
     if quote_kind in ("none", "single") and decoded.startswith(("~/", "~\\")):
         return True
     if "=" in raw and not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", decoded):
-        _, raw_rhs = raw.split("=", 1)
-        if raw_rhs.startswith(("~/", "~\\")):
+        lhs, raw_rhs = raw.split("=", 1)
+        if lhs.startswith(('"', "'")):
+            return False
+        if not (lhs.startswith("-") or allow_bare_key_eq):
+            return False
+        if not raw_rhs.startswith(('"', "'")) and raw_rhs.startswith(("~/", "~\\")):
             return True
         if len(raw_rhs) >= 2 and raw_rhs[0] == "'" and raw_rhs[-1] == "'":
             inner = raw_rhs[1:-1].replace("''", "'")
             if inner.startswith(("~/", "~\\")):
                 return True
+        if len(raw_rhs) >= 2 and raw_rhs[0] == '"' and raw_rhs[-1] == '"':
+            inner = raw_rhs[1:-1]
+            if inner.startswith(("~/", "~\\")):
+                return True
+    return False
+
+
+def _ps51_has_unexpanded_tilde_in_args(
+    head_base: str, rest: list[tuple[str, str, str]]
+) -> bool:
+    """既知ネイティブ外部コマンドのパス引数候補のみに対し未展開 ~/ を検査する。"""
+    cmd_key = head_base[:-4] if head_base.endswith(".exe") else head_base
+    non_path_flags = PS51_NON_PATH_VALUE_FLAGS.get(cmd_key, frozenset())
+
+    skip_next = False
+    after_double_dash = False
+    saw_pattern_flag = False
+    git_subcmd: str | None = None
+    git_subcmd_pos_idx = 0
+    rg_pos_idx = 0
+    prev_flag = ""
+
+    for raw_tok, dec, qkind in rest:
+        low_dec = dec.lower()
+        if skip_next:
+            skip_next = False
+            prev_flag = ""
+            continue
+
+        if not after_double_dash and dec == "--":
+            after_double_dash = True
+            prev_flag = ""
+            continue
+
+        if not after_double_dash and dec.startswith("-"):
+            if cmd_key == "rg" and (
+                low_dec in ("-e", "--regexp", "-f", "--file")
+                or low_dec.startswith(("--regexp=", "--file="))
+            ):
+                saw_pattern_flag = True
+            elif cmd_key == "git" and git_subcmd == "grep" and low_dec in ("-e", "-f"):
+                saw_pattern_flag = True
+
+            if "=" in dec:
+                opt_lhs = low_dec.split("=", 1)[0]
+                if opt_lhs in non_path_flags:
+                    prev_flag = ""
+                    continue
+                if _token_has_unexpanded_tilde(raw_tok, dec, qkind):
+                    return True
+                prev_flag = ""
+                continue
+
+            if dec in non_path_flags or low_dec in non_path_flags:
+                skip_next = True
+                prev_flag = ""
+                continue
+
+            if cmd_key == "git" and dec in PS51_GIT_VALUE_FLAGS:
+                prev_flag = dec
+                continue
+
+            prev_flag = ""
+            continue
+
+        if cmd_key == "git" and git_subcmd is None and not prev_flag:
+            git_subcmd = low_dec
+            continue
+
+        allow_bare_eq = cmd_key == "git" and prev_flag == "-c"
+        is_pattern_positional = False
+        if cmd_key == "rg" and not saw_pattern_flag:
+            if rg_pos_idx == 0:
+                is_pattern_positional = True
+            rg_pos_idx += 1
+        elif cmd_key == "git" and git_subcmd == "grep" and not saw_pattern_flag and not prev_flag:
+            if git_subcmd_pos_idx == 0:
+                is_pattern_positional = True
+            git_subcmd_pos_idx += 1
+
+        prev_flag = ""
+        if is_pattern_positional:
+            continue
+
+        if _token_has_unexpanded_tilde(
+            raw_tok, dec, qkind, allow_bare_key_eq=allow_bare_eq
+        ):
+            return True
+
     return False
 
 
@@ -6529,9 +6788,8 @@ def _detect_powershell_51_traps(
 
             # パターン 2: 既知ネイティブ外部コマンド引数の未展開 ~/
             if _is_ps51_known_native(head_base):
-                for raw_tok, dec, qkind in rest:
-                    if _token_has_unexpanded_tilde(raw_tok, dec, qkind):
-                        return PS51_TILDE_REASON
+                if _ps51_has_unexpanded_tilde_in_args(head_base, rest):
+                    return PS51_TILDE_REASON
 
             # パターン 3: ネイティブコマンド出力への Select-Object -First
             if stage_idx > 0 and head_base in PS51_SELECT_CMDLETS:

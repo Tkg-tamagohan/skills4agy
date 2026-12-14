@@ -2838,8 +2838,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         [
             "## 2. スキル利用率・コスト・棚卸し一覧",
             "",
-            "| スキル | 7d利用 | 28d利用 | SKILL/Aux/Run(28d) | セッション(28d) | 保守(28d) | desc文字 | 本文行 | スクリプト/テスト | タグ |",
-            "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |",
+            "| スキル | 7d利用 | 28d利用 | SKILL/Aux/Run(28d) | セッション(28d) | 保守(28d) | desc文字 | 本文行 | 定型文字/比 | スクリプト/テスト | タグ |",
+            "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
         ]
     )
     for r in report["skills"]:
@@ -2848,10 +2848,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             if r["skill_md_reads_28d"] is None
             else f"{r['skill_md_reads_28d']}/{r['aux_reads_28d']}/{r['script_runs_28d']}"
         )
+        bp_chars = r.get("boilerplate_chars", 0)
+        bp_ratio = r.get("boilerplate_ratio", 0.0)
+        bp_info = f"{bp_chars} ({bp_ratio * 100:.1f}%)"
         st_info = f"{r['script_count']}/{r['test_case_count']}件"
         tags = ", ".join(f"`{t}`" for t in r["tags"]) if r["tags"] else "-"
         lines.append(
-            f"| `{r['name']}` | {_fmt_val(r['usage_7d'])} | {_fmt_val(r['usage_28d'])} | {triple} | {_fmt_val(r['sessions_28d'])} | {_fmt_val(r['maintenance_touches_28d'])} | {r['desc_chars']} | {r['body_lines']} | {st_info} | {tags} |"
+            f"| `{r['name']}` | {_fmt_val(r['usage_7d'])} | {_fmt_val(r['usage_28d'])} | {triple} | {_fmt_val(r['sessions_28d'])} | {_fmt_val(r['maintenance_touches_28d'])} | {r['desc_chars']} | {r['body_lines']} | {bp_info} | {st_info} | {tags} |"
         )
     lines.append("")
 
@@ -2893,6 +2896,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             + (", ".join(f"`{n}`" for n in cand["trim_description_candidates"]) or "なし"),
             f"- **本文分割候補 (>=180行)**: "
             + (", ".join(f"`{n}`" for n in cand["split_body_candidates"]) or "なし"),
+            f"- **高ボイラープレート比率候補 (`high_boilerplate_ratio`)**: "
+            + (", ".join(f"`{n}`" for n in cand.get("high_boilerplate_skills", ())) or "なし"),
+            f"- **直交委譲定型重複候補 (`orthogonal_delegation_boilerplate`)**: "
+            + (", ".join(f"`{n}`" for n in cand.get("orthogonal_delegation_skills", ())) or "なし"),
             "",
             "## 5. トリガー競合・ドリフト・結合・同期・衛生チェック",
             "",

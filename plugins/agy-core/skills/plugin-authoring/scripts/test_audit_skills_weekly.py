@@ -1950,6 +1950,12 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             self.assertIn("post_write_guard.py", md)
             self.assertIn("high_boilerplate_ratio", md)
             self.assertIn("orthogonal_delegation_boilerplate", md)
+            self.assertIn("定型文字/比", md)
+            self.assertIn("**高ボイラープレート比率候補 (`high_boilerplate_ratio`)**: `demo-skill`", md)
+            self.assertIn(
+                "**直交委譲定型重複候補 (`orthogonal_delegation_boilerplate`)**: `demo-skill`",
+                md,
+            )
 
     def test_asw_bp_07_aux_guides_stale_identifier_and_obsolete_convention(self) -> None:
         """ASW-BP-07: 補助ガイドと register-to-skills4agy.md の旧規約・未登録識別子を検出する。"""

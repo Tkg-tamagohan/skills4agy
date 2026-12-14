@@ -64,6 +64,29 @@ KNOWN_BINARY_SUFFIXES: tuple[str, ...] = (
     ".woff",
     ".woff2",
 )
+KNOWN_TEXT_SUFFIXES: tuple[str, ...] = (
+    ".md",
+    ".py",
+    ".json",
+    ".yml",
+    ".yaml",
+    ".txt",
+    ".toml",
+    ".ps1",
+    ".sh",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".css",
+    ".html",
+    ".xml",
+    ".csv",
+    ".ini",
+    ".cfg",
+)
+_UTF16_32_BOMS: tuple[bytes, ...] = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
 
 _SECRET_ENV_NAMES: tuple[str, ...] = (
     "GEMINI_API_KEY",
@@ -381,8 +404,13 @@ def scan_bytes(
     basename: str,
 ) -> list[tuple[int, str]]:
     """ファイル内容を検査し、(行番号, 種別) のリストを返す（行本文は保持しない）。"""
-    if b"\x00" in raw_bytes[:BINARY_PROBE_BYTES]:
+    has_utf16_32_bom = raw_bytes.startswith(_UTF16_32_BOMS)
+    is_known_text = basename.lower().endswith(KNOWN_TEXT_SUFFIXES)
+    if not has_utf16_32_bom and not is_known_text and b"\x00" in raw_bytes[:BINARY_PROBE_BYTES]:
         return []
+
+    if has_utf16_32_bom or (is_known_text and b"\x00" in raw_bytes):
+        return [(0, "invalid_utf8")]
 
     try:
         text = raw_bytes.decode("utf-8-sig")

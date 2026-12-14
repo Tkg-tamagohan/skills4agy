@@ -4458,10 +4458,16 @@ class TestPretoolGuard(unittest.TestCase):
         deny_cmds = [
             "devin --cloud -p --prompt-file prompt.txt",
             "devin.exe --cloud --prompt hello",
+            "devin --cloud",
+            "devin",
             "devin --model swe-2-max-lightning -p --prompt-file prompt.txt",
             "devin --model=swe-2-flash-1 -p --prompt-file prompt.txt",
             "devin -m gpt-5 -p --prompt-file prompt.txt",
             "devin -m=swe-2-max-lightning -p --prompt-file prompt.txt",
+            "devin -mswe-2-max-lightning -p --prompt-file prompt.txt",
+            'devin -p "hello"',
+            'devin --model swe-2-max --permission-mode dangerous -p "hello"',
+            'devin --model swe-2-max --permission-mode=bypass -p "hello"',
             "devin list",
             "devin.exe list --all",
         ]
@@ -4480,6 +4486,8 @@ class TestPretoolGuard(unittest.TestCase):
         # 読み取り専用の事前確認コマンドおよび許可モデル付き -p list は遮断しない
         for safe_cmd in (
             "devin --version",
+            "devin -v",
+            "devin --help",
             "devin auth status",
             "devin models list",
             'devin -p "list" --model swe-2-max',
@@ -4515,6 +4523,34 @@ class TestPretoolGuard(unittest.TestCase):
                     pg.evaluate_stage1(unsafe_out_cmd, cwd=str(repo_root), posix_shell=False)
                 )
 
+        # --cwd 指定時でも --prompt-file / --output-dir は呼び出し元 cwd 基準で境界検査される
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            sub_dir = tmp_root / "sub"
+            sub_dir.mkdir()
+            secret_tok = "ghp_" + "A" * 36
+            (tmp_root / "leak.txt").write_text(f"token={secret_tok}\n", encoding="utf-8")
+            (tmp_root / "ok_prompt.txt").write_text("safe prompt\n", encoding="utf-8")
+            cmd_cwd_leak = (
+                "python plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py "
+                "--prompt-file leak.txt --cwd sub --dry-run"
+            )
+            self.assertIsNone(
+                pg.evaluate_stage1(cmd_cwd_leak, cwd=str(tmp_root), posix_shell=False)
+            )
+            cmd_cwd_symlink = (
+                "python plugins/agy-core/skills/devin-cli-delegate/scripts/run_devin_delegate.py "
+                "--prompt-file ok_prompt.txt --cwd sub --output-dir scratch/out"
+            )
+            with mock.patch.object(
+                pg,
+                "_is_reparse_or_symlink",
+                side_effect=lambda p: Path(p).name == "scratch" and Path(p).parent == tmp_root,
+            ):
+                self.assertIsNone(
+                    pg.evaluate_stage1(cmd_cwd_symlink, cwd=str(tmp_root), posix_shell=False)
+                )
+
     def test_ps5_01_to_15_powershell_51_traps(self) -> None:
         """PS5-01〜PS5-15: PowerShell 5.1 定型罠（陽性・陰性・POSIX 除外・ヒアストリング保護・破壊優先）を検証する。"""
         # PS5-01: 裸の curl 陽性 -> deny
@@ -4539,6 +4575,8 @@ class TestPretoolGuard(unittest.TestCase):
         for cmd_03 in (
             "python ~/.gemini/script.py",
             "rg pattern ~/docs",
+            "rg -n pattern ~/docs",
+            "git grep foo '~/docs'",
             "git -C '~/repo' status",
             "python --config='~/foo.json'",
             "git -c core.excludesfile='~/ignore' status",
@@ -4547,11 +4585,19 @@ class TestPretoolGuard(unittest.TestCase):
                 res_03 = pg.evaluate_stage1(cmd_03, posix_shell=False)
                 self.assertEqual(res_03, ("deny", pg.PS51_TILDE_REASON))
 
-        # PS5-04: PowerShell コマンドレット、"$HOME/..."、URL 中の /~user/ は陰性
+        # PS5-04: PowerShell コマンドレット、"$HOME/..."、URL 中の /~user/、検索語・メッセージ引数 ~/ は陰性
         for cmd_04 in (
             "Get-Content ~/a.txt",
             'python "$HOME/.gemini/script.py"',
             "curl.exe https://example.com/~user/index.html",
+            "rg '~/' plugins/",
+            "rg '~/.gemini' README.md",
+            'rg "path=~/foo" plugins/',
+            "rg -e '~/' plugins/",
+            "git grep -n '~/' plugins/",
+            "git log -S '~/' -p",
+            "git commit -m '~/config'",
+            "gh pr list --search '~/foo'",
         ):
             with self.subTest(ps5_04=cmd_04):
                 res_04 = pg.evaluate_stage1(cmd_04, posix_shell=False)
