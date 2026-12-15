@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 CLI_NAME = "read_file_guard"
-CLI_VERSION = "0.16.1"
+CLI_VERSION = "0.16.2"
 CLI_KIND = "hook"
 
 DEFAULT_MODE = "deny"
