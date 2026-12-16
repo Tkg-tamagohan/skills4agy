@@ -233,14 +233,37 @@ def build_media_block(
     return block
 
 
+def _is_youtube_url(uri: str) -> bool:
+    parsed = urllib.parse.urlparse(uri)
+    host = (parsed.hostname or "").lower()
+    return host in YOUTUBE_HOSTS or host.endswith(".youtube.com")
+
+
+def _is_public_youtube_url(uri: str) -> bool:
+    parsed = urllib.parse.urlparse(uri)
+    return parsed.scheme.lower() in {"http", "https"} and _is_youtube_url(uri)
+
+
 def build_uri_block(
     uri: str,
-    mime_type: str,
+    mime_type: str | None = None,
     resolution: str | None = None,
 ) -> dict[str, Any]:
     """URI 指定のメディアブロックを構築する。"""
+    if mime_type is None:
+        if _is_public_youtube_url(uri):
+            block: dict[str, Any] = {
+                "type": "video",
+                "uri": uri,
+            }
+            if resolution is not None:
+                block["resolution"] = resolution
+            return block
+        raise ValueError(
+            f"--uri-mime は公開 YouTube URL 以外の URI では必須です: {uri}"
+        )
     block_type = block_type_for_mime(mime_type)
-    block: dict[str, Any] = {
+    block = {
         "type": block_type,
         "uri": uri,
         "mime_type": mime_type.strip().lower(),
@@ -312,12 +335,6 @@ def parse_inline_questions(
     return questions
 
 
-def _is_youtube_url(uri: str) -> bool:
-    parsed = urllib.parse.urlparse(uri)
-    host = (parsed.hostname or "").lower()
-    return host in YOUTUBE_HOSTS or host.endswith(".youtube.com")
-
-
 def _validate_input_block(block: Any, idx: int) -> list[str]:
     errors: list[str] = []
     prefix = f"input[{idx}]"
@@ -343,8 +360,7 @@ def _validate_input_block(block: Any, idx: int) -> list[str]:
         block_type == "video"
         and isinstance(uri, str)
         and bool(uri)
-        and urllib.parse.urlparse(uri).scheme.lower() in {"http", "https"}
-        and _is_youtube_url(uri)
+        and _is_public_youtube_url(uri)
     )
 
     mime = block.get("mime_type")
@@ -368,9 +384,9 @@ def _validate_input_block(block: Any, idx: int) -> list[str]:
                 f"{prefix}: Cloud Storage の gs:// URI は非対応です。"
                 "Files API URI、HTTPS URL、または Base64 data を使用してください。"
             )
-        elif _is_youtube_url(uri) and block_type != "video":
+        elif _is_youtube_url(uri) and not is_youtube_video:
             errors.append(
-                f"{prefix}: YouTube URL は video ブロックでのみ指定できます。"
+                f"{prefix}: YouTube URL は video ブロックの http(s) URL のみ指定できます。"
                 "Files API URI、HTTPS URL、または Base64 data を使用してください。"
             )
 
@@ -886,7 +902,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="--media に対応する MIME タイプ（省略時は拡張子から推定）",
     )
     parser.add_argument("--uri", action="append", default=[], help="外部 HTTPS または Files API URI")
-    parser.add_argument("--uri-mime", action="append", default=[], help="--uri に対応する MIME タイプ")
+    parser.add_argument(
+        "--uri-mime",
+        action="append",
+        default=[],
+        help="--uri に対応する MIME タイプ（公開 YouTube 動画 URL のみ省略可）",
+    )
     parser.add_argument(
         "--resolution",
         choices=["low", "medium", "high", "ultra_high"],
@@ -956,10 +977,16 @@ def _build_input_blocks(
         explicit_mime = args.mime_type[idx] if args.mime_type else None
         blocks.append(build_media_block(Path(media_str), mime_type=explicit_mime, resolution=args.resolution))
 
-    if len(args.uri) != len(args.uri_mime):
+    if args.uri_mime and len(args.uri) != len(args.uri_mime):
         raise ValueError("--uri と --uri-mime は同じ個数でペア指定してください。")
-    for uri, uri_mime in zip(args.uri, args.uri_mime):
-        blocks.append(build_uri_block(uri, uri_mime, resolution=args.resolution))
+    for idx, uri in enumerate(args.uri):
+        raw_mime = args.uri_mime[idx] if args.uri_mime else None
+        normalized_mime = (
+            None
+            if (raw_mime is None or (raw_mime.strip() == "" and _is_public_youtube_url(uri)))
+            else raw_mime
+        )
+        blocks.append(build_uri_block(uri, normalized_mime, resolution=args.resolution))
 
     return blocks
 

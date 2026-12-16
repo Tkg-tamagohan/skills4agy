@@ -30,7 +30,7 @@ AGY App 側で指摘のトリアージと修正を行うため、誤検知と重
 - **外部コマンドと API 呼び出しの安全性**：`subprocess` で `shell=False` を保っているか、`--` によるオプション注入防止があるか、保護ブランチや対象 PR 外の GraphQL スレッドを誤操作しないか、`check_devin_review.py` の接続先制限が緩んでいないか確認する。
 - **境界値、状態管理、エラー処理の漏れ**：未置換プレースホルダの残留、ファイル生成時のロールバック漏れ、並行実行時の競合、JSON や数値判定（Python の `bool` は `int` のサブクラス）の取りこぼしがないか確認する。
 - **Windows と UTF-8 の互換性**：標準入出力とファイル入出力で明示的な UTF-8 指定があるか、日本語パス向けに `git -c core.quotePath=false` と区切り正規化を行っているか、BOM や `U+FFFD` を混入させないか確認する。
-- **Decisions API 固有の仕様**：二値質問の型に `"noul"` を使っているか（`"bool"` は不可、`choice` や `score` は用途に応じて許可）、しきい値が `(0.01, 0.99)` の範囲内か、HTTP 400 と HTTP 200 の双方の安全ブロックを処理しているか確認する。
+- **Decisions API 固有の仕様**：二値質問の型に `"noul"` を使っているか（`"bool"` は不可、`choice` や `score` は用途に応じて許可）、しきい値が `gemini-decision-2` では `(0.0, 1.0)`（`gemini-decision-1` 明示時のみ `(0.01, 0.99)`）の範囲内か、公開 YouTube URL の `video` ブロック（`http`/`https`）限定および `resolution="ultra_high"` の `image` ブロック限定を満たしているか、HTTP 400 と HTTP 200 の双方の安全ブロックを処理しているか確認する。
 
 ## 指摘を抑えてほしい観点と除外対象（Ignore）
 

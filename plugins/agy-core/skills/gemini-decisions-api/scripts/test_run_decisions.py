@@ -988,6 +988,9 @@ class TestRunDecisions(unittest.TestCase):
             {"type": "video", "uri": "https://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "application/octet-stream"},
             {"type": "video", "uri": "https://example.com/clip.mp4"},
             {"type": "video", "uri": "gs://youtube.com/clip.mp4"},
+            {"type": "video", "uri": "ftp://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "video/mp4"},
+            {"type": "video", "uri": "file://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "video/mp4"},
+            {"type": "video", "uri": "//www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "video/mp4"},
         ):
             with self.subTest(bad_block=bad_block):
                 self.assertTrue(
@@ -1072,6 +1075,97 @@ class TestRunDecisions(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "")
         parsed = json.loads(stdout.getvalue())
         self.assertEqual(parsed["model"], "gemini-decision-1")
+
+    def test_gd29_cli_youtube_uri_without_mime_type(self) -> None:
+        """GD-29: CLI --uri および build_uri_block で公開 YouTube URL の mime_type 省略を許可し、不正 URI や非 YouTube 省略を拒否する。"""
+        for yt_uri in (
+            "https://www.youtube.com/watch?v=9hE5-98ZeCg",
+            "https://youtu.be/9hE5-98ZeCg",
+        ):
+            with self.subTest(yt_uri=yt_uri):
+                block = rd.build_uri_block(yt_uri)
+                self.assertEqual(block, {"type": "video", "uri": yt_uri})
+                block_res = rd.build_uri_block(yt_uri, None, resolution="high")
+                self.assertEqual(block_res, {"type": "video", "uri": yt_uri, "resolution": "high"})
+
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = rd.main(
+                        ["--uri", yt_uri, "--noul", "q1=動画に文字が含まれますか？", "--dry-run"],
+                        env={},
+                    )
+                self.assertEqual(code, 0)
+                self.assertEqual(stderr.getvalue(), "")
+                parsed = json.loads(stdout.getvalue())
+                self.assertEqual(parsed["input"], [{"type": "video", "uri": yt_uri}])
+
+        # 複数 --uri 混在時に公開 YouTube URL 側を --uri-mime "" で省略できる
+        stdout_mix = io.StringIO()
+        stderr_mix = io.StringIO()
+        with contextlib.redirect_stdout(stdout_mix), contextlib.redirect_stderr(stderr_mix):
+            code_mix = rd.main(
+                [
+                    "--uri",
+                    "https://example.com/photo.png",
+                    "--uri-mime",
+                    "image/png",
+                    "--uri",
+                    "https://www.youtube.com/watch?v=9hE5-98ZeCg",
+                    "--uri-mime",
+                    "",
+                    "--noul",
+                    "q1=内容を確認してください",
+                    "--dry-run",
+                ],
+                env={},
+            )
+        self.assertEqual(code_mix, 0)
+        self.assertEqual(stderr_mix.getvalue(), "")
+        parsed_mix = json.loads(stdout_mix.getvalue())
+        self.assertEqual(
+            parsed_mix["input"],
+            [
+                {"type": "image", "uri": "https://example.com/photo.png", "mime_type": "image/png"},
+                {"type": "video", "uri": "https://www.youtube.com/watch?v=9hE5-98ZeCg"},
+            ],
+        )
+
+        # 非 YouTube URI で mime_type 省略や空文字、個数不一致、非 HTTP(S) YouTube URL は拒否される
+        with self.assertRaises(ValueError):
+            rd.build_uri_block("https://example.com/clip.mp4", None)
+
+        for bad_argv in (
+            ["--uri", "https://example.com/clip.mp4", "--noul", "q1=test", "--dry-run"],
+            ["--uri", "https://example.com/clip.mp4", "--uri-mime", "", "--noul", "q1=test", "--dry-run"],
+            [
+                "--uri",
+                "https://www.youtube.com/watch?v=9hE5-98ZeCg",
+                "--uri",
+                "https://example.com/a.png",
+                "--uri-mime",
+                "image/png",
+                "--noul",
+                "q1=test",
+                "--dry-run",
+            ],
+            [
+                "--uri",
+                "ftp://www.youtube.com/watch?v=9hE5-98ZeCg",
+                "--uri-mime",
+                "video/mp4",
+                "--noul",
+                "q1=test",
+                "--dry-run",
+            ],
+        ):
+            with self.subTest(bad_argv=bad_argv):
+                stdout_err = io.StringIO()
+                stderr_err = io.StringIO()
+                with contextlib.redirect_stdout(stdout_err), contextlib.redirect_stderr(stderr_err):
+                    code_err = rd.main(bad_argv, env={})
+                self.assertEqual(code_err, 2)
+                self.assertTrue(stderr_err.getvalue())
 
 
 if __name__ == "__main__":
