@@ -31,6 +31,40 @@
       },
       "threshold": 0.70,
       "warn_threshold": 0.40
+    },
+    "run_decisions_youtube_uri_parity": {
+      "heading": "PR51-PRG-001",
+      "description": "shared/decision1_runtime/run_decisions.py で公開 YouTube URL の許可判定（_is_public_youtube_url）と拒否分岐（_is_youtube_url かつ not is_youtube_video）、および CLI 構築経路（build_uri_block / _build_input_blocks）と検証経路（_validate_input_block）の mime_type 省略許容条件を一致させる。",
+      "start_line": 35,
+      "end_line": 50,
+      "path_globs": [
+        "shared/decision1_runtime/run_decisions.py"
+      ],
+      "instructions": "Does the Git diff in shared/decision1_runtime/run_decisions.py break parity in YouTube URI handling or mime_type omission rules across _is_youtube_url, _is_public_youtube_url, build_uri_block, _build_input_blocks, and _validate_input_block—specifically by (1) allowing a non-http(s) scheme (such as ftp://, file://, or scheme-less //) or non-video YouTube URI to bypass rejection in _validate_input_block (including when mime_type is provided), or (2) causing build_uri_block / _build_input_blocks and _validate_input_block to disagree on allowing omitted/blank mime_type solely for public http(s) YouTube video URLs while still requiring mime_type for non-YouTube URIs? Evaluate only modified hunks in these URI functions, ignoring untouched distant functions/hunks in the same file, unrelated helpers (build_media_block, infer_mime_type, block_type_for_mime, enrich_response, call_decisions_api, call_decisions_backend, format_table, parse_inline_questions), and removed '-' lines EXCEPT '-' lines that delete or weaken _is_public_youtube_url, is_youtube_video, the 'elif _is_youtube_url(uri) and not is_youtube_video:' rejection guard, or the public-YouTube mime_type omission parity.",
+      "criteria": {
+        "true_description": "The diff in shared/decision1_runtime/run_decisions.py (including '-' deletions per the EXCEPT clause) introduces or leaves a YouTube URI scheme/type validation gap (for example, checking only block_type != 'video' so ftp://, file://, or // YouTube URIs with mime_type pass _validate_input_block, or deleting the _is_youtube_url and not is_youtube_video guard), OR causes build_uri_block / _build_input_blocks and _validate_input_block to diverge on mime_type omission for public http(s) YouTube video URLs vs non-YouTube URIs.",
+        "false_description": "The diff does not modify shared/decision1_runtime/run_decisions.py, only touches unrelated functions or untouched distant functions/hunks in the same file (such as build_media_block, format_table, enrich_response, or API transport helpers), or keeps _is_public_youtube_url (http/https + _is_youtube_url), the '_is_youtube_url(uri) and not is_youtube_video' rejection guard, and CLI/validator mime_type omission parity intact (allowing explicit mime_type on valid http(s) YouTube video blocks and honoring removed '-' lines per the EXCEPT clause)."
+      },
+      "threshold": 0.70,
+      "warn_threshold": 0.40
+    },
+    "decisions_api_spec_review_md_sync": {
+      "heading": "PR51-PRG-002",
+      "description": "shared/decision1_runtime/run_decisions.py または plugins/agy-core/skills/gemini-decisions-api/**/*.md で REVIEW.md の Decisions API 固有仕様（既定モデル・質問型・noul 閾値範囲・YouTube URL や resolution='ultra_high' 制約・二経路安全ブロック）を変更するときは REVIEW.md も同時更新し矛盾を残さない。",
+      "start_line": 51,
+      "end_line": 68,
+      "path_globs": [
+        "shared/decision1_runtime/run_decisions.py",
+        "plugins/agy-core/skills/gemini-decisions-api/**/*.md",
+        "REVIEW.md"
+      ],
+      "instructions": "Does the Git diff change any Decisions API specification item tracked by REVIEW.md's 'Decisions API 固有の仕様' bullet—namely (a) DEFAULT_MODEL or supported question types (noul vs forbidden bool, choice, score), (b) noul probability or valid threshold bounds (e.g., (0.0, 1.0) for gemini-decision-2 and (0.01, 0.99) for gemini-decision-1), (c) public http(s) YouTube URL video-only restriction or resolution='ultra_high' image-only restriction, or (d) dual-path HTTP 400 and HTTP 200 prompt_feedback safety block handling—in shared/decision1_runtime/run_decisions.py or plugins/agy-core/skills/gemini-decisions-api/**/*.md without updating REVIEW.md to stay consistent, OR contradict/delete REVIEW.md's 'Decisions API 固有の仕様' bullet without matching code/skill updates? Ignore untouched distant functions/hunks in the same file, non-tracked changes (such as CLI table formatting, timeout/retry/masking refactors, rate-limit or pricing tables, SDK snippet formatting, wording/slop-lint fixes), unrelated sections of REVIEW.md outside 'Decisions API 固有の仕様', and removed '-' lines EXCEPT '-' lines that delete or weaken the 'Decisions API 固有の仕様' bullet in REVIEW.md or remove one of the tracked constraints (a)-(d) in code/skill docs without updating REVIEW.md.",
+      "criteria": {
+        "true_description": "The diff (including '-' deletions per the EXCEPT clause) modifies or removes any of the REVIEW.md-tracked Decisions API constraints (a)-(d) in shared/decision1_runtime/run_decisions.py or plugins/agy-core/skills/gemini-decisions-api/**/*.md while leaving REVIEW.md absent or inconsistent, OR deletes/alters the 'Decisions API 固有の仕様' bullet in REVIEW.md so it contradicts the code/skill docs.",
+        "false_description": "The diff does not touch any tracked Decisions API constraint (a)-(d) (for example, only modifying format_table, transport/masking internals, rate-limit/pricing docs, wording/typos, or unrelated REVIEW.md sections such as 意図的な設計例外 and untouched distant functions/hunks in the same file), OR updates REVIEW.md's 'Decisions API 固有の仕様' bullet consistently alongside the code/skill spec change (honoring removed '-' lines per the EXCEPT clause)."
+      },
+      "threshold": 0.70,
+      "warn_threshold": 0.40
     }
   }
 }
