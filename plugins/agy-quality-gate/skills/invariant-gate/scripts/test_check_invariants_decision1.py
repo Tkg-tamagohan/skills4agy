@@ -1316,17 +1316,51 @@ class TestInvariantGate(unittest.TestCase):
                     f'{{"questions": {{"q_custom": {{"instructions": "check rule", {body_json}}}}}}}',
                 )
 
-            bad_literals = ["true", "false", "NaN", "Infinity", "-Infinity", '"0.7"', "0.0", "1.0", "-0.2"]
+            huge_pos_int = "1" + "0" * 309
+            huge_neg_int = "-" + huge_pos_int
+            bad_literals = [
+                "true",
+                "false",
+                "NaN",
+                "Infinity",
+                "-Infinity",
+                huge_pos_int,
+                huge_neg_int,
+                '"0.7"',
+                "0.0",
+                "1.0",
+                "-0.2",
+            ]
             for idx, lit in enumerate(bad_literals):
                 q_t = _write_q(f"bad_t_{idx}.json", f'"threshold": {lit}')
                 with self.assertRaises(gate.GateError) as ctx_t:
                     gate.load_custom_questions(q_t, root)
-                self.assertEqual(ctx_t.exception.code, "invalid_threshold", f"threshold={lit}")
+                self.assertEqual(ctx_t.exception.code, "invalid_threshold", f"threshold={lit[:20]}")
 
                 q_w = _write_q(f"bad_w_{idx}.json", f'"warn_threshold": {lit}')
                 with self.assertRaises(gate.GateError) as ctx_w:
                     gate.load_custom_questions(q_w, root)
-                self.assertEqual(ctx_w.exception.code, "invalid_warn_threshold", f"warn_threshold={lit}")
+                self.assertEqual(ctx_w.exception.code, "invalid_warn_threshold", f"warn_threshold={lit[:20]}")
+
+            # 309 桁以上の巨大整数が CLI 経由でも unexpected_error ではなく invalid_threshold になる
+            q_huge = _write_q("huge_int.json", f'"threshold": {huge_pos_int}')
+            code_h, out_h, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q_huge),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code_h, 2)
+            err_h = json.loads(out_h)
+            self.assertEqual(err_h["code"], "invalid_threshold")
+            self.assertLess(len(err_h["error"]), 200)
 
             for idx, (t_lit, w_lit) in enumerate((("0.50", "0.50"), ("0.50", "0.60"))):
                 q_ord = _write_q(f"bad_ord_{idx}.json", f'"threshold": {t_lit}, "warn_threshold": {w_lit}')
@@ -1579,6 +1613,14 @@ class TestInvariantGate(unittest.TestCase):
         with self.assertRaises(gate.GateError) as ctx_inf:
             gate.evaluate_answers(enriched, [_make_rule(warn_threshold=float("inf"))])
         self.assertEqual(ctx_inf.exception.code, "invalid_warn_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_huge_t:
+            gate.evaluate_answers(enriched, [_make_rule(threshold=10**309)])
+        self.assertEqual(ctx_huge_t.exception.code, "invalid_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_huge_w:
+            gate.evaluate_answers(enriched, [_make_rule(warn_threshold=-(10**309))])
+        self.assertEqual(ctx_huge_w.exception.code, "invalid_warn_threshold")
 
         with self.assertRaises(gate.GateError) as ctx_partial:
             gate.evaluate_answers(enriched, [_make_rule(threshold=0.30)])

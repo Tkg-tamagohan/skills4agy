@@ -635,7 +635,13 @@ def validate_threshold_value(
             error_code,
             f"{prefix}{field_name} は数値（bool 不可）で指定してください（現在値: {value!r}）。",
         )
-    float_val = float(value)
+    try:
+        float_val = float(value)
+    except OverflowError as exc:
+        raise GateError(
+            error_code,
+            f"{prefix}{field_name} は有限の数値で指定してください。",
+        ) from exc
     if not math.isfinite(float_val):
         raise GateError(
             error_code,
