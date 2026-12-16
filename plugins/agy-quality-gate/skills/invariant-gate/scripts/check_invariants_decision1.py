@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gemini Decision 1 を用いたプロジェクト非依存の不変条件検査 CLI。
+"""Gemini Decisions API を用いたプロジェクト非依存の不変条件検査 CLI。
 
 任意のリポジトリの git diff とルール文書（AGENTS.md / GEMINI.md / CLAUDE.md /
 .agents/rules/*.md / .agent/rules/*.md / _agents/rules/*.md / _agent/rules/*.md /
@@ -1181,7 +1181,7 @@ def format_report_table(report: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="git diff とルール文書を Gemini Decision 1 で一括突合する汎用不変条件検査 CLI"
+        description="git diff とルール文書を Gemini Decisions API で一括突合する汎用不変条件検査 CLI"
     )
     parser.add_argument("--repo-root", help="対象リポジトリのルートパス（省略時は git rev-parse で自動検出）")
     parser.add_argument("--base", help="比較ベース参照（<ref>...HEAD を比較）")
@@ -1202,7 +1202,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strict", action="store_true", help="警告検出時に終了コード 1、ルール 0 件時に 2 を返す")
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="入力文字数上限（既定: 400000）")
     parser.add_argument("--backend", choices=("auto", "sdk", "rest"), default="auto", help="API 呼び出し経路（既定: auto）")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"モデル ID（既定: {DEFAULT_MODEL}）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="REST エンドポイント URL")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="HTTP タイムアウト秒（既定: 30）")
     parser.add_argument("--format", choices=("table", "json"), default="table", help="出力形式（既定: table）")

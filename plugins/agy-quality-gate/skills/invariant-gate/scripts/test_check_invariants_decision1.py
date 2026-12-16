@@ -183,7 +183,7 @@ class TestInvariantGate(unittest.TestCase):
             self.assertGreaterEqual(len(dry_data["rules"]), 1)
 
     def test_INV_04_sdk_call_specification(self) -> None:
-        """INV-04: SDK 経路で v1beta・gemini-decision-1・改行区切り input・肯定文 noul が 1 回呼ばれる。"""
+        """INV-04: SDK 経路で v1beta・gemini-decision-2・改行区切り input・肯定文 noul が 1 回呼ばれる。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_file(root / "AGENTS.md", "# Rules\n\n## Style\n- Do not leave debug print.\n")
@@ -234,7 +234,8 @@ class TestInvariantGate(unittest.TestCase):
             self.assertEqual(init_calls[0]["http_options"], {"api_version": "v1beta"})
             self.assertEqual(len(create_calls), 1)
             req = create_calls[0]
-            self.assertEqual(req["model"], "gemini-decision-1")
+            self.assertEqual(req["model"], gate.DEFAULT_MODEL)
+            self.assertEqual(req["model"], "gemini-decision-2")
             input_blocks = req["input"]
             assert isinstance(input_blocks, list)
             for block in input_blocks:
@@ -250,7 +251,7 @@ class TestInvariantGate(unittest.TestCase):
     def test_INV_05_fallback_to_rest_on_missing_or_old_sdk(self) -> None:
         """INV-05: ImportError または client.decisions 不在時に run_decisions REST へ自動フォールバックする。"""
         payload = {
-            "model": "gemini-decision-1",
+            "model": gate.DEFAULT_MODEL,
             "input": [{"type": "text", "text": "diff\n"}],
             "questions": {"q1": {"type": "noul", "instructions": "Does it violate rule?"}},
         }
@@ -1121,6 +1122,56 @@ class TestInvariantGate(unittest.TestCase):
         self.assertIn("検査前に対象ファイルをステージして `--staged` を使うか", skill_text)
         self.assertIn("unified diff を外部で生成して `--diff-file` で入力する", skill_text)
         self.assertNotIn("未追跡ファイルも含む作業ツリー全体の検査には `pr_ops.py invariant-check` を使う", skill_text)
+
+    def test_INV_21_decision2_full_range_noul_boundaries(self) -> None:
+        """INV-21: Decision 2 の [0, 1] 全域 noul（0.003=通過、0.998=違反候補）が正しく分類される。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root / "AGENTS.md", "# Rules\n\n## Style\n- Do not leave debug print.\n")
+            diff_file = _write_file(root / "change.diff", SAMPLE_DIFF)
+
+            def _make_fake_sdk(noul_val: float):
+                class FakeDecisionsResource:
+                    def create(self, **kwargs: object) -> dict[str, object]:
+                        q_map = kwargs["questions"]
+                        assert isinstance(q_map, dict)
+                        return {
+                            "answers": {
+                                k: {"type": "noul", "noul": noul_val, "confidence": max(noul_val, 1.0 - noul_val)}
+                                for k in q_map
+                            }
+                        }
+
+                class FakeClient:
+                    def __init__(self, **_kwargs: object) -> None:
+                        self.decisions = FakeDecisionsResource()
+
+                fake_google = types.ModuleType("google")
+                fake_genai = types.ModuleType("google.genai")
+                fake_genai.Client = FakeClient  # type: ignore[attr-defined]
+                fake_google.genai = fake_genai  # type: ignore[attr-defined]
+                return {"google": fake_google, "google.genai": fake_genai}
+
+            with mock.patch.dict(sys.modules, _make_fake_sdk(0.003)):
+                code_pass, out_pass, _ = _run_cli_capture(
+                    ["--repo-root", str(root), "--diff-file", str(diff_file), "--backend", "auto", "--format", "json"],
+                    env_override={"GEMINI_API_KEY": "test-dummy-key-12345"},
+                )
+            self.assertEqual(code_pass, 0)
+            data_pass = json.loads(out_pass)
+            self.assertEqual(data_pass["status"], "passed")
+            self.assertEqual(len(data_pass["violation_candidates"]), 0)
+            self.assertGreaterEqual(data_pass["passed_count"], 1)
+
+            with mock.patch.dict(sys.modules, _make_fake_sdk(0.998)):
+                code_viol, out_viol, _ = _run_cli_capture(
+                    ["--repo-root", str(root), "--diff-file", str(diff_file), "--backend", "auto", "--format", "json"],
+                    env_override={"GEMINI_API_KEY": "test-dummy-key-12345"},
+                )
+            self.assertEqual(code_viol, 1)
+            data_viol = json.loads(out_viol)
+            self.assertEqual(data_viol["status"], "violations_detected")
+            self.assertGreaterEqual(len(data_viol["violation_candidates"]), 1)
 
 
 if __name__ == "__main__":

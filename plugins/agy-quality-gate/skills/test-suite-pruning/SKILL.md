@@ -61,7 +61,7 @@ description: 既存テストスイートの不要や冗長なテストを走査�
    対象テストファイルが多く単独走査が重い場合は、`repo-drift-audit` の 2 段ファンアウトへ切り替える。
 2. **走査と履歴および仕様の裏取り**：候補ごとにファイル、行番号、テスト名や ID、不要と判断した症状を記録する。
    対象コード、仕様書、コメントに加え、`git log` と `git blame` で導入経緯を調べ、回帰テストや保留 Issue の有無を確認する。
-   対象テストが多く全件を最初から精読すると負荷が高い場合は、同梱スクリプト `scripts/screen_tests_decision1.py` を使って Gemini Decision 1 で保護対象を先行除外できる。
+   対象テストが多く全件を最初から精読すると負荷が高い場合は、同梱スクリプト `scripts/screen_tests_decision1.py` を使って Gemini Decision 2 で保護対象を先行除外できる。
    `id`、`file`、`line`、`test_name`、`code`（任意の `git_log` と `spec_refs`）を持つ JSON 配列を `--input` または `--stdin` で渡すと、保護対象 5 条件の確率 `0.65` 以上または高信頼度の保護判定となった候補へ `skip_keep` が返り、精査対象を `verify_for_prune` と `review_for_discussion` へ絞り込める。
    `verify_for_prune` が返った候補でもそのまま削除せず、手順 3 で代替検証を実コード照合したうえで整理可否を確定する。
    実秘密鍵ヘッダや主要 API トークンを含む候補は送信前に終了コード `2` で遮断され、環境変数 `GEMINI_API_KEY` が不要な `--dry-run` で入力構造と質問ペイロードを事前確認できる。

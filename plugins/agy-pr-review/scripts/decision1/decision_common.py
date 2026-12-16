@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decision 1 系 CLI 群で共有する数値判定、usage 集計、Markdown 整形、エラー出力、glob 補助モジュール。
+"""Decisions API 系 CLI 群で共有する数値判定、usage 集計、Markdown 整形、エラー出力、glob 補助モジュール。
 
 外部依存を持たず Python 標準ライブラリのみで動作する。
 """

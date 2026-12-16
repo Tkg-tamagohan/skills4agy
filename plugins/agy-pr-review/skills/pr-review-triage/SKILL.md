@@ -24,6 +24,7 @@ description: PR レビュー指摘と GraphQL スレッドを実コードや設�
 2. 指摘件数が 5 件以上のときは、任意で `scripts/triage_decision1.py`（`--input`、`--pr-json`、`--cwd`、`--dry-run` / `--output`）を使い一次プリラベルする。
    - 秘密情報混入時は送信前に終了コード `2` で遮断される。
    - 信頼度 `0.80` 以上、区分 `other` 以外、要確認度 `0.50` 未満をすべて満たす項目は確定候補、残りは重点精査対象（`needs_deep_review: true`）に振り分け、`dispatch_mode` は Stage 2 の作業振り分け参考値として使う。
+   - `severity_confidence` は `gemini-decision-2` の spread-aware confidence（期待値周囲への分布集中度）を表す。
    - プリラベルに誤検知や設計例外の専用区分はないため、`unfixed_reproduces` 等も次手順の反証確認を通してから採否を決める。
 3. 未解消に見える指摘は修正方針を立てる前に次の 3 点で反証側から点検する。
    - **到達可能性の反証**：呼び出し元の型制約、前段の入力検証、ロック取得順序、実行環境前提で発火条件がすでに遮断されていないか確認する。

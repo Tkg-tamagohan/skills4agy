@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gemini Decision 1 を用いた test-suite-pruning 保護対象フィルタ CLI。
+"""Gemini Decisions API を用いた test-suite-pruning 保護対象フィルタ CLI。
 
 テスト候補一覧 JSON（--input または --stdin）を受け取り、秘密情報混入を
 送信前に遮断したうえで、各候補に対して保護対象 5 条件（noul）と区分選択
@@ -559,11 +559,11 @@ def format_screening_table(report: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Gemini Decision 1 で test-suite-pruning の保護対象を一次判定する CLI"
+        description="Gemini Decisions API で test-suite-pruning の保護対象を一次判定する CLI"
     )
     parser.add_argument("--input", help="テスト候補配列を格納した UTF-8 JSON ファイルパス")
     parser.add_argument("--stdin", action="store_true", help="標準入力から UTF-8 JSON 配列を読み込む")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"モデル ID（既定: {DEFAULT_MODEL}）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="API エンドポイント URL")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="HTTP タイムアウト秒")
     parser.add_argument(

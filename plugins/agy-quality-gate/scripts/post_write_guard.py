@@ -20,7 +20,7 @@ import sys
 from typing import Any
 
 CLI_NAME = "post_write_guard"
-CLI_VERSION = "0.16.2"
+CLI_VERSION = "0.16.3"
 CLI_KIND = "hook"
 
 DEFAULT_MODE = "on"

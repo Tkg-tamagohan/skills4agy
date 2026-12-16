@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decision 1 系 CLI 群で共有する秘密情報検査、マスク、.env 判定、UTF-8 標準入出力設定モジュール。
+"""Decisions API 系 CLI 群で共有する秘密情報検査、マスク、.env 判定、UTF-8 標準入出力設定モジュール。
 
 外部依存を持たず Python 標準ライブラリのみで動作する。
 """

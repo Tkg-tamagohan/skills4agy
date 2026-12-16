@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""repo-drift-audit 向け Gemini Decision 1 一次スクリーニング CLI（ファサード）。
+"""repo-drift-audit 向け Gemini Decisions API 一次スクリーニング CLI（ファサード）。
 
 `drift_repo.py` と `drift_format.py` の公開シンボルを再エクスポートしつつ、
 docs（チャンク/単一）、backlog（見出しパンくず・Markdown 表対応）、
@@ -1963,7 +1963,7 @@ def _run_candidates_subcommand(
 
 
 def _add_shared_api_options(parser: argparse.ArgumentParser, default_max_chars: int) -> None:
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"モデル ID（既定: {DEFAULT_MODEL}）")
     parser.add_argument(
         "--backend",
         choices=("auto", "sdk", "rest"),
@@ -2004,7 +2004,7 @@ def _add_shared_api_options(parser: argparse.ArgumentParser, default_max_chars: 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Gemini Decision 1 で repo-drift-audit の一次スクリーニングを行う CLI"
+        description="Gemini Decisions API で repo-drift-audit の一次スクリーニングを行う CLI"
     )
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 

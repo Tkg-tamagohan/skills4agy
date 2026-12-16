@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gemini Decision 1 を用いた Antigravity transcript.jsonl 重要ステップ一括選別 CLI。
+"""Gemini Decisions API（既定: gemini-decision-2）を用いた Antigravity transcript.jsonl 重要ステップ一括選別 CLI。
 
 長大セッションの会話ログ（transcript.jsonl）をローカルで正規化・シークレットマスクし、
 1 回の Decisions API 呼び出し（出力トークン 0）で各ステップを 4 区分へ一括分類する。
@@ -124,7 +124,7 @@ class TranscriptStep:
 
 @dataclass
 class ClassifiedStep:
-    """Decision 1 による分類結果付きのステップ。"""
+    """Decisions API による分類結果付きのステップ。"""
 
     step: TranscriptStep
     choice: str
@@ -634,7 +634,7 @@ def render_markdown(
     kept_total = len(decisions) + len(gotchas) + len(states)
 
     lines: list[str] = [
-        "# Transcript Triage Result (Decision 1)",
+        "# Transcript Triage Result (Decisions API)",
         "",
         "## Summary",
         f"- transcript: `{transcript_path}`",
@@ -841,7 +841,7 @@ def render_json_result(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Antigravity transcript.jsonl の重要ステップを Decision 1 で一括選別する CLI"
+        description="Antigravity transcript.jsonl の重要ステップを Decisions API で一括選別する CLI"
     )
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--transcript", help="対象 transcript.jsonl のパス")

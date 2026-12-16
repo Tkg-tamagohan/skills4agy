@@ -35,7 +35,7 @@ if str(_PLUGIN_DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "run_devin_delegate"
-CLI_VERSION = "0.11.0"
+CLI_VERSION = "0.11.1"
 CLI_KIND = "cli"
 
 ALLOWED_MODELS: frozenset[str] = frozenset(

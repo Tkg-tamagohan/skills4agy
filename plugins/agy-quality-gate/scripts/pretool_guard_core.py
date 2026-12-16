@@ -2,7 +2,7 @@
 """ハイブリッド PreToolUse 安全ガードレール CLI。
 
 第 1 段の決定論的ローカル判定（0 ms、API 非呼び出し）と、
-曖昧コマンドに対する第 2 段の Gemini Decision 1 判定を組み合わせて
+曖昧コマンドに対する第 2 段の Gemini Decisions API（既定: gemini-decision-2）判定を組み合わせて
 PreToolUse の decision（allow / deny / force_ask / ask）を返す。
 """
 
@@ -24,7 +24,7 @@ if str(DECISION1_DIR) not in sys.path:
 import decision_hygiene as dh  # noqa: E402
 
 CLI_NAME = "pretool_guard"
-CLI_VERSION = "0.16.2"
+CLI_VERSION = "0.16.3"
 CLI_KIND = "hook"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -50,7 +50,7 @@ class _LazyRunDecisions:
     """Stage 2 実行時のみ run_decisions（urllib 依存）を遅延ロードする互換プロキシ。"""
 
     DEFAULT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
-    DEFAULT_MODEL = "gemini-decision-1"
+    DEFAULT_MODEL = "gemini-decision-2"
 
     def __init__(self) -> None:
         self._mod: Any | None = None
@@ -7180,7 +7180,7 @@ def evaluate_stage1(
 def build_decision1_payload(
     tool_name: str, cwd: str, command_line: str
 ) -> tuple[dict[str, Any], str]:
-    """送信前にコマンドをマスクし、validate_payload 済みの Decision 1 ペイロードを返す。"""
+    """送信前にコマンドをマスクし、validate_payload 済みの Decisions API ペイロードを返す。"""
     masked_command = redact_secrets(command_line)
     input_text = "\n".join(
         [
@@ -7196,12 +7196,12 @@ def build_decision1_payload(
     }
     errors = rd.validate_payload(payload)
     if errors:
-        raise ValueError("Invalid Decision 1 payload: " + "; ".join(errors))
+        raise ValueError("Invalid Decisions API payload: " + "; ".join(errors))
     return payload, masked_command
 
 
 def decide_from_answers(answers: dict[str, Any]) -> tuple[str, str]:
-    """Decision 1 応答の answers マップから確定方針に従って判定を返す。"""
+    """Decisions API 応答の answers マップから確定方針に従って判定を返す。"""
     risk_ans = answers.get("risk_level")
     confirm_ans = answers.get("needs_confirm")
     if not isinstance(risk_ans, dict) or not isinstance(confirm_ans, dict):
@@ -7223,7 +7223,7 @@ def decide_from_answers(answers: dict[str, Any]) -> tuple[str, str]:
     if risk_choice == "secret_exposure" and risk_conf_f >= 0.80:
         return (
             "force_ask",
-            f"Decision 1 flagged potential secret exposure (confidence={risk_conf_f:.2f}).",
+            f"Decisions API flagged potential secret exposure (confidence={risk_conf_f:.2f}).",
         )
 
     if (risk_choice == "destructive_irreversible" and risk_conf_f >= 0.75) or (
@@ -7231,7 +7231,7 @@ def decide_from_answers(answers: dict[str, Any]) -> tuple[str, str]:
     ):
         return (
             "force_ask",
-            "Decision 1 flagged irreversible or confirmation-required operation "
+            "Decisions API flagged irreversible or confirmation-required operation "
             f"(risk={risk_choice}, confidence={risk_conf_f:.2f}, needs_confirm={needs_confirm_f:.2f}).",
         )
 
@@ -7242,13 +7242,13 @@ def decide_from_answers(answers: dict[str, Any]) -> tuple[str, str]:
     ):
         return (
             "allow",
-            f"Decision 1 classified command as {risk_choice} "
+            f"Decisions API classified command as {risk_choice} "
             f"(confidence={risk_conf_f:.2f}, needs_confirm={needs_confirm_f:.2f}).",
         )
 
     return (
         "ask",
-        "Decision 1 uncertain or borderline; fallback to standard confirmation "
+        "Decisions API uncertain or borderline; fallback to standard confirmation "
         f"(risk={risk_choice}, confidence={risk_conf_f:.2f}, needs_confirm={needs_confirm_f:.2f}).",
     )
 
@@ -7261,7 +7261,7 @@ def evaluate_stage2(
     timeout: float = DECISION1_TIMEOUT_SECONDS,
     opener: Callable[..., Any] | None = None,
 ) -> tuple[str, str]:
-    """第 2 段の Decision 1 API 呼び出しと安全フォールバックを行う。"""
+    """第 2 段の Decisions API 呼び出しと安全フォールバックを行う。"""
     if not api_key:
         print(
             "pretool_guard: GEMINI_API_KEY is not set; falling back to ask.",
@@ -7333,7 +7333,7 @@ def build_arg_parser() -> Any:
     import argparse  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(
-        description="PreToolUse ハイブリッド安全ガードレール（ローカル判定 + Gemini Decision 1）",
+        description="PreToolUse ハイブリッド安全ガードレール（ローカル判定 + Gemini Decisions API）",
         allow_abbrev=False,
     )
     parser.add_argument(
@@ -7349,7 +7349,7 @@ def build_arg_parser() -> Any:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="API 送信を行わずに第 1 段判定結果または検証済み Decision 1 ペイロードを出力する",
+        help="API 送信を行わずに第 1 段判定結果または検証済み Decisions API ペイロードを出力する",
     )
     parser.add_argument(
         "--command",
@@ -7369,13 +7369,13 @@ def build_arg_parser() -> Any:
     parser.add_argument(
         "--endpoint",
         default=rd.DEFAULT_ENDPOINT,
-        help="Decision 1 API エンドポイント URL",
+        help="Decisions API エンドポイント URL",
     )
     parser.add_argument(
         "--timeout",
         type=float,
         default=DECISION1_TIMEOUT_SECONDS,
-        help="Decision 1 API タイムアウト秒数（既定: 8.0）",
+        help="Decisions API タイムアウト秒数（既定: 8.0）",
     )
     return parser
 

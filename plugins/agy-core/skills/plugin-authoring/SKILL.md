@@ -19,7 +19,7 @@ description: skills4agy の 5 プラグインへのルールやスキル追加�
 - **全プラグイン横断の単体テスト**：`plugins/` 配下には `__init__.py` を置かず、各スクリプトが自身のディレクトリ前提のインポートを使う構成となっている。
   - 一括実行と 0 件通過の抑止は `scripts/run_all_tests.py` が担う。
 - **コンテキスト制御の効果測定**：`plugins/agy-core/rules/AGENTS.md` などコンテキスト制御ルール改訂前後の定量計測は `session-context-audit` に委ねる。
-- **週次監査時のドリフト深掘りと 2 段改修**：Decision 1 による文書陳腐化スクリーニング（`screen_drift_decision1.py docs`）および大規模な 2 段ファンアウト整理は、対象スキルが利用可能な場合は `repo-drift-audit` に委ねる。
+- **週次監査時のドリフト深掘りと 2 段改修**：Decisions API による文書陳腐化スクリーニング（`screen_drift_decision1.py docs`）および大規模な 2 段ファンアウト整理は、対象スキルが利用可能な場合は `repo-drift-audit` に委ねる。
 
 ## 手順
 

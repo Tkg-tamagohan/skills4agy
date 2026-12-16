@@ -1,11 +1,11 @@
 ---
 name: invariant-gate
-description: git diff とルール文書を Gemini Decision 1 で一括突合し、規約違反候補を抽出する。PR 前や実装完了時の差分検査、または invariants.json や --questions-file 用の質問作成や改訂時に使用する。API 仕様は対象スキルが利用可能な場合は gemini-decisions-api、常駐システム監査は systems-pre-pr-audit に委ねる。
+description: git diff とルール文書を Gemini Decision 2 で一括突合し、規約違反候補を抽出する。PR 前や実装完了時の差分検査、または invariants.json や --questions-file 用の質問作成や改訂時に使用する。API 仕様は対象スキルが利用可能な場合は gemini-decisions-api、常駐システム監査は systems-pre-pr-audit に委ねる。
 ---
 
-# Gemini Decision 1 による汎用不変条件検査
+# Gemini Decision 2 による汎用不変条件検査
 
-任意のリポジトリの `git diff` とルール文書を 1 回の `gemini-decision-1` 呼び出し（出力トークン 0、最大 1,000 問並列）で突合し、違反候補と警告を抽出する。
+任意のリポジトリの `git diff` とルール文書を 1 回の `gemini-decision-2` 呼び出し（出力トークン 0、最大 1,000 問並列）で突合し、違反候補と警告を抽出する。
 対象リポジトリ側の事前設定は不要であり、候補が挙がった項目だけを実コードと照合して二次精査することで、レビューの見落としと確認コストを同時に抑える。
 
 ## 責任範囲の境界
@@ -51,9 +51,9 @@ description: git diff とルール文書を Gemini Decision 1 で一括突合し
    `criteria.false_description` には削除例外と矛盾する無条件の削除行除外を書かず、削除行に言及する場合は `per the EXCEPT clause` 等で削除例外句に従う旨を明記する。
    あわせて、未変更の別ファイルだけでなく同一ファイル内の未変更の遠隔関数やハンク（`untouched distant functions/hunks in the same file`）も除外対象に含める。
 4. **三者の一致記載**：条件付きガードの適用境界（特定条件の限定対象など）、網羅的禁止条件、上記の削除例外句や `criteria.false_description` との整合、および未変更ファイルと同一ファイル遠隔ハンクの除外条件を、対応ルール文書（`AGENTS.md` 等）、`instructions`（冒頭質問と本文）、`criteria`（`true_description` と `false_description`）の三者で一貫して一致させる。
-   三者の間で条件の抜けや範囲の食い違いがあると、Decision 1（自動判定モデル）で偽陽性や偽陰性が生じる。
+   三者の間で条件の抜けや範囲の食い違いがあると、Decisions API（自動判定モデル）で偽陽性や偽陰性が生じる。
 5. **閾値の両側明示と順序制約**：`threshold` と `warn_threshold` の片側だけを省略すると評価ランナーの既定値（`0.70` と `0.40`）が補完されて実効値の順序逆転（`warn_threshold >= threshold`）が起き得るため、閾値を指定する場合は双方を明示する。
-   `noul` の返却確率は `0.01` から `0.99` に収まるため、通過、警告、違反候補の 3 分岐すべてが到達可能になるよう `0.01 < warn_threshold < threshold < 0.99` を満たす。
+   `gemini-decision-2` の `noul` は `0.0` から `1.0` の全域を返すため、通過、警告、違反候補の 3 分岐すべてが到達可能になるよう `0.0 < warn_threshold < threshold < 1.0` を満たす（`--model gemini-decision-1` を明示指定する場合のみ `0.01 < warn_threshold < threshold < 0.99` の範囲に収める）。
 6. **合成差分による陽性と陰性の検証**：作成または改訂した質問を合成差分で検証するときは、標準の `-U15` に加え、代表的な単独削除ケースの `-U3` による陽性確認と、同一ファイル遠隔ハンク、同名別層ラッパー、条件付き分岐、委譲ラッパー、および別目的の生値利用経路による陰性確認を行い偽陽性ゼロを裏取りする。
 
 ### 差分取得と送信前ガード
@@ -105,7 +105,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invarian
 
 ## 候補検出時の二次精査手順
 
-`gemini-decision-1` は確率に基づく一次スクリーニングであり、出力をそのまま断定してはいけない。
+`gemini-decision-2` は確率に基づく一次スクリーニングであり、出力をそのまま断定してはいけない。
 違反候補（終了コード `1`）または警告が返ったときは、以下の順で実物を裏取りする。
 
 1. 出力された `source_file:start_line-end_line` を開き、該当ルールの原文と適用条件（例外規定や対象範囲）を確認する。

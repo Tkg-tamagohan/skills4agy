@@ -44,10 +44,10 @@ description: リポジトリ全体の構造調査手順。既存文書やテス�
 
 1. 親エージェントが第一走査を行い、各候補項目に証拠（ファイル、行番号、症状）を添えて列挙する。
    - 最初に API キー不要の `scripts/preflight_drift.py scan` を実行し、仕様 ID 双方向照合（`doc_only_ids` と `code_only_ids`）、巨大ファイル抽出（`--loc-threshold`、既定 `800`）、SHA-256 ハッシュ重複、不在パスと不在 CLI フラグを一括検出する（`--spec-id-pattern`、`--exclude-glob`、`--format` は `json`、`markdown`、`candidates-json`）。
-   - 対象が 10 件以上ある場合は任意で `scripts/screen_drift_decision1.py`（`gemini-decision-1`、出力トークン 0、`--backend auto`）で優先順位付けや事前分類を行える。
+   - 対象が 10 件以上ある場合は任意で `scripts/screen_drift_decision1.py`（`gemini-decision-2`、出力トークン 0、`--backend auto`）で優先順位付けや事前分類を行える。
    - `docs`（既定 `--batch-mode chunk`、上限 `--chunk-max-docs 15`、`--paths`、`--batch-mode single`）、`backlog`（チェックボックスや JSON、`--backlog-format` と `--include-tables` で表形式対応）、`candidates`（`preflight_drift.py scan --format candidates-json` を `--stdin` や `--input` で投入、既定 `--batch-mode chunk`、上限 `--chunk-max-items 50`、`--repo`、`--facts-file`、`--git-log-limit` 併用可）の 3 サブコマンドを使い分ける。
    - `.env` 系（雛形除く）や秘密鍵、主要 API トークン混入時、また入力文字数や 1,000 問の上限超過時は API 送信前に終了コード `2` で遮断される。
-   - Decision 1 は確率に基づく一次スクリーニングであり、`low_priority_clean` もゼロ乖離保証としては扱わず、行番号と症状は実ファイルから確定する。
+   - Decisions API は確率に基づく一次スクリーニングであり、`low_priority_clean` もゼロ乖離保証としては扱わず、行番号と症状は実ファイルから確定する。
 
 ```powershell
 $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
@@ -55,7 +55,7 @@ $env:PYTHONUTF8="1"; $env:PYTHONIOENCODING="utf-8"
 python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format markdown
 python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/preflight_drift.py" scan --repo . --format candidates-json
 
-# 2. Decision 1 のドライラン（キー不要）と実 API 一次スクリーニング（--backend auto）
+# 2. Decisions API のドライラン（キー不要）と実 API 一次スクリーニング（--backend auto）
 python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" docs --repo . --dry-run --format table
 python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" backlog --backlog docs/BACKLOG.md --repo . --backlog-format auto --dry-run --format table
 python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-drift-audit/scripts/screen_drift_decision1.py" candidates --input candidates.json --repo . --backend auto --format json
@@ -84,7 +84,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/repo-dri
 ### 設計の要点と検証技法
 
 - 親の走査は行番号ずれや誤検出を含みうるため、ワーカーに必ず証拠を再検証させ、範囲外の発見は `out_of_scope_findings` で回収する。
-- 機械検出できる事実は `preflight_drift.py scan` で先に確定し、Decision 1 は探索順と配分の最適化に使う。
+- 機械検出できる事実は `preflight_drift.py scan` で先に確定し、Decisions API は探索順と配分の最適化に使う。
 - 仮採番は `provisional_ids` に記録して先行マージ後に確定し、共有ファイル衝突は `plan-tracks` で同一トラックへ統合して理由と統合順を集約書へ添える。
 - 計画書と集約書は Artifact 配下へ置き、作業対象リポジトリへ一時計画書を残さない。
   PR やコード変更以外の作業（設定変更、ユーザー確認）はワーカーへ振らず親が直接行う。
