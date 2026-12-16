@@ -1881,23 +1881,27 @@ class TestAuditContextMetrics(unittest.TestCase):
             self.assertEqual(set(bisect_models), {"gemini-decision-1"})
             self.assertEqual(json.loads(out_bis.getvalue())["decision1"]["model"], "gemini-decision-1")
 
-            # 3) 空文字列・空白のみ指定は終了コード 2 で拒否
+            # 3) 空文字列・空白のみ指定は --classify-decision1 有無にかかわらずディスク走査前に終了コード 2 で拒否
+            missing_dir = Path(tmp) / "nonexistent_app_data"
             for bad_model in ("", "   "):
-                with self.subTest(bad_model=bad_model):
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        rc_bad = mod.main(
-                            [
-                                "--app-data-dir",
-                                str(app_dir),
-                                "--classify-decision1",
-                                "--decision-model",
-                                bad_model,
-                                "--dry-run",
-                            ]
-                        )
-                    self.assertEqual(rc_bad, 2)
-                    self.assertIn("--decision-model", err.getvalue())
+                for extra_flags in (
+                    ["--classify-decision1", "--dry-run"],
+                    [],
+                ):
+                    with self.subTest(bad_model=bad_model, extra_flags=extra_flags):
+                        err = io.StringIO()
+                        with contextlib.redirect_stderr(err):
+                            rc_bad = mod.main(
+                                [
+                                    "--app-data-dir",
+                                    str(missing_dir),
+                                    "--decision-model",
+                                    bad_model,
+                                    *extra_flags,
+                                ]
+                            )
+                        self.assertEqual(rc_bad, 2)
+                        self.assertIn("--decision-model", err.getvalue())
 
 
 if __name__ == "__main__":

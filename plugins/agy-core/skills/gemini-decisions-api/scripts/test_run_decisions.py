@@ -965,19 +965,36 @@ class TestRunDecisions(unittest.TestCase):
         self.assertIn("[REDACTED]", safety_ctx.exception.message)
 
     def test_gd25_video_youtube_url_accepted(self) -> None:
-        """GD-25: video ブロックの公開 YouTube URL（youtube.com / youtu.be）が validate_payload を通過する。"""
+        """GD-25: video ブロックの公開 YouTube URL（mime_type 有無とも）が validate_payload を通過し、不正形式は拒否される。"""
         base_q = {"q1": {"type": "noul", "instructions": "動画に文字が含まれますか？"}}
         for yt_uri in (
             "https://www.youtube.com/watch?v=9hE5-98ZeCg",
             "https://youtu.be/9hE5-98ZeCg",
         ):
-            with self.subTest(uri=yt_uri):
-                payload = {
-                    "model": rd.DEFAULT_MODEL,
-                    "input": [{"type": "video", "uri": yt_uri, "mime_type": "video/mp4"}],
-                    "questions": base_q,
-                }
-                self.assertEqual(rd.validate_payload(payload), [])
+            for block in (
+                {"type": "video", "uri": yt_uri, "mime_type": "video/mp4"},
+                {"type": "video", "uri": yt_uri},
+            ):
+                with self.subTest(uri=yt_uri, has_mime="mime_type" in block):
+                    payload = {
+                        "model": rd.DEFAULT_MODEL,
+                        "input": [block],
+                        "questions": base_q,
+                    }
+                    self.assertEqual(rd.validate_payload(payload), [])
+
+        for bad_block in (
+            {"type": "video", "uri": "https://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": ""},
+            {"type": "video", "uri": "https://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "application/octet-stream"},
+            {"type": "video", "uri": "https://example.com/clip.mp4"},
+            {"type": "video", "uri": "gs://youtube.com/clip.mp4"},
+        ):
+            with self.subTest(bad_block=bad_block):
+                self.assertTrue(
+                    rd.validate_payload(
+                        {"model": rd.DEFAULT_MODEL, "input": [bad_block], "questions": base_q}
+                    )
+                )
 
     def test_gd26_ultra_high_resolution_only_for_image(self) -> None:
         """GD-26: resolution='ultra_high' は image のみ許可し、video と document では拒否する。"""

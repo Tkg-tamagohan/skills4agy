@@ -7196,7 +7196,7 @@ def build_decision1_payload(
     }
     errors = rd.validate_payload(payload)
     if errors:
-        raise ValueError("Invalid Decision 1 payload: " + "; ".join(errors))
+        raise ValueError("Invalid Decisions API payload: " + "; ".join(errors))
     return payload, masked_command
 
 
@@ -7333,7 +7333,7 @@ def build_arg_parser() -> Any:
     import argparse  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(
-        description="PreToolUse ハイブリッド安全ガードレール（ローカル判定 + Gemini Decision 1）",
+        description="PreToolUse ハイブリッド安全ガードレール（ローカル判定 + Gemini Decisions API）",
         allow_abbrev=False,
     )
     parser.add_argument(
@@ -7349,7 +7349,7 @@ def build_arg_parser() -> Any:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="API 送信を行わずに第 1 段判定結果または検証済み Decision 1 ペイロードを出力する",
+        help="API 送信を行わずに第 1 段判定結果または検証済み Decisions API ペイロードを出力する",
     )
     parser.add_argument(
         "--command",
@@ -7369,13 +7369,13 @@ def build_arg_parser() -> Any:
     parser.add_argument(
         "--endpoint",
         default=rd.DEFAULT_ENDPOINT,
-        help="Decision 1 API エンドポイント URL",
+        help="Decisions API エンドポイント URL",
     )
     parser.add_argument(
         "--timeout",
         type=float,
         default=DECISION1_TIMEOUT_SECONDS,
-        help="Decision 1 API タイムアウト秒数（既定: 8.0）",
+        help="Decisions API タイムアウト秒数（既定: 8.0）",
     )
     return parser
 

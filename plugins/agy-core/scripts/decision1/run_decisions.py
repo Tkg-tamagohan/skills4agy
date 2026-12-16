@@ -337,16 +337,26 @@ def _validate_input_block(block: Any, idx: int) -> list[str]:
             errors.append(f"{prefix}: text ブロックは非空の文字列 text が必要です。")
         return errors
 
+    data = block.get("data")
+    uri = block.get("uri")
+    is_youtube_video = (
+        block_type == "video"
+        and isinstance(uri, str)
+        and bool(uri)
+        and urllib.parse.urlparse(uri).scheme.lower() in {"http", "https"}
+        and _is_youtube_url(uri)
+    )
+
     mime = block.get("mime_type")
-    if not isinstance(mime, str) or not mime.strip():
+    if mime is None and is_youtube_video:
+        pass
+    elif not isinstance(mime, str) or not mime.strip():
         errors.append(f"{prefix}: mime_type は必須です。")
     elif mime.strip().lower() == "application/octet-stream":
         errors.append(
             f"{prefix}: application/octet-stream は非対応です。実際の形式の MIME タイプを指定してください。"
         )
 
-    data = block.get("data")
-    uri = block.get("uri")
     if not data and not uri:
         errors.append(f"{prefix}: data または uri のいずれかが必要です。")
     if data and uri:

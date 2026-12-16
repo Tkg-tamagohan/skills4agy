@@ -2754,6 +2754,9 @@ def main(
     if args.timeout <= 0:
         print("引数エラー: --timeout は正の数を指定してください。", file=sys.stderr)
         return 2
+    if not isinstance(args.decision_model, str) or not args.decision_model.strip():
+        print("引数エラー: --decision-model は非空のモデル ID を指定してください。", file=sys.stderr)
+        return 2
 
     try:
         discovered, sub_ids = discover_session_transcripts(args.app_data_dir)
@@ -2825,7 +2828,7 @@ def main(
                 opener=opener,
             )
         except ValueError as exc:
-            print(f"Decision 1 入力検証エラー: {exc}", file=sys.stderr)
+            print(f"Decisions API 入力検証エラー: {exc}", file=sys.stderr)
             return 2
         for w in warnings:
             print(f"警告: {w}", file=sys.stderr)

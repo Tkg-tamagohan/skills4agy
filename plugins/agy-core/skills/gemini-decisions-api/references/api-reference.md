@@ -155,8 +155,8 @@ curl.exe -X POST "https://generativelanguage.googleapis.com/v1beta/decisions" `
 | `text` | `text`（必須） | なし |
 | `image` | `data` または `uri`、`mime_type`、`resolution`（任意） | `image/png`, `image/jpeg`, `image/webp`, `image/heic`, `image/heif`, `image/gif`, `image/bmp`, `image/tiff` |
 | `audio` | `data` または `uri`、`mime_type`、`channels`、`sample_rate`、`processing`（任意） | `audio/wav`, `audio/mp3`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`, `audio/m4a`, `audio/opus`, `audio/webm`, `audio/l16`, `audio/alaw`, `audio/mulaw` |
-| `video` | `data` または `uri`（公開 YouTube URL 可）、`mime_type`、`resolution`（`low` / `medium` / `high`）、`processing`、`name`（任意） | `video/mp4`, `video/mpeg`, `video/mpg`, `video/mov`, `video/avi`, `video/webm`, `video/wmv`, `video/x-flv`, `video/3gpp` |
-| `document` | `data` または `uri`、`mime_type`、`resolution`（`low` / `medium` / `high`）、`processing`（任意） | 公式ガイド一次対応は `application/pdf`。同梱 CLI は実 API 受理を確認済みの `text/csv` および Office 系（`.docx` / `.doc` / `.dotx` / `.odt` / `.xlsx` / `.xls` / `.ods` / `.pptx` / `.ppt` / `.odp`）も引き続き受理する |
+| `video` | `data` または `uri`（公開 YouTube URL 可）、`mime_type`（公開 YouTube URL は省略可）、`resolution`（`low` / `medium` / `high`）、`processing`、`name`（任意） | `video/mp4`, `video/mpeg`, `video/mpg`, `video/mov`, `video/avi`, `video/webm`, `video/wmv`, `video/x-flv`, `video/3gpp` |
+| `document` | `data` または `uri`、`mime_type`、`resolution`（`low` / `medium` / `high`）、`processing`（任意） | 公式ガイド一次対応は `application/pdf`。同梱 CLI は実 API 受理を確認済みの `text/csv` と `.docx` に加え、互換維持のため既存 Office 系（`.doc` / `.dotx` / `.odt` / `.xlsx` / `.xls` / `.ods` / `.pptx` / `.ppt` / `.odp`）も事前検証で受理する |
 
 ### 解像度と処理オプション
 

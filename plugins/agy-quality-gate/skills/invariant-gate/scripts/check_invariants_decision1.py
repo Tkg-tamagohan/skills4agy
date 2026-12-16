@@ -1181,7 +1181,7 @@ def format_report_table(report: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="git diff とルール文書を Gemini Decision 1 で一括突合する汎用不変条件検査 CLI"
+        description="git diff とルール文書を Gemini Decisions API で一括突合する汎用不変条件検査 CLI"
     )
     parser.add_argument("--repo-root", help="対象リポジトリのルートパス（省略時は git rev-parse で自動検出）")
     parser.add_argument("--base", help="比較ベース参照（<ref>...HEAD を比較）")
