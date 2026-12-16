@@ -65,6 +65,22 @@
       },
       "threshold": 0.70,
       "warn_threshold": 0.40
+    },
+    "invariant_gate_threshold_float_overflow_guard": {
+      "heading": "PR54-PRG-001",
+      "description": "plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py の validate_threshold_value（および同種の JSON 数値入力検証境界）で任意精度 int を float() 変換または math.isfinite() 評価するときは OverflowError を捕捉して GateError へ変換し、エラーメッセージに {value!r} で巨大整数を展開しない。",
+      "start_line": 69,
+      "end_line": 84,
+      "path_globs": [
+        "plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py"
+      ],
+      "instructions": "Does the Git diff in plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py break arbitrary-precision int overflow handling in validate_threshold_value (or any newly added JSON/external numeric input validation boundary in this file) by (1) calling float(value) or math.isfinite(value) on an int/float input without catching OverflowError and converting it into GateError (including calling math.isfinite(value) before OverflowError-guarded float(value)), or (2) interpolating raw {value!r} / {value} into the OverflowError GateError message so a huge integer bloats error output? Evaluate only modified hunks in numeric input validation logic, ignoring untouched distant functions/hunks in the same file, delegating callers that still delegate threshold validation to validate_threshold_value (validate_cli_thresholds, resolve_effective_thresholds, load_custom_questions), integer-only helpers (_parse_positive_line_number, _resolve_custom_line_range), Decisions API response processing (evaluate_answers), unrelated helpers (get_threshold_bounds, discover_rule_files, extract_rules_from_markdown, collect_rules, acquire_diff, check_diff_secrets, build_decisions_payload, format_report_table, build_arg_parser, main), and removed '-' lines EXCEPT '-' lines that delete or weaken the try/except OverflowError guard, its GateError conversion, or the omission of raw huge-int interpolation in validate_threshold_value.",
+      "criteria": {
+        "true_description": "The diff in plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py (including '-' deletions per the EXCEPT clause) removes, bypasses, or omits try/except OverflowError -> GateError handling around float(value) or math.isfinite(value) in validate_threshold_value (or a newly added JSON/external numeric validation boundary), OR interpolates {value!r} / {value} directly into the OverflowError GateError message.",
+        "false_description": "The diff does not modify plugins/agy-quality-gate/skills/invariant-gate/scripts/check_invariants_decision1.py, only touches untouched distant functions/hunks in the same file or non-target functions (such as evaluate_answers, format_report_table, collect_rules, _parse_positive_line_number, _resolve_custom_line_range, or delegating callers validate_cli_thresholds / resolve_effective_thresholds / load_custom_questions that keep delegating to validate_threshold_value), OR preserves try/except OverflowError -> GateError before math.isfinite without interpolating raw huge integers in the OverflowError message (honoring removed '-' lines per the EXCEPT clause)."
+      },
+      "threshold": 0.70,
+      "warn_threshold": 0.40
     }
   }
 }
