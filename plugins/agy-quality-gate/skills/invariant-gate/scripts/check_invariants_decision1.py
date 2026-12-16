@@ -13,6 +13,7 @@ import argparse
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,9 @@ import decision_hygiene  # noqa: E402
 import run_decisions  # noqa: E402
 
 DEFAULT_MODEL = run_decisions.DEFAULT_MODEL
+DECISION1_MODEL = "gemini-decision-1"
+DEFAULT_THRESHOLD_BOUNDS: tuple[float, float] = (0.0, 1.0)
+DECISION1_THRESHOLD_BOUNDS: tuple[float, float] = (0.01, 0.99)
 DEFAULT_ENDPOINT = run_decisions.DEFAULT_ENDPOINT
 DEFAULT_THRESHOLD = 0.70
 DEFAULT_WARN_THRESHOLD = 0.40
@@ -608,9 +612,147 @@ def _display_source_path(path: Path, repo_root: Path) -> str:
         return path.resolve().as_posix()
 
 
+def get_threshold_bounds(model: str = DEFAULT_MODEL) -> tuple[float, float]:
+    """モデル名に応じた noul 閾値の許容開区間 (low, high) を返す。"""
+    normalized = model.strip().lower().removeprefix("models/") if isinstance(model, str) else ""
+    if normalized == DECISION1_MODEL:
+        return DECISION1_THRESHOLD_BOUNDS
+    return DEFAULT_THRESHOLD_BOUNDS
+
+
+def validate_threshold_value(
+    value: Any,
+    *,
+    field_name: str,
+    error_code: str,
+    model: str = DEFAULT_MODEL,
+    target_label: str = "",
+) -> float:
+    """単一の閾値について bool 除外・型・有限性・モデル別開区間を検証する。"""
+    prefix = f"{target_label} の " if target_label else ""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise GateError(
+            error_code,
+            f"{prefix}{field_name} は数値（bool 不可）で指定してください（現在値: {value!r}）。",
+        )
+    float_val = float(value)
+    if not math.isfinite(float_val):
+        raise GateError(
+            error_code,
+            f"{prefix}{field_name} は有限の数値で指定してください（現在値: {value!r}）。",
+        )
+    low, high = get_threshold_bounds(model)
+    if not (low < float_val < high):
+        raise GateError(
+            error_code,
+            f"{prefix}{field_name} はモデル {model!r} の許容開区間 ({low}, {high}) の範囲内で指定してください（現在値: {float_val}）。",
+        )
+    return float_val
+
+
+def validate_cli_thresholds(
+    threshold: Any,
+    warn_threshold: Any,
+    *,
+    model: str = DEFAULT_MODEL,
+) -> tuple[float, float]:
+    """CLI の --threshold / --warn-threshold の値域と順序を検証する。"""
+    valid_threshold = validate_threshold_value(
+        threshold,
+        field_name="--threshold",
+        error_code="invalid_threshold",
+        model=model,
+    )
+    valid_warn = validate_threshold_value(
+        warn_threshold,
+        field_name="--warn-threshold",
+        error_code="invalid_warn_threshold",
+        model=model,
+    )
+    if valid_warn >= valid_threshold:
+        raise GateError(
+            "invalid_threshold_order",
+            f"--warn-threshold ({valid_warn}) は --threshold ({valid_threshold}) より小さい値にしてください。",
+        )
+    return valid_threshold, valid_warn
+
+
+def _parse_positive_line_number(raw: Any, *, field_name: str, key: str) -> int | None:
+    """カスタム質問の行番号を 1 以上の整数（bool 不可）として検証する。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise GateError(
+            "invalid_line_number",
+            f"カスタム質問 {key!r} の {field_name} は 1 以上の整数（bool 不可）で指定してください（現在値: {raw!r}）。",
+        )
+    return raw
+
+
+def _resolve_custom_line_range(body: dict[str, Any], key: str) -> tuple[int, int]:
+    """カスタム質問の start_line / end_line を省略補完しつつ検証する。"""
+    raw_start = _parse_positive_line_number(body.get("start_line"), field_name="start_line", key=key)
+    raw_end = _parse_positive_line_number(body.get("end_line"), field_name="end_line", key=key)
+    start_line = raw_start if raw_start is not None else 1
+    end_line = raw_end if raw_end is not None else start_line
+    if end_line < start_line:
+        raise GateError(
+            "invalid_line_number",
+            f"カスタム質問 {key!r} の end_line ({end_line}) は start_line ({start_line}) 以上にしてください。",
+        )
+    return start_line, end_line
+
+
+def resolve_effective_thresholds(
+    rules: list[RuleItem],
+    *,
+    threshold: float = DEFAULT_THRESHOLD,
+    warn_threshold: float = DEFAULT_WARN_THRESHOLD,
+    model: str = DEFAULT_MODEL,
+) -> dict[str, tuple[float, float]]:
+    """CLI 閾値と各ルール閾値を合流して実効閾値を確定し、値域と順序を検証する。"""
+    cli_threshold, cli_warn = validate_cli_thresholds(threshold, warn_threshold, model=model)
+    resolved: dict[str, tuple[float, float]] = {}
+    for rule in rules:
+        target = f"ルール {rule.key!r}"
+        eff_threshold = (
+            validate_threshold_value(
+                rule.threshold,
+                field_name="threshold",
+                error_code="invalid_threshold",
+                model=model,
+                target_label=target,
+            )
+            if rule.threshold is not None
+            else cli_threshold
+        )
+        eff_warn = (
+            validate_threshold_value(
+                rule.warn_threshold,
+                field_name="warn_threshold",
+                error_code="invalid_warn_threshold",
+                model=model,
+                target_label=target,
+            )
+            if rule.warn_threshold is not None
+            else cli_warn
+        )
+        if eff_warn >= eff_threshold:
+            threshold_src = "カスタム設定" if rule.threshold is not None else "CLI/既定補完"
+            warn_src = "カスタム設定" if rule.warn_threshold is not None else "CLI/既定補完"
+            raise GateError(
+                "invalid_threshold_order",
+                f"{target} の実効 warn_threshold ({eff_warn}, {warn_src}) は "
+                f"実効 threshold ({eff_threshold}, {threshold_src}) より小さい値にしてください。",
+            )
+        resolved[rule.key] = (eff_threshold, eff_warn)
+    return resolved
+
+
 def load_custom_questions(
     questions_file: Path,
     repo_root: Path,
+    model: str = DEFAULT_MODEL,
 ) -> dict[str, RuleItem]:
     """任意の .agents/invariants.json または --questions-file を読み込む。"""
     try:
@@ -661,29 +803,60 @@ def load_custom_questions(
                 f"カスタム質問 {key!r} の path_globs は文字列配列で指定してください。",
             )
 
-        threshold = body.get("threshold")
-        warn_threshold = body.get("warn_threshold")
-        if threshold is not None and not isinstance(threshold, (int, float)):
-            raise GateError("invalid_threshold", f"カスタム質問 {key!r} の threshold は数値にしてください。")
-        if warn_threshold is not None and not isinstance(warn_threshold, (int, float)):
-            raise GateError("invalid_warn_threshold", f"カスタム質問 {key!r} の warn_threshold は数値にしてください。")
+        target_label = f"カスタム質問 {key!r}"
+        raw_threshold = body.get("threshold")
+        raw_warn_threshold = body.get("warn_threshold")
+        valid_threshold = (
+            validate_threshold_value(
+                raw_threshold,
+                field_name="threshold",
+                error_code="invalid_threshold",
+                model=model,
+                target_label=target_label,
+            )
+            if raw_threshold is not None
+            else None
+        )
+        valid_warn_threshold = (
+            validate_threshold_value(
+                raw_warn_threshold,
+                field_name="warn_threshold",
+                error_code="invalid_warn_threshold",
+                model=model,
+                target_label=target_label,
+            )
+            if raw_warn_threshold is not None
+            else None
+        )
+        if (
+            valid_threshold is not None
+            and valid_warn_threshold is not None
+            and valid_warn_threshold >= valid_threshold
+        ):
+            raise GateError(
+                "invalid_threshold_order",
+                f"{target_label} の warn_threshold ({valid_warn_threshold}) は "
+                f"threshold ({valid_threshold}) より小さい値にしてください。",
+            )
 
         criteria = body.get("criteria")
         if criteria is not None and not isinstance(criteria, dict):
             raise GateError("invalid_criteria", f"カスタム質問 {key!r} の criteria はオブジェクトにしてください。")
 
+        start_line, end_line = _resolve_custom_line_range(body, key)
+
         custom_items[key] = RuleItem(
             key=key,
             source_file=str(body.get("source_file") or display_file),
-            start_line=int(body.get("start_line") or 1),
-            end_line=int(body.get("end_line") or 1),
+            start_line=start_line,
+            end_line=end_line,
             heading=str(body.get("heading") or "custom"),
             text=str(body.get("description") or instructions.strip()),
             instructions=instructions.strip(),
             criteria=criteria,
             path_globs=list(path_globs_raw),
-            threshold=float(threshold) if threshold is not None else None,
-            warn_threshold=float(warn_threshold) if warn_threshold is not None else None,
+            threshold=valid_threshold,
+            warn_threshold=valid_warn_threshold,
         )
 
     return custom_items
@@ -694,6 +867,7 @@ def collect_rules(
     changed_files: list[str],
     extra_rules: list[str] | None = None,
     questions_file: str | None = None,
+    model: str = DEFAULT_MODEL,
 ) -> list[RuleItem]:
     """第 1〜3 層のルールを統合し、path_globs で絞り込んだ一覧を返す。"""
     used_keys: set[str] = set()
@@ -727,7 +901,7 @@ def collect_rules(
             custom_path = default_custom
 
     if custom_path is not None:
-        custom_items = load_custom_questions(custom_path, repo_root)
+        custom_items = load_custom_questions(custom_path, repo_root, model=model)
         for key, item in custom_items.items():
             rules_by_key[key] = item
 
@@ -1086,8 +1260,15 @@ def evaluate_answers(
     threshold: float = DEFAULT_THRESHOLD,
     warn_threshold: float = DEFAULT_WARN_THRESHOLD,
     strict: bool = False,
+    model: str = DEFAULT_MODEL,
 ) -> tuple[dict[str, Any], int]:
     """回答確率を閾値で分類し、レポート辞書と終了コードを返す。"""
+    effective_thresholds = resolve_effective_thresholds(
+        rules,
+        threshold=threshold,
+        warn_threshold=warn_threshold,
+        model=model,
+    )
     answers = enriched.get("answers") or {}
     rules_by_key = {r.key: r for r in rules}
 
@@ -1101,8 +1282,7 @@ def evaluate_answers(
             continue
         noul_val = float(ans.get("noul", 0.0))
         conf_val = float(ans.get("confidence", max(noul_val, 1.0 - noul_val)))
-        eff_threshold = rule.threshold if rule.threshold is not None else threshold
-        eff_warn = rule.warn_threshold if rule.warn_threshold is not None else warn_threshold
+        eff_threshold, eff_warn = effective_thresholds[key]
 
         entry = {
             "key": key,
@@ -1197,8 +1377,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="同梱スキルの推奨ルールを自動追加するプリセット（複数指定可）",
     )
     parser.add_argument("--questions-file", help="カスタム質問 JSON ファイル（既定: .agents/invariants.json）")
-    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="違反候補の noul 閾値（既定: 0.70）")
-    parser.add_argument("--warn-threshold", type=float, default=DEFAULT_WARN_THRESHOLD, help="警告の noul 閾値（既定: 0.40）")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help="違反候補の noul 閾値（既定: 0.70、許容開区間: 既定 (0.0, 1.0) / gemini-decision-1 は (0.01, 0.99)）",
+    )
+    parser.add_argument(
+        "--warn-threshold",
+        type=float,
+        default=DEFAULT_WARN_THRESHOLD,
+        help="警告の noul 閾値（既定: 0.40、許容開区間: 既定 (0.0, 1.0) / gemini-decision-1 は (0.01, 0.99)）",
+    )
     parser.add_argument("--strict", action="store_true", help="警告検出時に終了コード 1、ルール 0 件時に 2 を返す")
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="入力文字数上限（既定: 400000）")
     parser.add_argument("--backend", choices=("auto", "sdk", "rest"), default="auto", help="API 呼び出し経路（既定: auto）")
@@ -1235,6 +1425,7 @@ def run_cli(
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
     try:
+        validate_cli_thresholds(args.threshold, args.warn_threshold, model=args.model)
         repo_root = resolve_repo_root(args.repo_root)
         changed_files, diff_text = acquire_diff(
             repo_root=repo_root,
@@ -1270,6 +1461,7 @@ def run_cli(
             changed_files=changed_files,
             extra_rules=extra_rules,
             questions_file=args.questions_file,
+            model=args.model,
         )
 
         if not rules:
@@ -1288,6 +1480,13 @@ def run_cli(
                 args.format,
             )
             return 0
+
+        effective_thresholds = resolve_effective_thresholds(
+            rules,
+            threshold=args.threshold,
+            warn_threshold=args.warn_threshold,
+            model=args.model,
+        )
 
         payload = build_decisions_payload(
             repo_name=repo_root.name,
@@ -1313,6 +1512,8 @@ def run_cli(
                         "end_line": r.end_line,
                         "heading": r.heading,
                         "matched_files": r.matched_files,
+                        "threshold": effective_thresholds[r.key][0],
+                        "warn_threshold": effective_thresholds[r.key][1],
                     }
                     for r in rules
                 ],
@@ -1349,6 +1550,7 @@ def run_cli(
             threshold=args.threshold,
             warn_threshold=args.warn_threshold,
             strict=args.strict,
+            model=args.model,
         )
         report["backend_used"] = backend_used
         report["model"] = args.model

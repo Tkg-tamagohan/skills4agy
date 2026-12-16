@@ -101,7 +101,7 @@ python "$HOME/.gemini/config/skills4agy/plugins/agy-quality-gate/skills/invarian
 | 全項目が `noul < 0.40` | 通過 | `0` |
 | `0.40 <= noul < 0.70` が 1 件以上（違反候補なし） | 警告 | `0`（`--strict` 時は `1`） |
 | `noul >= 0.70` が 1 件以上 | 違反候補 | `1` |
-| `GEMINI_API_KEY` 未設定、秘密情報遮断、上限超過、安全フィルタ遮断、通信失敗、ルール 0 件（`--strict` 時） | 実行エラー | `2` |
+| `GEMINI_API_KEY` 未設定、秘密情報遮断、上限超過、安全フィルタ遮断、通信失敗、不正な閾値やカスタム質問定義、ルール 0 件（`--strict` 時） | 実行エラー | `2` |
 
 ## 候補検出時の二次精査手順
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "preflight_systems_audit",
-  "version": "0.16.3",
+  "version": "0.16.4",
   "kind": "cli",
   "root_flags": [
     "--base",
