@@ -16,7 +16,7 @@ The evidence below comes from the first pass and may have line offsets or false 
 
 ## Evidence
 <First-pass evidence pack: pointers first (#seq, file:L-L, ADR-ID), then 5-15 verbatim excerpts in chronological order (max 9,000 characters total, about 4,500 tokens). Do not paraphrase or summarize the excerpts.>
-(For preflight scan or Decision 1 pre-screening candidates, treat probabilities and labels as hints only; confirm actual lines and behavior on the current branch.)
+(For preflight scan or Decisions API pre-screening candidates, treat probabilities and labels as hints only; confirm actual lines and behavior on the current branch.)
 
 ## Plan Contents (write in Japanese, following `japanese-tech-writing` if available)
 - Verdict (`confirmed`, `false_positive`, or `already_resolved`) with branch verification notes

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gemini Decision 1 (POST /v1beta/decisions) のローカル検証とバッチ判定 CLI。
+"""Gemini Decisions API (POST /v1beta/decisions、既定: gemini-decision-2) のローカル検証とバッチ判定 CLI。
 
 Python 標準ライブラリのみで動作し、送信前バリデーション、--dry-run、
 マルチモーダル入力組み立て、信頼度閾値によるエスカレーション判定、
@@ -30,7 +30,7 @@ import decision_common  # noqa: E402
 import decision_hygiene  # noqa: E402
 
 DEFAULT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
-DEFAULT_MODEL = "gemini-decision-1"
+DEFAULT_MODEL = "gemini-decision-2"
 DEFAULT_TIMEOUT = 30.0
 VALID_BACKENDS = frozenset({"auto", "sdk", "rest"})
 
@@ -358,9 +358,9 @@ def _validate_input_block(block: Any, idx: int) -> list[str]:
                 f"{prefix}: Cloud Storage の gs:// URI は非対応です。"
                 "Files API URI、HTTPS URL、または Base64 data を使用してください。"
             )
-        elif _is_youtube_url(uri):
+        elif _is_youtube_url(uri) and block_type != "video":
             errors.append(
-                f"{prefix}: YouTube URL は非対応です。"
+                f"{prefix}: YouTube URL は video ブロックでのみ指定できます。"
                 "Files API URI、HTTPS URL、または Base64 data を使用してください。"
             )
 
@@ -372,6 +372,11 @@ def _validate_input_block(block: Any, idx: int) -> list[str]:
             )
         elif block_type == "audio":
             errors.append(f"{prefix}: audio ブロックに resolution は指定できません。")
+        elif resolution == "ultra_high" and block_type in {"video", "document"}:
+            errors.append(
+                f"{prefix}: resolution='ultra_high' は image ブロックのみ対応します"
+                f"（{block_type} は low, medium, high を指定してください）。"
+            )
 
     return errors
 
@@ -435,7 +440,7 @@ def validate_payload(payload: dict[str, Any]) -> list[str]:
 
     model = payload.get("model")
     if not isinstance(model, str) or not model.strip():
-        errors.append("model は非空の文字列が必要です（例: gemini-decision-1）。")
+        errors.append("model は非空の文字列が必要です（例: gemini-decision-2）。")
 
     input_val = payload.get("input")
     if input_val is None:
@@ -852,9 +857,9 @@ def format_table(enriched: dict[str, Any]) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Gemini Decision 1 (POST /v1beta/decisions) のローカル検証と実行 CLI"
+        description="Gemini Decisions API (POST /v1beta/decisions) のローカル検証と実行 CLI"
     )
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"モデル ID（既定: {DEFAULT_MODEL}）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="API エンドポイント URL")
     parser.add_argument("--timeout", type=float, default=30.0, help="HTTP タイムアウト秒数")
 

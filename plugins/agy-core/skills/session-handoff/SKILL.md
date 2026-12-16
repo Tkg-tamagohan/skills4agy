@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: 現セッションを区切り、Decision 1 事前選別 CLI と圧縮テンプレートで次セッション用の引き継ぎメモと再開プロンプトを作成する手順。作業引き継ぎ、/compact 前の決定退避、肥大化前の要点退避時に使用する。移行判断は session-phase-split、ログ横断測定は session-context-audit に委ねる。
+description: 現セッションを区切り、Decisions API 選別 CLI と圧縮テンプレートで次セッション用の引き継ぎメモと再開プロンプトを作成する手順。作業引き継ぎ、/compact 前の決定退避、肥大化前の要点退避時に使用する。移行判断は session-phase-split、ログ横断測定は session-context-audit に委ねる。
 ---
 
 # セッション引き継ぎメモの作成手順
@@ -15,14 +15,14 @@ description: 現セッションを区切り、Decision 1 事前選別 CLI と圧
 - **同一セッション内のコンテキスト圧縮**：`/compact` による圧縮操作そのものは対象外とし、本スキルは `/compact` 前に因果の経路を退避するアンカー手順だけを扱う。
 - **過去セッション横断の効果測定**：蓄積された `transcript.jsonl` 群のトークン消費、キャッシュヒット率、ルール遵守の定量監査は `session-context-audit` に委ねる。
 - **過去セッションの語句検索**：別会話で下した決定、却下案、エラー原因の原文を探す作業は `session-log-search` に委ねる。
-- **Decisions API の一般仕様と質問設計**：`gemini-decision-1` のエンドポイントや質問型の仕様は、スキル `gemini-decisions-api` に委ねる。
+- **Decisions API の一般仕様と質問設計**：`gemini-decision-2` のエンドポイントや質問型の仕様は、スキル `gemini-decisions-api` に委ねる。
 
 ## 手順
 
 1. 軽量な現状確認と長大履歴の事前選別を行う。
    - `git status -s` と `git diff --stat` を実行し、直近の会話で確定した事項を確認する。
    - この段階で新たな大規模ファイル探索、長時間のビルド、重いテスト実行は行わない。
-   - 次の省略条件に該当する場合を除き、同梱の Decision 1 事前選別 CLI を 1 回実行して `transcript.jsonl` から重要ステップを抽出する。
+   - 次の省略条件に該当する場合を除き、同梱の Decisions API 事前選別 CLI を 1 回実行して `transcript.jsonl` から重要ステップを抽出する。
      - 直前に要件定義書、計画書、決定記録 Artifact 等へ確定仕様、対象ファイル、次の一手のすべてを総括済みであり、その後に新たな調査や試行錯誤が発生していない場合。
      - 開始から数ターン以内の明白な短会話で、過去の決定事項や失敗パターンの取りこぼし余地がない場合（判断に迷う場合は CLI 側のしきい値判定へ委ねる）。
      - ユーザーが手動要約のみを指定した場合。
@@ -38,7 +38,7 @@ description: 現セッションを区切り、Decision 1 事前選別 CLI と圧
      # コンテキスト圧縮発生後の強制実行（しきい値なし）
      python "$HOME/.gemini/config/skills4agy/plugins/agy-core/skills/session-handoff/scripts/triage_transcript_decision1.py" --conversation-id <conversation-id>
      ```
-   - CLI はシークレットをマスクした上で 1 回の Decision 1 呼び出し（出力トークン 0）により各ステップを `keep_decision`、`keep_gotcha`、`keep_state`、`drop_noise` へ分類し、末尾の直近ステップを無条件保護して Markdown で出力する。
+   - CLI はシークレットをマスクした上で 1 回の Decisions API 呼び出し（出力トークン 0）により各ステップを `keep_decision`、`keep_gotcha`、`keep_state`、`drop_noise` へ分類し、末尾の直近ステップを無条件保護して Markdown で出力する。
      - 各ステップには 0 始まりの `line_idx` と `step_index` を併記して出力するため、UI でプロンプトを巻き戻して `step_index` が 0 から末尾へ再追記された場合でも、原文の特定には `line_idx` を使う（`read_file` では `StartLine` に `line_idx + 1` を指定する）。
      - `truncated_fields` で切り詰められたエラー出力が `keep_decision` か `keep_gotcha` になった場合は、同じディレクトリにある `transcript_full.jsonl` の同じ行から完全版の抜粋を添える。
    - `GEMINI_API_KEY` 未設定、通信エラー、安全フィルタ遮断（終了コード `3`）、またはしきい値未満スキップのときは、そのまま従来の手動確認へフォールバックする。

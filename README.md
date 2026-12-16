@@ -6,7 +6,7 @@ Antigravity セッション向けに機能別の 5 プラグイン（`agy-core`�
 
 ### agy-core
 
-全セッション共通の基盤ルール、セッション管理、Devin CLI 委任、Decision 1 API、プラグイン保守をまとめたプラグインです。
+全セッション共通の基盤ルール、セッション管理、Devin CLI 委任、Decisions API、プラグイン保守をまとめたプラグインです。
 書込後の文字化けや競合マーカーを自動検査するフック（`post_write_guard.py`）は `agy-quality-gate/hooks.json` へ集約しているため、`agy-core` を単体利用する環境では同梱の手動一括検査 CLI（`plugins/agy-core/scripts/check_file_writes.py`）を使用します。
 
 #### ルール
@@ -23,10 +23,10 @@ Antigravity セッション向けに機能別の 5 プラグイン（`agy-core`�
 | スキル | 内容 |
 | --- | --- |
 | `devin-cli-delegate` | ラッパー CLI（`run_devin_delegate.py`）経由で Devin CLI の無料枠モデルへ軽量タスクを委任し統合する手順 |
-| `gemini-decisions-api` | Gemini Decision 1（Decisions API）による一括確率判定の実装手順とバッチ検証 CLI |
+| `gemini-decisions-api` | Gemini Decision 2（Decisions API）による一括確率判定の実装手順とバッチ検証 CLI |
 | `plugin-authoring` | `skills4agy` の 5 プラグインにルールやスキルを追加、変更、共有ランタイム同期、構造検査、および週次 SKILL 監査を実行する手順 |
-| `session-context-audit` | 過去セッションの transcript.jsonl を横断解析し、コンテキスト消費、キャッシュヒット率、ルール遵守、品質代理指標の前後比較と Decision 1 タスク層別診断を行う手順と CLI |
-| `session-handoff` | 現在のセッションを軽量に区切り、Decision 1 による重要ステップ事前選別 CLI を使い、引き継ぎメモと再開プロンプトで次セッションへ渡す手順 |
+| `session-context-audit` | 過去セッションの transcript.jsonl を横断解析し、コンテキスト消費、キャッシュヒット率、ルール遵守、品質代理指標の前後比較と Decisions API タスク層別診断を行う手順と CLI |
+| `session-handoff` | 現在のセッションを軽量に区切り、Decisions API による重要ステップ事前選別 CLI を使い、引き継ぎメモと再開プロンプトで次セッションへ渡す手順 |
 | `session-log-search` | 過去の会話ログとアーティファクトを外部依存なしで語句検索し、決定や失敗の前後ターンを予算内で時系列に復元する手順 |
 | `windows-cli-pitfalls` | Windows 環境（PowerShell と Git Bash）での文字コード、環境変数、引用、gh CLI の罠と回避策 |
 
@@ -39,7 +39,7 @@ PR レビュー指摘トリアージと Devin Review 状態確認をまとめた
 
 | スキル | 内容 |
 | --- | --- |
-| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decision 1 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認 CLI、および事後検証の手順 |
+| `pr-review-triage` | PR レビュー指摘の実物照合と反証確認による 5 区分トリアージ、収束制御、統合 PR 運用 CLI（`pr_ops.py`）、Decisions API 一次プリラベル CLI、PR 内再発防止策の引き継ぎと `invariant-gate` 連携 CLI、複数セッション分別、未 Resolve スレッド整理、Stage 3 後の Devin Review 状態確認 CLI、および事後検証の手順 |
 
 ### agy-quality-gate
 
@@ -58,7 +58,7 @@ PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設�
 | --- | --- |
 | `empirical-code-review` | 変更差分を Read-Only プリフライト CLI、非破壊検証、コード横断追跡と反証確認で精査し、構造化レビューレポートを作成する手順 |
 | `github-actions-ci` | GitHub Actions で必須チェックを壊さないジョブスキップ、二層 CI と merge_group 対応、ワークフロー構成検査テスト、権限とロック固定、リリース前後検証、定期監査を設計または監査する手順 |
-| `invariant-gate` | 任意の Git リポジトリの git diff とルール文書を Gemini Decision 1 で突合し不変条件の違反候補を抽出する汎用検査スキルと CLI |
+| `invariant-gate` | 任意の Git リポジトリの git diff とルール文書を Gemini Decision 2 で突合し不変条件の違反候補を抽出する汎用検査スキルと CLI |
 | `repo-drift-audit` | リポジトリ全体の構造調査手順（モード A：文書、スキル、テストとコードの乖離監査と 2 段ファンアウト / モード B：未把握コードのボトムアップ契約抽出と BFS スコープ探索 CLI） |
 | `rust-optimization` | Rust コードの計測駆動パフォーマンス最適化、アロケーション削減、ビルド高速化、clippy 厳格化、参照オラクル固定の 2 段階検証ループ手順と補助 CLI |
 | `rust-release-distribution` | Rust アプリの安全なリリース配布、Ed25519 署名検証、2 段階鍵ローテーション、フェイルクローズ自己更新、Windows パッケージング罠、リリースランブックの設計手順 |
@@ -75,7 +75,7 @@ PR 前不変条件検査、境界監査、ドリフト監査、CI と配布設�
 | --- | --- |
 | `japanese-tech-writing` | 日本語の技術文書と書籍原稿の文章規範、差分検査、スロップリンター |
 | `requirements-definition` | 要件定義書や仕様書のレビュー、協議、決定記録、実装計画への分解およびユーザー手作業の手順書化を進める手順 |
-| `spec-cold-review` | 実装前の仕様書や計画書を履歴ゼロの視点で監査する手順、Heilmeier と TRIZ の観点、Decision 1 事前検査プリセット |
+| `spec-cold-review` | 実装前の仕様書や計画書を履歴ゼロの視点で監査する手順、Heilmeier と TRIZ の観点、Decisions API 事前検査プリセット |
 
 ### agy-web-cloud
 

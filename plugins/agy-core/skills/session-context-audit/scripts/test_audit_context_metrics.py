@@ -1749,6 +1749,156 @@ class TestAuditContextMetrics(unittest.TestCase):
                     parser_flags.add(opt)
         self.assertEqual(set(static_schema["root_flags"]), parser_flags)
 
+    def test_SCA_24_decision_model_override_and_validation(self) -> None:
+        """SCA-24: --decision-model の既定（gemini-decision-2）、任意指定（gemini-decision-1）、および空文字拒否（終了コード 2）を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            _write_session(
+                app_dir,
+                "dm-01",
+                [_user_step(0, "update tests"), _planner_step(1, inp=100, cac=200, content="done")],
+            )
+
+            seen_models: list[str] = []
+
+            def capture_opener(req: object, timeout: float = 30.0) -> _FakeHttpResponse:
+                payload = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+                seen_models.append(payload["model"])
+                answers = {
+                    qk: (
+                        {"type": "choice", "choice": "bugfix_or_impl", "confidence": 0.92}
+                        if qk.endswith("_task_type")
+                        else {"type": "noul", "noul": 0.005, "confidence": 0.995}
+                        if qk.endswith("_context_starvation")
+                        else {"type": "choice", "choice": "completed", "confidence": 0.95}
+                    )
+                    for qk in payload["questions"]
+                }
+                return _FakeHttpResponse({"answers": answers})
+
+            # 1) 既定モデルは gemini-decision-2
+            out_def = io.StringIO()
+            with contextlib.redirect_stdout(out_def):
+                rc_def = mod.main(
+                    ["--app-data-dir", str(app_dir), "--classify-decision1", "--format", "json"],
+                    api_key="dummy-key",
+                    opener=capture_opener,
+                )
+            self.assertEqual(rc_def, 0)
+            rep_def = json.loads(out_def.getvalue())
+            self.assertEqual(seen_models[-1], "gemini-decision-2")
+            self.assertEqual(rep_def["decision1"]["model"], "gemini-decision-2")
+
+            # 2) --decision-model gemini-decision-1（dry-run と実送信の両方で伝搬）
+            out_dry = io.StringIO()
+            with contextlib.redirect_stdout(out_dry):
+                rc_dry = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--classify-decision1",
+                        "--decision-model",
+                        "gemini-decision-1",
+                        "--dry-run",
+                        "--format",
+                        "json",
+                    ],
+                )
+            self.assertEqual(rc_dry, 0)
+            rep_dry = json.loads(out_dry.getvalue())
+            self.assertEqual(rep_dry["decision1"]["model"], "gemini-decision-1")
+
+            out_d1 = io.StringIO()
+            with contextlib.redirect_stdout(out_d1):
+                rc_d1 = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--classify-decision1",
+                        "--decision-model",
+                        "gemini-decision-1",
+                        "--format",
+                        "json",
+                    ],
+                    api_key="dummy-key",
+                    opener=capture_opener,
+                )
+            self.assertEqual(rc_d1, 0)
+            rep_d1 = json.loads(out_d1.getvalue())
+            self.assertEqual(seen_models[-1], "gemini-decision-1")
+            self.assertEqual(rep_d1["decision1"]["model"], "gemini-decision-1")
+
+            # 2b) SafetyBlockError 二分再送経路でも --decision-model が両分岐へ伝搬すること
+            bisect_models: list[str] = []
+            app_dir_bisect = Path(tmp) / "bisect_model"
+            for i in range(4):
+                _write_session(
+                    app_dir_bisect,
+                    f"dm-bis-{i}",
+                    [
+                        _user_step(0, ("POISON " if i == 0 else "") + f"task {i}"),
+                        _planner_step(1, inp=100, cac=200, content="ok"),
+                    ],
+                )
+
+            def bisect_model_opener(req: object, timeout: float = 30.0) -> _FakeHttpResponse:
+                payload = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+                bisect_models.append(payload["model"])
+                if "POISON" in payload["input"]:
+                    return _FakeHttpResponse({"prompt_feedback": {"block_reason": "SAFETY"}, "answers": {}})
+                answers = {
+                    qk: (
+                        {"type": "choice", "choice": "bugfix_or_impl", "confidence": 0.90}
+                        if qk.endswith("_task_type")
+                        else {"type": "noul", "noul": 0.01, "confidence": 0.99}
+                        if qk.endswith("_context_starvation")
+                        else {"type": "choice", "choice": "completed", "confidence": 0.92}
+                    )
+                    for qk in payload["questions"]
+                }
+                return _FakeHttpResponse({"answers": answers})
+
+            out_bis = io.StringIO()
+            err_bis = io.StringIO()
+            with contextlib.redirect_stdout(out_bis), contextlib.redirect_stderr(err_bis):
+                rc_bis = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir_bisect),
+                        "--classify-decision1",
+                        "--decision-model",
+                        "gemini-decision-1",
+                        "--chunk-size",
+                        "4",
+                        "--format",
+                        "json",
+                    ],
+                    api_key="dummy-key",
+                    opener=bisect_model_opener,
+                )
+            self.assertEqual(rc_bis, 3)
+            self.assertGreaterEqual(len(bisect_models), 3)
+            self.assertEqual(set(bisect_models), {"gemini-decision-1"})
+            self.assertEqual(json.loads(out_bis.getvalue())["decision1"]["model"], "gemini-decision-1")
+
+            # 3) 空文字列・空白のみ指定は終了コード 2 で拒否
+            for bad_model in ("", "   "):
+                with self.subTest(bad_model=bad_model):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc_bad = mod.main(
+                            [
+                                "--app-data-dir",
+                                str(app_dir),
+                                "--classify-decision1",
+                                "--decision-model",
+                                bad_model,
+                                "--dry-run",
+                            ]
+                        )
+                    self.assertEqual(rc_bad, 2)
+                    self.assertIn("--decision-model", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

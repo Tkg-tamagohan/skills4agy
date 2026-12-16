@@ -4745,6 +4745,29 @@ class TestPretoolGuard(unittest.TestCase):
         assert res_15 is not None
         self.assertEqual(res_15[0], "force_ask")
 
+    def test_p2_decision2_model_sync_and_full_range_noul(self) -> None:
+        """P2-D2: _LazyRunDecisions.DEFAULT_MODEL と run_decisions.DEFAULT_MODEL の一致、および [0, 1] 全域 noul 分岐を検証する。"""
+        import run_decisions as real_rd
+
+        self.assertEqual(pg._LazyRunDecisions.DEFAULT_MODEL, "gemini-decision-2")
+        self.assertEqual(pg._LazyRunDecisions.DEFAULT_MODEL, real_rd.DEFAULT_MODEL)
+
+        action_low, _ = pg.decide_from_answers(
+            {
+                "risk_level": {"type": "choice", "choice": "safe_readonly", "confidence": 0.98},
+                "needs_confirm": {"type": "noul", "noul": 0.004, "confidence": 0.996},
+            }
+        )
+        self.assertEqual(action_low, "allow")
+
+        action_high, _ = pg.decide_from_answers(
+            {
+                "risk_level": {"type": "choice", "choice": "destructive_irreversible", "confidence": 0.98},
+                "needs_confirm": {"type": "noul", "noul": 0.997, "confidence": 0.997},
+            }
+        )
+        self.assertEqual(action_high, "force_ask")
+
 
 if __name__ == "__main__":
     unittest.main()

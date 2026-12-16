@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "run_devin_delegate",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "kind": "cli",
   "root_flags": [
     "--cli-schema",

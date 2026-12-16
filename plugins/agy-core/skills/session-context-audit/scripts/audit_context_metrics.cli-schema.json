@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "audit_context_metrics",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "kind": "cli",
   "root_flags": [
     "--app-data-dir",
@@ -9,6 +9,7 @@
     "--classify-decision1",
     "--cli-schema",
     "--cutoff",
+    "--decision-model",
     "--dry-run",
     "--format",
     "--help",

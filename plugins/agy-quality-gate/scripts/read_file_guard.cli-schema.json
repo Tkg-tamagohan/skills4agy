@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "read_file_guard",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "kind": "hook",
   "root_flags": [
     "--cli-schema",

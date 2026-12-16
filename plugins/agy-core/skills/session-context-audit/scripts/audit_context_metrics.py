@@ -4,7 +4,7 @@
 ローカルに蓄積された全セッションのトークン消費、キャッシュヒット率、
 コンテキスト制御ルールの遵守状況、および品質非退行の代理指標を
 Python 標準ライブラリのみで決定論的に集計する。
-オプトイン（--classify-decision1）で Gemini Decision 1 を用いた
+オプトイン（--classify-decision1）で Gemini Decisions API（既定: gemini-decision-2）を用いた
 タスク種別層別・文脈不足兆候・完了状態のゼロ出力トークン一括分類を行える。
 """
 
@@ -33,7 +33,7 @@ import run_decisions  # noqa: E402
 
 DEFAULT_APP_DATA_DIR = Path.home() / ".gemini" / "antigravity"
 CLI_NAME = "audit_context_metrics"
-CLI_VERSION = "0.11.0"
+CLI_VERSION = "0.11.1"
 CLI_KIND = "cli"
 CLI_SCHEMA: dict[str, Any] = {
     "schema_version": 1,
@@ -46,6 +46,7 @@ CLI_SCHEMA: dict[str, Any] = {
         "--classify-decision1",
         "--cli-schema",
         "--cutoff",
+        "--decision-model",
         "--dry-run",
         "--format",
         "--help",
@@ -1761,6 +1762,7 @@ def _execute_chunk_with_bisect(
     timeout: float,
     min_confidence: float,
     task_type_min_confidence: float | None = None,
+    model: str = run_decisions.DEFAULT_MODEL,
     opener: Callable[..., Any] | None,
     depth: int,
     state: dict[str, Any],
@@ -1768,13 +1770,13 @@ def _execute_chunk_with_bisect(
     """1 チャンクを実行し、SafetyBlockError 時のみ最大深さ 2 で二分再送する。"""
     if state["requests_used"] >= state["max_requests"]:
         state["had_error"] = True
-        state["warnings"].append("Decision 1 総リクエスト上限に達したため一部チャンクを未分類としました。")
+        state["warnings"].append("Decisions API 総リクエスト上限に達したため一部チャンクを未分類としました。")
         return {
             sess.session_id: {"task_type": "unclassified", "context_starvation": "unclassified", "outcome": "unclassified"}
             for _, sess, _ in chunk
         }
 
-    payload = build_decision_payload(chunk)
+    payload = build_decision_payload(chunk, model=model)
     errors = run_decisions.validate_payload(payload)
     if errors:
         raise ValueError("; ".join(errors))
@@ -1806,6 +1808,7 @@ def _execute_chunk_with_bisect(
                 timeout=timeout,
                 min_confidence=min_confidence,
                 task_type_min_confidence=task_type_min_confidence,
+                model=model,
                 opener=opener,
                 depth=depth + 1,
                 state=state,
@@ -1817,6 +1820,7 @@ def _execute_chunk_with_bisect(
                 timeout=timeout,
                 min_confidence=min_confidence,
                 task_type_min_confidence=task_type_min_confidence,
+                model=model,
                 opener=opener,
                 depth=depth + 1,
                 state=state,
@@ -1847,11 +1851,16 @@ def run_decision1_stage(
     timeout: float,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     task_type_min_confidence: float | None = None,
+    decision_model: str = run_decisions.DEFAULT_MODEL,
     api_key: str | None = None,
     endpoint: str = run_decisions.DEFAULT_ENDPOINT,
     opener: Callable[..., Any] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, dict[str, Any]], list[str], int]:
-    """第 2 段 Decision 1 分類を実行し、(status, summary, classifications, warnings, exit_code) を返す。"""
+    """第 2 段 Decisions API 分類を実行し、(status, summary, classifications, warnings, exit_code) を返す。"""
+    if not isinstance(decision_model, str) or not decision_model.strip():
+        raise ValueError("--decision-model は非空のモデル ID を指定してください。")
+    decision_model = decision_model.strip()
+
     validate_confidence_value(min_confidence, "--min-confidence")
     if task_type_min_confidence is not None:
         validate_confidence_value(task_type_min_confidence, "--task-type-min-confidence")
@@ -1864,6 +1873,7 @@ def run_decision1_stage(
         return (
             "ok" if not dry_run else "dry_run",
             {
+                "model": decision_model,
                 "chunks": 0,
                 "chunk_size": chunk_size,
                 "min_confidence": min_confidence,
@@ -1900,11 +1910,12 @@ def run_decision1_stage(
 
     if dry_run:
         for chunk in chunks:
-            payload = build_decision_payload(chunk)
+            payload = build_decision_payload(chunk, model=decision_model)
             errors = run_decisions.validate_payload(payload)
             if errors:
                 raise ValueError("; ".join(errors))
         summary = {
+            "model": decision_model,
             "chunks": len(chunks),
             "chunk_size": chunk_size,
             "min_confidence": min_confidence,
@@ -1921,6 +1932,7 @@ def run_decision1_stage(
     if not resolved_key:
         warn = "GEMINI_API_KEY が未設定のため、第 2 段をスキップし第 1 段レポートへフォールバックしました。"
         summary = {
+            "model": decision_model,
             "chunks": len(chunks),
             "chunk_size": chunk_size,
             "min_confidence": min_confidence,
@@ -1951,6 +1963,7 @@ def run_decision1_stage(
             timeout=timeout,
             min_confidence=min_confidence,
             task_type_min_confidence=eff_tt_conf,
+            model=decision_model,
             opener=opener,
             depth=0,
             state=state,
@@ -1976,6 +1989,7 @@ def run_decision1_stage(
         exit_code = 0
 
     summary = {
+        "model": decision_model,
         "chunks": len(chunks),
         "chunk_size": chunk_size,
         "min_confidence": min_confidence,
@@ -2611,14 +2625,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="出力先ファイルパス（親ディレクトリ作成・BOM なし UTF-8 LF で原子的書込）",
     )
     parser.add_argument("--no-full-lookup", action="store_true", help="transcript_full.jsonl 遅延参照を無効化")
-    parser.add_argument("--classify-decision1", action="store_true", help="Gemini Decision 1 でタスク・文脈不足を一括分類")
-    parser.add_argument("--dry-run", action="store_true", help="API 送信なしで Decision 1 ペイロードを検証")
+    parser.add_argument("--classify-decision1", action="store_true", help="Gemini Decisions API でタスク・文脈不足を一括分類")
+    parser.add_argument(
+        "--decision-model",
+        default=run_decisions.DEFAULT_MODEL,
+        help=f"Decisions API 分類に使用するモデル ID（既定: {run_decisions.DEFAULT_MODEL}）",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="API 送信なしで Decisions API ペイロードを検証")
     parser.add_argument(
         "--min-confidence",
         type=float,
         default=None,
         help=(
-            f"Decision 1 採用信頼度閾値（0.0〜1.0、未指定時は task_type={DEFAULT_TASK_TYPE_MIN_CONFIDENCE}・"
+            f"Decisions API 採用信頼度閾値（0.0〜1.0、未指定時は task_type={DEFAULT_TASK_TYPE_MIN_CONFIDENCE}・"
             f"他={DEFAULT_MIN_CONFIDENCE}、単独明示時は全指標へ適用）"
         ),
     )
@@ -2626,21 +2645,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--task-type-min-confidence",
         type=float,
         default=None,
-        help=f"Decision 1 の task_type（5 択）専用信頼度閾値（0.0〜1.0、両方未指定時は {DEFAULT_TASK_TYPE_MIN_CONFIDENCE}）",
+        help=f"Decisions API の task_type（5 択）専用信頼度閾値（0.0〜1.0、両方未指定時は {DEFAULT_TASK_TYPE_MIN_CONFIDENCE}）",
     )
     parser.add_argument(
         "--chunk-size",
         type=int,
         default=DEFAULT_CHUNK_SIZE,
-        help=f"Decision 1 の 1 チャンクあたり最大セッション数（1〜{MAX_SESSIONS_PER_CHUNK}、既定: {DEFAULT_CHUNK_SIZE}）",
+        help=f"Decisions API の 1 チャンクあたり最大セッション数（1〜{MAX_SESSIONS_PER_CHUNK}、既定: {DEFAULT_CHUNK_SIZE}）",
     )
     parser.add_argument(
         "--max-chunks",
         type=int,
         default=DEFAULT_MAX_CHUNKS,
-        help=f"Decision 1 最大チャンク数（既定: {DEFAULT_MAX_CHUNKS}）",
+        help=f"Decisions API 最大チャンク数（既定: {DEFAULT_MAX_CHUNKS}）",
     )
-    parser.add_argument("--timeout", type=float, default=30.0, help="Decision 1 API タイムアウト秒（既定: 30.0）")
+    parser.add_argument("--timeout", type=float, default=30.0, help="Decisions API タイムアウト秒（既定: 30.0）")
     parser.add_argument("--version", action="store_true", help="CLI バージョンを表示して終了する")
     parser.add_argument("--cli-schema", action="store_true", help="CLI フラグスキーマ JSON を出力して終了する")
     return parser
@@ -2801,6 +2820,7 @@ def main(
                 timeout=args.timeout,
                 chunk_size=args.chunk_size,
                 task_type_min_confidence=eff_tt_conf,
+                decision_model=args.decision_model,
                 api_key=api_key,
                 opener=opener,
             )

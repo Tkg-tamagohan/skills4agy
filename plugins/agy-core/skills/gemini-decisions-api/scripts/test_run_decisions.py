@@ -47,7 +47,7 @@ class TestRunDecisions(unittest.TestCase):
     def test_gd01_valid_mixed_payload_passes(self) -> None:
         """GD-01: 有効な noul、choice、score 混在リクエストが validate_payload を通過する。"""
         payload = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": [{"type": "text", "text": "注文したマグカップが割れて届きました。"}],
             "questions": {
                 "is_damaged": {
@@ -79,7 +79,7 @@ class TestRunDecisions(unittest.TestCase):
     def test_gd02_bool_type_rejected_with_noul_guidance(self) -> None:
         """GD-02: type: 'bool' 指定時に noul を案内するバリデーションエラーを返す。"""
         payload = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "テスト入力",
             "questions": {
                 "is_ok": {"type": "bool", "instructions": "問題ありませんか？"},
@@ -91,11 +91,11 @@ class TestRunDecisions(unittest.TestCase):
 
     def test_gd03_invalid_question_keys_and_count_rejected(self) -> None:
         """GD-03: 質問キーの不正文字や 64 文字超過、質問数 0 件または 1,001 件以上を拒否する。"""
-        empty_q = {"model": "gemini-decision-1", "input": "x", "questions": {}}
+        empty_q = {"model": rd.DEFAULT_MODEL, "input": "x", "questions": {}}
         self.assertTrue(rd.validate_payload(empty_q))
 
         too_many_q = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "x",
             "questions": {
                 f"q_{i}": {"type": "noul", "instructions": "はい？"}
@@ -105,14 +105,14 @@ class TestRunDecisions(unittest.TestCase):
         self.assertTrue(rd.validate_payload(too_many_q))
 
         bad_char_q = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "x",
             "questions": {"bad key!": {"type": "noul", "instructions": "はい？"}},
         }
         self.assertTrue(rd.validate_payload(bad_char_q))
 
         too_long_key = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "x",
             "questions": {"a" * 65: {"type": "noul", "instructions": "はい？"}},
         }
@@ -129,7 +129,7 @@ class TestRunDecisions(unittest.TestCase):
         ]
         for criteria in cases:
             payload = {
-                "model": "gemini-decision-1",
+                "model": rd.DEFAULT_MODEL,
                 "input": "x",
                 "questions": {
                     "route": {
@@ -145,7 +145,7 @@ class TestRunDecisions(unittest.TestCase):
     def test_gd05_invalid_score_criteria_rejected(self) -> None:
         """GD-05: score の段階数不足（1 件）と空文字列レベルを拒否する。"""
         one_level = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "x",
             "questions": {
                 "sev": {"type": "score", "instructions": "評価", "criteria": ["低"]}
@@ -154,7 +154,7 @@ class TestRunDecisions(unittest.TestCase):
         self.assertTrue(rd.validate_payload(one_level))
 
         empty_level = {
-            "model": "gemini-decision-1",
+            "model": rd.DEFAULT_MODEL,
             "input": "x",
             "questions": {
                 "sev": {"type": "score", "instructions": "評価", "criteria": ["低", "   "]}
@@ -163,21 +163,22 @@ class TestRunDecisions(unittest.TestCase):
         self.assertTrue(rd.validate_payload(empty_level))
 
     def test_gd06_invalid_inputs_rejected(self) -> None:
-        """GD-06: 空の input、application/octet-stream、gs:// URI、YouTube URL を拒否する。"""
+        """GD-06: 空の input、application/octet-stream、gs:// URI、非動画の YouTube URL を拒否する。"""
         base_q = {"q1": {"type": "noul", "instructions": "確認"}}
         invalid_inputs = [
             [],
             "",
             [{"type": "document", "data": "AA==", "mime_type": "application/octet-stream"}],
             [{"type": "video", "uri": "gs://bucket/clip.mp4", "mime_type": "video/mp4"}],
-            [{"type": "video", "uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mime_type": "video/mp4"}],
-            [{"type": "video", "uri": "https://youtu.be/dQw4w9WgXcQ", "mime_type": "video/mp4"}],
+            [{"type": "image", "uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mime_type": "image/png"}],
+            [{"type": "document", "uri": "https://youtu.be/dQw4w9WgXcQ", "mime_type": "application/pdf"}],
+            [{"type": "audio", "uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mime_type": "audio/wav"}],
         ]
         for inp in invalid_inputs:
             with self.subTest(inp=inp):
                 self.assertTrue(
                     rd.validate_payload(
-                        {"model": "gemini-decision-1", "input": inp, "questions": base_q}
+                        {"model": rd.DEFAULT_MODEL, "input": inp, "questions": base_q}
                     )
                 )
 
@@ -238,7 +239,8 @@ class TestRunDecisions(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stderr.getvalue(), "")
         parsed = json.loads(stdout.getvalue())
-        self.assertEqual(parsed["model"], "gemini-decision-1")
+        self.assertEqual(parsed["model"], rd.DEFAULT_MODEL)
+        self.assertEqual(parsed["model"], "gemini-decision-2")
         self.assertEqual(parsed["questions"]["is_damaged"]["type"], "noul")
 
     def test_gd10_missing_api_key_fails_nonzero(self) -> None:
@@ -961,6 +963,98 @@ class TestRunDecisions(unittest.TestCase):
         self.assertNotIn(encoded_api_key, safety_ctx.exception.message)
         self.assertNotIn(dummy_ghp, safety_ctx.exception.message)
         self.assertIn("[REDACTED]", safety_ctx.exception.message)
+
+    def test_gd25_video_youtube_url_accepted(self) -> None:
+        """GD-25: video ブロックの公開 YouTube URL（youtube.com / youtu.be）が validate_payload を通過する。"""
+        base_q = {"q1": {"type": "noul", "instructions": "動画に文字が含まれますか？"}}
+        for yt_uri in (
+            "https://www.youtube.com/watch?v=9hE5-98ZeCg",
+            "https://youtu.be/9hE5-98ZeCg",
+        ):
+            with self.subTest(uri=yt_uri):
+                payload = {
+                    "model": rd.DEFAULT_MODEL,
+                    "input": [{"type": "video", "uri": yt_uri, "mime_type": "video/mp4"}],
+                    "questions": base_q,
+                }
+                self.assertEqual(rd.validate_payload(payload), [])
+
+    def test_gd26_ultra_high_resolution_only_for_image(self) -> None:
+        """GD-26: resolution='ultra_high' は image のみ許可し、video と document では拒否する。"""
+        base_q = {"q1": {"type": "noul", "instructions": "鮮明ですか？"}}
+        image_ok = {
+            "model": rd.DEFAULT_MODEL,
+            "input": [{"type": "image", "data": "AA==", "mime_type": "image/png", "resolution": "ultra_high"}],
+            "questions": base_q,
+        }
+        self.assertEqual(rd.validate_payload(image_ok), [])
+
+        for block in (
+            {"type": "video", "uri": "https://www.youtube.com/watch?v=9hE5-98ZeCg", "mime_type": "video/mp4", "resolution": "ultra_high"},
+            {"type": "document", "data": "AA==", "mime_type": "application/pdf", "resolution": "ultra_high"},
+        ):
+            with self.subTest(block_type=block["type"]):
+                errs = rd.validate_payload(
+                    {"model": rd.DEFAULT_MODEL, "input": [block], "questions": base_q}
+                )
+                self.assertTrue(errs)
+                self.assertTrue(any("ultra_high" in e for e in errs))
+
+    def test_gd27_decision2_full_range_noul_and_spread_aware_score(self) -> None:
+        """GD-27: Decision 2 の [0, 1] 全域 noul と spread-aware score 応答を enrich_response / format_table が正しく処理する。"""
+        raw = {
+            "answers": {
+                "low_noul": {"type": "noul", "noul": 0.004, "confidence": 0.996},
+                "high_noul": {"type": "noul", "noul": 0.997, "confidence": 0.997},
+                "spread_score": {
+                    "type": "score",
+                    "score": 2.457,
+                    "confidence": 0.652,
+                    "legend": {"0": "none", "1": "minor", "2": "moderate", "3": "major", "4": "severe"},
+                    "probabilities": {"0": 0.01, "1": 0.09, "2": 0.502, "3": 0.348, "4": 0.05},
+                },
+            },
+            "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
+        }
+        enriched = rd.enrich_response(raw, min_confidence=0.70)
+        self.assertFalse(enriched["answers"]["low_noul"]["needs_escalation"])
+        self.assertFalse(enriched["answers"]["high_noul"]["needs_escalation"])
+        self.assertTrue(enriched["answers"]["spread_score"]["needs_escalation"])
+        self.assertEqual(enriched["answers"]["spread_score"]["top_level"], "2")
+        self.assertEqual(enriched["answers"]["spread_score"]["top_level_label"], "moderate")
+        self.assertAlmostEqual(enriched["answers"]["spread_score"]["normalized_score"], 2.457 / 4.0, places=4)
+        self.assertNotAlmostEqual(
+            enriched["answers"]["spread_score"]["confidence"],
+            max(raw["answers"]["spread_score"]["probabilities"].values()),
+        )
+
+        table = rd.format_table(enriched)
+        self.assertIn("P(yes)=0.00", table)
+        self.assertIn("P(yes)=1.00", table)
+        self.assertIn("top=2 (moderate)", table)
+        self.assertIn("ESCALATE", table)
+
+    def test_gd28_explicit_model_override_to_decision1(self) -> None:
+        """GD-28: --model gemini-decision-1 の明示指定で Decision 1 へ切り戻せる。"""
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = rd.main(
+                [
+                    "--model",
+                    "gemini-decision-1",
+                    "--text",
+                    "テスト入力",
+                    "--noul",
+                    "is_ok=問題ありませんか？",
+                    "--dry-run",
+                ],
+                env={},
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr.getvalue(), "")
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["model"], "gemini-decision-1")
 
 
 if __name__ == "__main__":

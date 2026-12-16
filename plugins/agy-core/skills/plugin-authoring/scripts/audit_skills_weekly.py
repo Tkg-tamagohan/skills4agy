@@ -107,6 +107,7 @@ KNOWN_TOOL_OR_MODEL_NAMES: frozenset[str] = frozenset(
         "gemini-2-5-flash",
         "gemini-4-neon",
         "gemini-decision-1",
+        "gemini-decision-2",
         "invoke_subagent",
         "manage_subagents",
         "read_file",

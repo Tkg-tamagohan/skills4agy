@@ -3,7 +3,7 @@
 
 PR の未 Resolve スレッドとレビュー総評コメントを入力 JSON 配列として受け取り、
 送信前の機密検出・文字数ガード・ペイロード検証を行った上で、
-Gemini Decision 1（run_decisions.py 経由）で並列プリラベルする。
+Gemini Decisions API（run_decisions.py 経由）で並列プリラベルする。
 """
 
 from __future__ import annotations
@@ -1336,14 +1336,14 @@ def triage_items_parallel(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="PR レビュー指摘を Gemini Decision 1 で並列プリラベルする Stage 1 トリアージ CLI"
+        description="PR レビュー指摘を Gemini Decisions API で並列プリラベルする Stage 1 トリアージ CLI"
     )
     parser.add_argument("--input", default=None, help="レビュー指摘配列または pr_ops.py status 出力 JSON ファイルパス")
     parser.add_argument("--stdin", action="store_true", help="標準入力から UTF-8 JSON を読み込む")
     parser.add_argument("--pr-json", default=None, help="レビュー総評本文を補完抽出する PR JSON ファイルパス（配列入力と status JSON 入力の双方で有効、ID 重複時は入力側を優先）")
     parser.add_argument("--cwd", default=None, help="status JSON の pr.headRefOid 基準で code_snippet と recent_commits を取得するローカルリポジトリのディレクトリ")
     parser.add_argument("--output", default=None, help="結果 JSON または Markdown 表の保存先パス（BOM なし UTF-8）")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="モデル ID（既定: gemini-decision-1）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"モデル ID（既定: {DEFAULT_MODEL}）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="Decisions API エンドポイント URL")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="HTTP タイムアウト秒数（既定: 30）")
     parser.add_argument(

@@ -1,6 +1,6 @@
 # Gemini Decisions API 詳細リファレンス
 
-本リファレンスは 2026年11月時点の Google AI Studio 公式 Decisions API ガイドおよび REST API リファレンスに基づく。
+本リファレンスは 2026年12月時点の Google AI Studio 公式 Decisions API ガイドおよび REST API リファレンスに基づく。
 判断基準と質問設計の急所は [SKILL.md](../SKILL.md) を参照する。
 
 ## エンドポイントと認証
@@ -8,7 +8,7 @@
 - **URL**：`POST https://generativelanguage.googleapis.com/v1beta/decisions`
 - **認証ヘッダー**：`x-goog-api-key: $GEMINI_API_KEY`
 - **Content-Type**：`application/json`
-- **モデル**：`gemini-decision-1`
+- **モデル**：`gemini-decision-2`（既定かつ推奨、`gemini-decision-1` も互換併存）
 - **SDK 最小バージョン**：`google-genai >= 3.2.0`（Python）、`@google/genai >= 3.2.0`（JavaScript / TypeScript）
 
 ## 言語別の実装例
@@ -25,7 +25,7 @@ order = {"order": {"id": "8821", "item": "headphones", "price_usd": 240}, "tier"
 message = {"message": "Audio cuts out on the left earcup. Fix it today or I cancel."}
 
 result = client.decisions.create(
-    model="gemini-decision-1",
+    model="gemini-decision-2",
     input=[
         {"type": "text", "text": json.dumps(order) + "\n"},
         {"type": "text", "text": json.dumps(message)},
@@ -82,7 +82,7 @@ import { GoogleGenAI } from "@google/genai";
 const ai = new GoogleGenAI({ apiVersion: "v1beta" });
 
 const result = await ai.decisions.create({
-  model: "gemini-decision-1",
+  model: "gemini-decision-2",
   input: "I was charged twice for my order.",
   questions: {
     is_billing: {
@@ -121,7 +121,7 @@ curl -X POST "https://generativelanguage.googleapis.com/v1beta/decisions" \
   -H "x-goog-api-key: $GEMINI_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gemini-decision-1",
+    "model": "gemini-decision-2",
     "input": "Export fails in Safari but works in Chrome.",
     "questions": {
       "severity": {
@@ -155,14 +155,15 @@ curl.exe -X POST "https://generativelanguage.googleapis.com/v1beta/decisions" `
 | `text` | `text`（必須） | なし |
 | `image` | `data` または `uri`、`mime_type`、`resolution`（任意） | `image/png`, `image/jpeg`, `image/webp`, `image/heic`, `image/heif`, `image/gif`, `image/bmp`, `image/tiff` |
 | `audio` | `data` または `uri`、`mime_type`、`channels`、`sample_rate`、`processing`（任意） | `audio/wav`, `audio/mp3`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`, `audio/m4a`, `audio/opus`, `audio/webm`, `audio/l16`, `audio/alaw`, `audio/mulaw` |
-| `video` | `data` または `uri`、`mime_type`、`resolution`、`processing`、`name`（任意） | `video/mp4`, `video/mpeg`, `video/mpg`, `video/mov`, `video/avi`, `video/webm`, `video/wmv`, `video/x-flv`, `video/3gpp` |
-| `document` | `data` または `uri`、`mime_type`、`resolution`、`processing`（任意） | `application/pdf`, `text/csv`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/msword`, `application/vnd.openxmlformats-officedocument.wordprocessingml.template`, `application/vnd.oasis.opendocument.text`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.ms-excel`, `application/vnd.oasis.opendocument.spreadsheet`, `application/vnd.openxmlformats-officedocument.presentationml.presentation`, `application/vnd.ms-powerpoint`, `application/vnd.oasis.opendocument.presentation` |
+| `video` | `data` または `uri`（公開 YouTube URL 可）、`mime_type`、`resolution`（`low` / `medium` / `high`）、`processing`、`name`（任意） | `video/mp4`, `video/mpeg`, `video/mpg`, `video/mov`, `video/avi`, `video/webm`, `video/wmv`, `video/x-flv`, `video/3gpp` |
+| `document` | `data` または `uri`、`mime_type`、`resolution`（`low` / `medium` / `high`）、`processing`（任意） | 公式ガイド一次対応は `application/pdf`。同梱 CLI は実 API 受理を確認済みの `text/csv` および Office 系（`.docx` / `.doc` / `.dotx` / `.odt` / `.xlsx` / `.xls` / `.ods` / `.pptx` / `.ppt` / `.odp`）も引き続き受理する |
 
 ### 解像度と処理オプション
 
 - **`resolution`**：`low`、`medium`、`high`、`ultra_high` を指定できる。
-  - ガイド上の記載では `ultra_high` は画像向けであり、音声ブロックには適用されない。
-  - ドキュメントでは `content_layers` に `page_image` を選ぶ場合に適用される。
+  - `ultra_high` は `image` ブロックのみ許可され、`video` と `document` に指定すると HTTP 400 エラーになる。
+  - `audio` ブロックにはすべての `resolution` を指定できない。
+  - ドキュメントでは `content_layers` に `page_image` を選ぶ場合に `low` / `medium` / `high` が適用される。
 - **ドキュメントの `processing`**（`type: "static"`）では次のオプションを指定できる。
   - `page_options`（PDF や Office 文書向け）：1 始まりの `start_page` / `end_page`（両端含む）、`content_layers`（`page_image`、`page_text`）。
   - `spreadsheet_options`（`.xlsx`、`.xls`、`.ods` 向け）：A1 記法の `visible_cells`（例 `"A1:D10"`）、1 始まりの `sheet_index`、`content_layers`（`visual`、`data`、`formulas`）。
@@ -172,6 +173,7 @@ curl.exe -X POST "https://generativelanguage.googleapis.com/v1beta/decisions" `
 ## レスポンスと安全フィルタ遮断
 
 正常応答は `answers`、`usage`、および任意で `prompt_feedback` を含む。
+`gemini-decision-2` では `noul` が `[0, 1]` 全域を返し、`score` の `confidence` は期待値周囲の分布集中度を加味した spread-aware confidence となる（単一の最高レベル確率は `max(probabilities.values())` を直接参照する）。
 `usage.input_tokens_by_modality` では、動画フレームと PDF ページ画像が `image` モダリティとして計上され、`total_output_tokens` は常に `0` となる。
 
 安全フィルタによる遮断は次の二経路で返る。
@@ -191,14 +193,14 @@ curl.exe -X POST "https://generativelanguage.googleapis.com/v1beta/decisions" `
 | インラインデータ上限 | リクエスト全体で 100 MB、PDF は 50 MB |
 | 外部 URL 上限 | 1 URL あたり 15 MB |
 | JSON ネスト深度 | 100 階層 |
-| 非対応の入力と機能 | `application/octet-stream`、`gs://` URI、YouTube URL、質問 `instructions` 内へのメディア埋め込み、会話履歴や `thought` / `tool_call` ブロック、Context Caching、Batch API、Flex / Priority 推論 |
+| 非対応の入力と機能 | `application/octet-stream`、`gs://` URI、`video` 以外での YouTube URL、`video` / `document` での `resolution="ultra_high"`、質問 `instructions` 内へのメディア埋め込み、会話履歴や `thought` / `tool_call` ブロック、Context Caching、Batch API、Flex / Priority 推論 |
 
-### 料金とレート制限（2026年11月時点）
+### 料金とレート制限（2026年12月時点）
 
 - **料金**：Free Tier は無料（製品改善に利用される）。
   - Paid Tier は入力トークンあたり \$0.10 / 1M トークン（テキスト、画像、動画、音声、PDF 共通）で、出力トークンは 0 のため課金対象外となる。
 - **レート制限**は利用ティアごとに設定される。
   - Free：200 RPM / 50,000 TPM / 10,000 RPD
-  - Tier 1：1,500 RPM / 1,000,000 TPM / 50,000 RPD
-  - Tier 2：5,000 RPM / 4,000,000 TPM / RPD 無制限
-  - Tier 3：15,000 RPM / 10,000,000 TPM / RPD 無制限
+  - Tier 1：4,500 RPM / 3,000,000 TPM / 150,000 RPD
+  - Tier 2：15,000 RPM / 12,000,000 TPM / RPD 無制限
+  - Tier 3：90,000 RPM / 60,000,000 TPM / RPD 無制限

@@ -2085,6 +2085,22 @@ class TestAuditSkillsWeekly(unittest.TestCase):
         self.assertEqual(bp_chars, 0)
         self.assertEqual(bp_ratio, 0.0)
 
+    def test_asw_known_model_includes_gemini_decision_2(self) -> None:
+        """ASW-D2: KNOWN_TOOL_OR_MODEL_NAMES に gemini-decision-2 が含まれ、未知モデル誤検知にならない。"""
+        self.assertIn("gemini-decision-2", asw.KNOWN_TOOL_OR_MODEL_NAMES)
+        self.assertIn("gemini-decision-1", asw.KNOWN_TOOL_OR_MODEL_NAMES)
+        skill = asw.SkillInventory(
+            name="demo-decision-skill",
+            desc_chars=60,
+            body_lines=10,
+            description="`gemini-decision-2` と `gemini-decision-1` を参照し、処理を行う。",
+            boundary_text="モデルは `gemini-decision-2` に従う。互換用に `gemini-decision-1` を参照。",
+        )
+        res = asw.analyze_boundaries_and_conflicts([skill], [])
+        targets = {d["target"] for d in res["dangling_references"]}
+        self.assertNotIn("gemini-decision-2", targets)
+        self.assertNotIn("gemini-decision-1", targets)
+
 
 if __name__ == "__main__":
     unittest.main()

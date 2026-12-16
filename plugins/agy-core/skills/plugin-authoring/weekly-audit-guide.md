@@ -43,7 +43,7 @@ python -B plugins/agy-core/skills/plugin-authoring/scripts/check_hygiene.py
 python -B plugins/agy-core/skills/plugin-authoring/scripts/run_all_tests.py
 ```
 
-3. 環境変数 `GEMINI_API_KEY` が設定されている場合のみ、`agy-quality-gate` が利用可能な場合は Decision 1 による陳腐化と機械化の一次スクリーニングを追加する。
+3. 環境変数 `GEMINI_API_KEY` が設定されている場合のみ、`agy-quality-gate` が利用可能な場合は Decisions API による陳腐化と機械化の一次スクリーニングを追加する。
    - 送信前に `--dry-run` で件数と文字数を確かめる。
    - キー未設定または通信失敗時はこの段階を省略し、その旨をレポートへ記録して完了する。
 
