@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-20 / P1-01〜P1-06）。
+"""check_invariants_decision1.py の仕様準拠単体テスト（INV-01〜INV-26 / P1-01〜P1-06）。
 
 外部ネットワーク通信を行わず、SDK・REST・git diff・エラー経路をモックして検証する。
 """
@@ -1172,6 +1172,488 @@ class TestInvariantGate(unittest.TestCase):
             data_viol = json.loads(out_viol)
             self.assertEqual(data_viol["status"], "violations_detected")
             self.assertGreaterEqual(len(data_viol["violation_candidates"]), 1)
+
+    def test_INV_22_cli_threshold_fail_close_and_model_bounds(self) -> None:
+        """INV-22: CLI の --threshold / --warn-threshold の異常値・順序逆転・モデル別開区間を早期遮断する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root / "AGENTS.md", "# Rules\n\n## Style\n- Do not leave debug print.\n")
+            diff_file = _write_file(root / "change.diff", SAMPLE_DIFF)
+            empty_diff = _write_file(root / "empty.diff", "\n  \n")
+
+            invalid_threshold_cases = ["nan", "inf", "-inf", "-0.1", "0.0", "1.0", "1.2"]
+            with mock.patch.object(gate, "call_decisions_backend") as mock_call:
+                for bad in invalid_threshold_cases:
+                    for extra_args in (
+                        ["--diff-file", str(diff_file), "--dry-run"],
+                        ["--diff-file", str(empty_diff)],
+                    ):
+                        code, out, _ = _run_cli_capture(
+                            ["--repo-root", str(root), f"--threshold={bad}", "--format", "json", *extra_args]
+                        )
+                        self.assertEqual(code, 2, f"--threshold={bad} ({extra_args})")
+                        self.assertEqual(json.loads(out)["code"], "invalid_threshold")
+
+                        code_w, out_w, _ = _run_cli_capture(
+                            ["--repo-root", str(root), f"--warn-threshold={bad}", "--format", "json", *extra_args]
+                        )
+                        self.assertEqual(code_w, 2, f"--warn-threshold={bad} ({extra_args})")
+                        self.assertEqual(json.loads(out_w)["code"], "invalid_warn_threshold")
+
+                for warn_val, thresh_val in (("0.70", "0.70"), ("0.80", "0.70")):
+                    for extra_args in (
+                        ["--diff-file", str(diff_file), "--dry-run"],
+                        ["--diff-file", str(empty_diff)],
+                    ):
+                        code, out, _ = _run_cli_capture(
+                            [
+                                "--repo-root",
+                                str(root),
+                                "--warn-threshold",
+                                warn_val,
+                                "--threshold",
+                                thresh_val,
+                                "--format",
+                                "json",
+                                *extra_args,
+                            ]
+                        )
+                        self.assertEqual(code, 2, f"order {warn_val} >= {thresh_val} ({extra_args})")
+                        self.assertEqual(json.loads(out)["code"], "invalid_threshold_order")
+
+                # 既定モデル (gemini-decision-2) は開区間 (0.0, 1.0) を受理
+                code_d2, out_d2, _ = _run_cli_capture(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--diff-file",
+                        str(diff_file),
+                        "--warn-threshold",
+                        "0.005",
+                        "--threshold",
+                        "0.995",
+                        "--dry-run",
+                        "--format",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code_d2, 0)
+                self.assertEqual(json.loads(out_d2)["status"], "dry_run")
+
+                # gemini-decision-1（および models/ 接頭辞付き）は開区間 (0.01, 0.99)
+                for d1_model in ("gemini-decision-1", "models/gemini-decision-1"):
+                    code_w1, out_w1, _ = _run_cli_capture(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--diff-file",
+                            str(diff_file),
+                            "--model",
+                            d1_model,
+                            "--warn-threshold",
+                            "0.01",
+                            "--threshold",
+                            "0.70",
+                            "--dry-run",
+                            "--format",
+                            "json",
+                        ]
+                    )
+                    self.assertEqual(code_w1, 2)
+                    self.assertEqual(json.loads(out_w1)["code"], "invalid_warn_threshold")
+
+                    code_t1, out_t1, _ = _run_cli_capture(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--diff-file",
+                            str(diff_file),
+                            "--model",
+                            d1_model,
+                            "--warn-threshold",
+                            "0.40",
+                            "--threshold",
+                            "0.99",
+                            "--dry-run",
+                            "--format",
+                            "json",
+                        ]
+                    )
+                    self.assertEqual(code_t1, 2)
+                    self.assertEqual(json.loads(out_t1)["code"], "invalid_threshold")
+
+                    code_ok1, out_ok1, _ = _run_cli_capture(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--diff-file",
+                            str(diff_file),
+                            "--model",
+                            d1_model,
+                            "--warn-threshold",
+                            "0.015",
+                            "--threshold",
+                            "0.985",
+                            "--dry-run",
+                            "--format",
+                            "json",
+                        ]
+                    )
+                    self.assertEqual(code_ok1, 0)
+                    self.assertEqual(json.loads(out_ok1)["status"], "dry_run")
+
+                mock_call.assert_not_called()
+
+    def test_INV_23_custom_questions_threshold_type_and_bounds(self) -> None:
+        """INV-23: カスタム質問 JSON の閾値型・非有限・開区間・両側逆転・path_globs 非一致分の即時遮断。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diff_file = _write_file(root / "change.diff", SAMPLE_DIFF)
+
+            def _write_q(filename: str, body_json: str) -> Path:
+                return _write_file(
+                    root / filename,
+                    f'{{"questions": {{"q_custom": {{"instructions": "check rule", {body_json}}}}}}}',
+                )
+
+            huge_pos_int = "1" + "0" * 309
+            huge_neg_int = "-" + huge_pos_int
+            bad_literals = [
+                "true",
+                "false",
+                "NaN",
+                "Infinity",
+                "-Infinity",
+                huge_pos_int,
+                huge_neg_int,
+                '"0.7"',
+                "0.0",
+                "1.0",
+                "-0.2",
+            ]
+            for idx, lit in enumerate(bad_literals):
+                q_t = _write_q(f"bad_t_{idx}.json", f'"threshold": {lit}')
+                with self.assertRaises(gate.GateError) as ctx_t:
+                    gate.load_custom_questions(q_t, root)
+                self.assertEqual(ctx_t.exception.code, "invalid_threshold", f"threshold={lit[:20]}")
+
+                q_w = _write_q(f"bad_w_{idx}.json", f'"warn_threshold": {lit}')
+                with self.assertRaises(gate.GateError) as ctx_w:
+                    gate.load_custom_questions(q_w, root)
+                self.assertEqual(ctx_w.exception.code, "invalid_warn_threshold", f"warn_threshold={lit[:20]}")
+
+            # 309 桁以上の巨大整数が CLI 経由でも unexpected_error ではなく invalid_threshold になる
+            q_huge = _write_q("huge_int.json", f'"threshold": {huge_pos_int}')
+            code_h, out_h, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q_huge),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code_h, 2)
+            err_h = json.loads(out_h)
+            self.assertEqual(err_h["code"], "invalid_threshold")
+            self.assertLess(len(err_h["error"]), 200)
+
+            for idx, (t_lit, w_lit) in enumerate((("0.50", "0.50"), ("0.50", "0.60"))):
+                q_ord = _write_q(f"bad_ord_{idx}.json", f'"threshold": {t_lit}, "warn_threshold": {w_lit}')
+                with self.assertRaises(gate.GateError) as ctx_o:
+                    gate.load_custom_questions(q_ord, root)
+                self.assertEqual(ctx_o.exception.code, "invalid_threshold_order")
+
+            # path_globs 非一致ルールに不正値があっても load_custom_questions 時点で即時遮断される
+            q_unmatched = _write_q("unmatched_bad.json", '"path_globs": ["docs/**"], "threshold": true')
+            code_u, out_u, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q_unmatched),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code_u, 2)
+            self.assertEqual(json.loads(out_u)["code"], "invalid_threshold")
+
+            # モデル別境界: gemini-decision-1 で 0.01 / 0.99 は拒否、既定モデルで 0.005 / 0.995 は受理
+            q_d2_ok = _write_q("d2_ok.json", '"warn_threshold": 0.005, "threshold": 0.995')
+            loaded_d2 = gate.load_custom_questions(q_d2_ok, root)
+            self.assertEqual(loaded_d2["q_custom"].warn_threshold, 0.005)
+            self.assertEqual(loaded_d2["q_custom"].threshold, 0.995)
+
+            q_d1_low = _write_q("d1_low.json", '"warn_threshold": 0.01, "threshold": 0.70')
+            q_d1_high = _write_q("d1_high.json", '"warn_threshold": 0.40, "threshold": 0.99')
+            for d1_model in ("gemini-decision-1", "models/gemini-decision-1"):
+                with self.assertRaises(gate.GateError) as ctx_low:
+                    gate.load_custom_questions(q_d1_low, root, model=d1_model)
+                self.assertEqual(ctx_low.exception.code, "invalid_warn_threshold")
+                with self.assertRaises(gate.GateError) as ctx_high:
+                    gate.load_custom_questions(q_d1_high, root, model=d1_model)
+                self.assertEqual(ctx_high.exception.code, "invalid_threshold")
+
+    def test_INV_24_custom_questions_line_number_validation(self) -> None:
+        """INV-24: カスタム質問 JSON の start_line / end_line の型・範囲・逆転拒否と省略補完。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diff_file = _write_file(root / "change.diff", SAMPLE_DIFF)
+
+            def _write_q(filename: str, extra_json: str) -> Path:
+                suffix = f", {extra_json}" if extra_json else ""
+                return _write_file(
+                    root / filename,
+                    f'{{"questions": {{"q_line": {{"instructions": "check line"{suffix}}}}}}}',
+                )
+
+            bad_line_literals = ["true", "false", "0", "-1", "1.5", '"10"']
+            for idx, lit in enumerate(bad_line_literals):
+                q_s = _write_q(f"bad_start_{idx}.json", f'"start_line": {lit}')
+                with self.assertRaises(gate.GateError) as ctx_s:
+                    gate.load_custom_questions(q_s, root)
+                self.assertEqual(ctx_s.exception.code, "invalid_line_number", f"start_line={lit}")
+
+                q_e = _write_q(f"bad_end_{idx}.json", f'"end_line": {lit}')
+                with self.assertRaises(gate.GateError) as ctx_e:
+                    gate.load_custom_questions(q_e, root)
+                self.assertEqual(ctx_e.exception.code, "invalid_line_number", f"end_line={lit}")
+
+            q_rev = _write_q("rev_line.json", '"start_line": 20, "end_line": 10')
+            with self.assertRaises(gate.GateError) as ctx_r:
+                gate.load_custom_questions(q_rev, root)
+            self.assertEqual(ctx_r.exception.code, "invalid_line_number")
+
+            code_cli, out_cli, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q_rev),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code_cli, 2)
+            self.assertEqual(json.loads(out_cli)["code"], "invalid_line_number")
+
+            # 省略・null 補完の正常動作
+            completion_cases = [
+                ("both_omitted.json", "", (1, 1)),
+                ("both_null.json", '"start_line": null, "end_line": null', (1, 1)),
+                ("start_only.json", '"start_line": 35', (35, 35)),
+                ("start_only_null_end.json", '"start_line": 35, "end_line": null', (35, 35)),
+                ("end_only.json", '"end_line": 10', (1, 10)),
+                ("end_only_null_start.json", '"start_line": null, "end_line": 10', (1, 10)),
+                ("both_set.json", '"start_line": 12, "end_line": 20', (12, 20)),
+            ]
+            for fname, extra_json, expected in completion_cases:
+                q_ok = _write_q(fname, extra_json)
+                item = gate.load_custom_questions(q_ok, root)["q_line"]
+                self.assertEqual((item.start_line, item.end_line), expected, fname)
+
+    def test_INV_25_partial_override_effective_threshold_order(self) -> None:
+        """INV-25: 片側省略と CLI 閾値合流による順序逆転遮断、非一致ルール非干渉、dry-run 実効値出力。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            diff_file = _write_file(root / "change.diff", SAMPLE_DIFF)
+
+            # (1) JSON threshold: 0.35 のみ + CLI 既定 warn_threshold: 0.40 -> 0.40 >= 0.35
+            q1 = _write_file(
+                root / "q1.json",
+                json.dumps({"questions": {"q_low_t": {"instructions": "check", "threshold": 0.35}}}),
+            )
+            code1, out1, _ = _run_cli_capture(
+                ["--repo-root", str(root), "--diff-file", str(diff_file), "--questions-file", str(q1), "--dry-run", "--format", "json"]
+            )
+            self.assertEqual(code1, 2)
+            self.assertEqual(json.loads(out1)["code"], "invalid_threshold_order")
+
+            # (2) JSON warn_threshold: 0.70 のみ + CLI 既定 threshold: 0.70 -> 0.70 >= 0.70
+            q2 = _write_file(
+                root / "q2.json",
+                json.dumps({"questions": {"q_high_w": {"instructions": "check", "warn_threshold": 0.70}}}),
+            )
+            code2, out2, _ = _run_cli_capture(
+                ["--repo-root", str(root), "--diff-file", str(diff_file), "--questions-file", str(q2), "--dry-run", "--format", "json"]
+            )
+            self.assertEqual(code2, 2)
+            self.assertEqual(json.loads(out2)["code"], "invalid_threshold_order")
+
+            # (3) JSON threshold: 0.85 のみ + CLI --warn-threshold 0.85 --threshold 0.90 -> 0.85 >= 0.85
+            q3 = _write_file(
+                root / "q3.json",
+                json.dumps({"questions": {"q_mid_t": {"instructions": "check", "threshold": 0.85}}}),
+            )
+            code3, out3, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q3),
+                    "--warn-threshold",
+                    "0.85",
+                    "--threshold",
+                    "0.90",
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code3, 2)
+            self.assertEqual(json.loads(out3)["code"], "invalid_threshold_order")
+
+            # (4) path_globs 非一致の正当な片側指定ルール (threshold: 0.85) は別ファイル差分を誤遮断しない
+            q4 = _write_file(
+                root / "q4.json",
+                json.dumps(
+                    {
+                        "questions": {
+                            "q_docs_only": {
+                                "instructions": "check docs",
+                                "path_globs": ["docs/**"],
+                                "threshold": 0.85,
+                            },
+                            "q_src": {
+                                "instructions": "check src",
+                                "path_globs": ["src/**"],
+                            },
+                        }
+                    }
+                ),
+            )
+            code4, out4, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q4),
+                    "--warn-threshold",
+                    "0.86",
+                    "--threshold",
+                    "0.90",
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code4, 0)
+            data4 = json.loads(out4)
+            self.assertEqual(data4["status"], "dry_run")
+            self.assertEqual([r["key"] for r in data4["rules"]], ["q_src"])
+            self.assertEqual(data4["rules"][0]["threshold"], 0.90)
+            self.assertEqual(data4["rules"][0]["warn_threshold"], 0.86)
+
+            # (5) 正常な片側指定 (threshold: 0.85 + 既定 warn: 0.40) は dry-run 出力へ実効値を反映して通過
+            code5, out5, _ = _run_cli_capture(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--diff-file",
+                    str(diff_file),
+                    "--questions-file",
+                    str(q3),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                ]
+            )
+            self.assertEqual(code5, 0)
+            data5 = json.loads(out5)
+            self.assertEqual(data5["status"], "dry_run")
+            self.assertEqual(data5["rules"][0]["threshold"], 0.85)
+            self.assertEqual(data5["rules"][0]["warn_threshold"], 0.40)
+
+    def test_INV_26_evaluate_answers_direct_call_validation(self) -> None:
+        """INV-26: evaluate_answers() 直接呼び出し時も不正閾値・順序逆転・モデル別開区間を遮断する。"""
+
+        def _make_rule(
+            *,
+            threshold: object = None,
+            warn_threshold: object = None,
+        ) -> gate.RuleItem:
+            return gate.RuleItem(
+                key="r1",
+                source_file="AGENTS.md",
+                start_line=1,
+                end_line=1,
+                heading="Test",
+                text="rule",
+                instructions="check",
+                threshold=threshold,  # type: ignore[arg-type]
+                warn_threshold=warn_threshold,  # type: ignore[arg-type]
+                matched_files=["src/app.py"],
+            )
+
+        enriched = {"answers": {"r1": {"noul": 0.50, "confidence": 0.50}}}
+
+        with self.assertRaises(gate.GateError) as ctx_bool:
+            gate.evaluate_answers(enriched, [_make_rule(threshold=True)])
+        self.assertEqual(ctx_bool.exception.code, "invalid_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_nan:
+            gate.evaluate_answers(enriched, [_make_rule(threshold=float("nan"))])
+        self.assertEqual(ctx_nan.exception.code, "invalid_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_inf:
+            gate.evaluate_answers(enriched, [_make_rule(warn_threshold=float("inf"))])
+        self.assertEqual(ctx_inf.exception.code, "invalid_warn_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_huge_t:
+            gate.evaluate_answers(enriched, [_make_rule(threshold=10**309)])
+        self.assertEqual(ctx_huge_t.exception.code, "invalid_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_huge_w:
+            gate.evaluate_answers(enriched, [_make_rule(warn_threshold=-(10**309))])
+        self.assertEqual(ctx_huge_w.exception.code, "invalid_warn_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_partial:
+            gate.evaluate_answers(enriched, [_make_rule(threshold=0.30)])
+        self.assertEqual(ctx_partial.exception.code, "invalid_threshold_order")
+
+        with self.assertRaises(gate.GateError) as ctx_cli_order:
+            gate.evaluate_answers(enriched, [_make_rule()], threshold=0.50, warn_threshold=0.60)
+        self.assertEqual(ctx_cli_order.exception.code, "invalid_threshold_order")
+
+        with self.assertRaises(gate.GateError) as ctx_d1_low:
+            gate.evaluate_answers(
+                enriched,
+                [_make_rule(warn_threshold=0.01)],
+                model="gemini-decision-1",
+            )
+        self.assertEqual(ctx_d1_low.exception.code, "invalid_warn_threshold")
+
+        with self.assertRaises(gate.GateError) as ctx_d1_high:
+            gate.evaluate_answers(
+                enriched,
+                [_make_rule(threshold=0.99)],
+                model="gemini-decision-1",
+            )
+        self.assertEqual(ctx_d1_high.exception.code, "invalid_threshold")
+
+        report, exit_code = gate.evaluate_answers(
+            enriched,
+            [_make_rule(threshold=0.995, warn_threshold=0.005)],
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(report["status"], "warnings_only")
+        self.assertEqual(report["warnings"][0]["threshold"], 0.995)
+        self.assertEqual(report["warnings"][0]["warn_threshold"], 0.005)
 
 
 if __name__ == "__main__":

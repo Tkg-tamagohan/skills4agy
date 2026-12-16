@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "post_write_guard",
-  "version": "0.16.3",
+  "version": "0.16.4",
   "kind": "hook",
   "root_flags": [
     "--cli-schema",
