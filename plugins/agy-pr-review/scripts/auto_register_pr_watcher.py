@@ -40,11 +40,14 @@ MAX_STDERR_SUMMARY_CHARS = 300
 
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_WIN_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:\\")
-_URL_CRED_RE = re.compile(r"(https?://)([^/\s@]+)@")
+_WIN_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_UNC_PATH_RE = re.compile(r"^\\\\[^\\]+")
+_URL_CRED_RE = re.compile(r"(https?://)([^/\s]+)@")
 _DYNAMIC_PATH_RE = re.compile(r"(\$\(|\$\{?|\`|%[A-Za-z0-9_]+%)")
 _SHORT_COMBINED_FLAG_RE = re.compile(r"^-[A-Za-z]+$")
-_HEREDOC_OPENER_RE = re.compile(r"<<(-?)\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\"|([A-Za-z_][A-Za-z0-9_]*))")
+_HEREDOC_OPENER_RE = re.compile(
+    r"(?<!<)<<(-?)(?!<)\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\"|([A-Za-z_][A-Za-z0-9_]*))"
+)
 
 _SECRET_ENV_NAMES: tuple[str, ...] = (
     "GEMINI_API_KEY",
@@ -156,8 +159,7 @@ def _redact_secrets(text: str, *, env: dict[str, str] | None = None) -> str:
         if len(val := str(environ.get(env_name, ""))) >= 8
     )
 
-    masked = _URL_CRED_RE.sub(r"\1[REDACTED]@", text)
-
+    masked = text
     script_dir = os.path.dirname(os.path.abspath(__file__))
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
@@ -189,6 +191,9 @@ def _redact_secrets(text: str, *, env: dict[str, str] | None = None) -> str:
             r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}",
         ):
             masked = re.sub(pattern, "[REDACTED]", masked)
+
+    # 先に既知秘密値を置換してから、残る URL 埋め込み認証（`@` を含む値を含む）を除去する
+    masked = _URL_CRED_RE.sub(r"\1[REDACTED]@", masked)
 
     if len(masked) > MAX_STDERR_SUMMARY_CHARS:
         masked = masked[: MAX_STDERR_SUMMARY_CHARS - 3] + "..."
@@ -267,19 +272,30 @@ def _strip_herestrings(command: str) -> str:
         n = len(line_no_eol)
         entered_ps_here = False
         buf: list[str] = []
+        scan_chars: list[str] = []
+        keep_quoted_for_heredoc = False
         while i < n:
             ch = line_no_eol[i]
             if in_quote == "'":
+                if keep_quoted_for_heredoc:
+                    scan_chars.append(ch)
                 if ch == "'":
                     if i + 1 < n and line_no_eol[i + 1] == "'":
+                        if keep_quoted_for_heredoc:
+                            scan_chars.append(line_no_eol[i + 1])
                         i += 2
                         continue
                     in_quote = None
+                    keep_quoted_for_heredoc = False
                 i += 1
                 continue
             if in_quote == '"':
+                if keep_quoted_for_heredoc:
+                    scan_chars.append(ch)
                 if ch == "`" and i + 1 < n:
                     buf.append(line_no_eol[i + 1])
+                    if keep_quoted_for_heredoc:
+                        scan_chars.append(line_no_eol[i + 1])
                     i += 2
                     continue
                 if ch == "\\" and i + 1 < n:
@@ -288,14 +304,19 @@ def _strip_herestrings(command: str) -> str:
                         buf, line_no_eol[i + 2 :]
                     ):
                         buf.append('"')
+                        if keep_quoted_for_heredoc:
+                            scan_chars.append('"')
                         i += 2
                         continue
                     if nxt == "\\":
                         buf.append("\\")
+                        if keep_quoted_for_heredoc:
+                            scan_chars.append("\\")
                         i += 2
                         continue
                 if ch == '"':
                     in_quote = None
+                    keep_quoted_for_heredoc = False
                     buf.clear()
                 else:
                     buf.append(ch)
@@ -319,13 +340,20 @@ def _strip_herestrings(command: str) -> str:
             if ch in ("'", '"'):
                 in_quote = ch
                 buf.clear()
+                scan_tail = "".join(scan_chars).rstrip(" \t")
+                keep_quoted_for_heredoc = bool(
+                    re.search(r"(?<!<)<<-?$", scan_tail)
+                )
+                scan_chars.append(ch if keep_quoted_for_heredoc else " ")
+            else:
+                scan_chars.append(ch)
             i += 1
 
         if entered_ps_here:
             continue
 
         if in_quote is None and eol:
-            hd_match = _HEREDOC_OPENER_RE.search(line_no_eol)
+            hd_match = _HEREDOC_OPENER_RE.search("".join(scan_chars))
             if hd_match is not None:
                 heredoc_strip_tabs = bool(hd_match.group(1))
                 heredoc_delim = hd_match.group(2) or hd_match.group(3) or hd_match.group(4) or ""
@@ -657,6 +685,10 @@ def _command_basename(token: str) -> str:
     return base
 
 
+def _is_windows_path(path: str) -> bool:
+    return bool(_WIN_DRIVE_PATH_RE.match(path) or _WIN_UNC_PATH_RE.match(path) or "\\" in path)
+
+
 def _resolve_dir_step(base_cwd: str, target: str) -> tuple[str, bool]:
     """静的な相対・絶対パスを base_cwd 基準で解決する。変数展開等があれば (base_cwd, True)。"""
     cleaned = target.strip()
@@ -666,9 +698,20 @@ def _resolve_dir_step(base_cwd: str, target: str) -> tuple[str, bool]:
         cleaned = os.path.expanduser(cleaned)
         if _DYNAMIC_PATH_RE.search(cleaned):
             return base_cwd, True
-    if os.path.isabs(cleaned) or _WIN_DRIVE_PATH_RE.match(cleaned):
-        return os.path.normpath(cleaned), False
-    return os.path.normpath(os.path.join(base_cwd, cleaned)), False
+
+    if _is_windows_path(base_cwd) or _is_windows_path(cleaned):
+        import ntpath
+
+        win_cleaned = cleaned.replace("/", "\\")
+        if ntpath.isabs(win_cleaned) or _WIN_DRIVE_PATH_RE.match(win_cleaned):
+            return ntpath.normpath(win_cleaned), False
+        return ntpath.normpath(ntpath.join(base_cwd.replace("/", "\\"), win_cleaned)), False
+
+    import posixpath
+
+    if posixpath.isabs(cleaned):
+        return posixpath.normpath(cleaned), False
+    return posixpath.normpath(posixpath.join(base_cwd, cleaned)), False
 
 
 def _extract_cd_target(args: list[str]) -> tuple[str | None, bool]:
@@ -700,6 +743,8 @@ def _match_gh_pr_create(args: list[str]) -> tuple[bool, str | None, str | None]:
     positionals: list[str] = []
     repo_arg: str | None = None
     head_arg: str | None = None
+    saw_repo_flag = False
+    saw_head_flag = False
     i = 0
     n = len(args)
     while i < n:
@@ -707,37 +752,35 @@ def _match_gh_pr_create(args: list[str]) -> tuple[bool, str | None, str | None]:
         if tok in ("-h", "--help", "--dry-run", "-w", "--web"):
             return False, None, None
         if tok in ("-R", "--repo"):
-            if i + 1 < n and args[i + 1].strip():
+            saw_repo_flag = True
+            if i + 1 < n:
                 repo_arg = args[i + 1].strip()
             i += 2
             continue
         if tok.startswith("--repo="):
-            val = tok.split("=", 1)[1].strip()
-            if val:
-                repo_arg = val
+            saw_repo_flag = True
+            repo_arg = tok.split("=", 1)[1].strip()
             i += 1
             continue
         if tok.startswith("-R") and len(tok) > 2:
-            val = tok[2:].strip()
-            if val:
-                repo_arg = val
+            saw_repo_flag = True
+            repo_arg = tok[2:].strip()
             i += 1
             continue
         if tok in ("-H", "--head"):
-            if i + 1 < n and args[i + 1].strip():
+            saw_head_flag = True
+            if i + 1 < n:
                 head_arg = args[i + 1].strip()
             i += 2
             continue
         if tok.startswith("--head="):
-            val = tok.split("=", 1)[1].strip()
-            if val:
-                head_arg = val
+            saw_head_flag = True
+            head_arg = tok.split("=", 1)[1].strip()
             i += 1
             continue
         if tok.startswith("-H") and len(tok) > 2:
-            val = tok[2:].strip()
-            if val:
-                head_arg = val
+            saw_head_flag = True
+            head_arg = tok[2:].strip()
             i += 1
             continue
         if tok in _GH_VALUE_FLAGS:
@@ -750,10 +793,12 @@ def _match_gh_pr_create(args: list[str]) -> tuple[bool, str | None, str | None]:
         i += 1
 
     if len(positionals) >= 2 and positionals[0] == "pr" and positionals[1] == "create":
-        if repo_arg and repo_arg.startswith("-"):
-            repo_arg = None
-        if head_arg and (head_arg.startswith("-") or any(ch.isspace() for ch in head_arg)):
-            head_arg = None
+        if saw_repo_flag and (not repo_arg or repo_arg.startswith("-")):
+            return False, None, None
+        if saw_head_flag and (
+            not head_arg or head_arg.startswith("-") or any(ch.isspace() for ch in head_arg)
+        ):
+            return False, None, None
         return True, repo_arg, head_arg
     return False, None, None
 
@@ -1029,7 +1074,21 @@ def _resolve_open_pr(
 
     selector: str | None = None
     if head_arg:
-        selector = head_arg.split(":", 1)[1] if ":" in head_arg else head_arg
+        if ":" in head_arg:
+            head_owner, head_branch = head_arg.split(":", 1)
+            if not head_owner or not head_branch or head_branch.startswith("-"):
+                return None
+            base_owner = None
+            if repo_arg:
+                parsed_repo = _parse_owner_repo_from_spec(repo_arg)
+                if parsed_repo is not None:
+                    base_owner = parsed_repo[0]
+            if base_owner and head_owner.lower() == base_owner.lower():
+                selector = head_branch
+            else:
+                selector = head_arg
+        else:
+            selector = head_arg
         if not selector or selector.startswith("-"):
             return None
     elif repo_arg:

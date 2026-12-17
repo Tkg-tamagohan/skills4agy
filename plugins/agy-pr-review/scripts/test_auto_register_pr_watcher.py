@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -422,6 +423,69 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 ["add", "--owner=org-a", "--repo=repo-b", "--pr=88", "--conversation-id=conv-88"],
             )
 
+            # Case 3: フォーク PR (--repo upstream/target-repo --head fork-user:feat/x) で owner: を維持する
+            calls.clear()
+            with mock.patch("subprocess.run", side_effect=realistic_gh_run):
+                rc3, out3, _ = self._run_hook(
+                    _make_stdin(
+                        "gh pr create --repo upstream/target-repo --head fork-user:feat/x --fill",
+                        conversation_id="conv-89",
+                    ),
+                    env=env,
+                )
+            self.assertEqual(rc3, 0)
+            self.assertEqual(json.loads(out3), {})
+            self.assertEqual(
+                calls[0],
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    "fork-user:feat/x",
+                    "--json",
+                    "number,url,state",
+                    "-R",
+                    "upstream/target-repo",
+                ],
+            )
+
+            # Case 4: 同一リポジトリ明示 (--repo upstream/target-repo --head upstream:feat/x) は branch 部を使う
+            calls.clear()
+            with mock.patch("subprocess.run", side_effect=realistic_gh_run):
+                rc4, out4, _ = self._run_hook(
+                    _make_stdin(
+                        "gh pr create --repo upstream/target-repo --head upstream:feat/x --fill",
+                        conversation_id="conv-90",
+                    ),
+                    env=env,
+                )
+            self.assertEqual(rc4, 0)
+            self.assertEqual(json.loads(out4), {})
+            self.assertEqual(
+                calls[0],
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    "feat/x",
+                    "--json",
+                    "number,url,state",
+                    "-R",
+                    "upstream/target-repo",
+                ],
+            )
+
+            # Case 5: 不正フラグ値 (-R -bad / -H -bad) はフォールバック照会せず抑止する
+            with mock.patch("subprocess.run") as mock_bad:
+                for bad_cmd in (
+                    "gh pr create -R -bad --fill",
+                    "gh pr create -H -bad --fill",
+                ):
+                    rc_b, out_b, _ = self._run_hook(_make_stdin(bad_cmd), env=env)
+                    self.assertEqual(rc_b, 0)
+                    self.assertEqual(json.loads(out_b), {})
+                mock_bad.assert_not_called()
+
     def test_arpw_08_non_open_pr_does_not_register(self) -> None:
         """ARPW-08: state が OPEN 以外（CLOSED / MERGED）の場合は manage.py add を呼ばない。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -489,6 +553,26 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 self.assertNotIn(encoded_secret, err)
                 self.assertNotIn(dummy_google, err)
                 self.assertIn("[REDACTED]", err)
+
+            # `@` を含む秘密値が認証 URL 内に混入しても後半まで完全にマスクされること
+            at_secret = "tok@part1@part2345"
+            env_at = dict(env)
+            env_at["GH_TOKEN"] = at_secret
+            with mock.patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    ["gh"],
+                    1,
+                    stdout="",
+                    stderr=f"fatal: https://x-access-token:{at_secret}@github.com/a/b.git failed",
+                ),
+            ):
+                rc_at, out_at, err_at = self._run_hook(_make_stdin("gh pr create --fill"), env=env_at)
+                self.assertEqual(rc_at, 0)
+                self.assertEqual(json.loads(out_at), {})
+                self.assertNotIn("part1", err_at)
+                self.assertNotIn("part2345", err_at)
+                self.assertIn("[REDACTED]", err_at)
 
             # 識別子境界: 先頭ハイフン・`.`・`..` を拒否する
             self.assertIsNone(hook._parse_owner_repo_from_spec("-bad/repo"))
@@ -602,7 +686,7 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
             )[:3],
             ("create", None, None),
         )
-        # Windows 末尾バックスラッシュ付き引用パス
+        # Windows 末尾バックスラッシュ付き引用パス（POSIX 上でも ntpath で独立解決すること）
         res_win = hook._detect_trigger_action(
             r'cd "E:\work\repo\"; gh pr create --fill',
             allow_push_resume=False,
@@ -611,8 +695,38 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
         self.assertIsNotNone(res_win)
         assert res_win is not None
         self.assertEqual(res_win[0], "create")
-        self.assertEqual(os.path.normpath(res_win[3]), os.path.normpath(r"E:\work\repo"))
+        self.assertEqual(res_win[3], ntpath.normpath(r"E:\work\repo"))
         self.assertFalse(res_win[4])
+
+        # Windows 相対 `..` 移動とスラッシュ区切りドライブパス
+        res_win_up = hook._detect_trigger_action(
+            "cd ..; gh pr create --fill",
+            allow_push_resume=False,
+            initial_cwd=r"E:\work\sub",
+        )
+        self.assertIsNotNone(res_win_up)
+        assert res_win_up is not None
+        self.assertEqual(res_win_up[3], ntpath.normpath(r"E:\work"))
+
+        res_win_slash = hook._detect_trigger_action(
+            'cd "E:/work/repo/"; gh pr create --fill',
+            allow_push_resume=False,
+            initial_cwd=r"E:\work",
+        )
+        self.assertIsNotNone(res_win_slash)
+        assert res_win_slash is not None
+        self.assertEqual(res_win_slash[3], ntpath.normpath(r"E:\work\repo"))
+
+        # クォート内 `<<EOF` や Bash `<<<` で後続 `gh pr create` 行が消失しないこと
+        for multi_cmd in (
+            'cat <<< "EOF"\ngh pr create --fill\nEOF',
+            'echo "usage: cat <<EOF"\ngh pr create --fill\nEOF',
+        ):
+            with self.subTest(multi_cmd=multi_cmd):
+                res_multi = hook._detect_trigger_action(multi_cmd, allow_push_resume=False)
+                self.assertIsNotNone(res_multi)
+                assert res_multi is not None
+                self.assertEqual(res_multi[0], "create")
 
     def test_arpw_12_cwd_resolution_and_cd_git_c_tracking(self) -> None:
         """ARPW-12: toolCall.args.Cwd・workspacePaths・Set-Location・git -C による cwd 追跡と動的移動の抑止を検証する。"""
