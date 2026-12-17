@@ -8,10 +8,11 @@ PR レビュー指摘トリアージ、`pr-review-watcher` への自動登録フ
 
 ### 動作条件と環境変数
 
-- **自動登録（既定で有効）**：`gh pr create` がエラーなしで完了し、`~/.gemini/config/sidecars/pr-review-watcher/manage.py` が存在し、かつ `~/.gemini/config/config.json` の `sidecars.pr-review-watcher.enabled` が `true` の場合に限り、`gh pr view --json number,url,state`（`CommandLine` に `-R` または `--repo` が含まれる場合はそれも伝播）で現在ブランチの `OPEN` PR を解決して `manage.py add` を実行します。
+- **自動登録（既定で有効）**：`gh pr create` がエラーや非ゼロ終了コード、`IsBackground: true` なしで完了し、`~/.gemini/config/sidecars/pr-review-watcher/manage.py` が存在し、かつ UTF-8 BOM を許容して読み込んだ `~/.gemini/config/config.json` の `sidecars.pr-review-watcher.enabled` が `true` の場合に限り、`toolCall.args.Cwd`、`cwd`、`workspacePaths[0]`、および先行 `cd` や `Set-Location` を踏まえた作業ディレクトリ上で `gh pr view`（`--repo` または `-R` 指定時は `--head` または現在ブランチを位置引数へ補完）により `OPEN` PR を解決して `manage.py add` を実行します。
 - **無効化フラグ**：環境変数 `SKILLS4AGY_PR_WATCHER_AUTO_REGISTER=off` を設定すると、フックは外部コマンドを起動せず即座に `{}` を返します。
 - **`git push` での自動再開（既定で無効）**：無限ループ（修正、push、再レビュー、上限リセットの反復）を防ぐため、`git push` 時の自動 `resume --reset-rounds` は既定で無効とし、上限到達後や停止後に再開したい場合は `manage.py resume` を直接使うか、環境変数 `SKILLS4AGY_PR_WATCHER_AUTO_RESUME_ON_PUSH=on` を明示指定した場合のみ、登録済みかつ `stopped: true` な `OPEN` PR を再開します。
-- **Fail-open 契約**：対象外コマンドや取得失敗時も含め、常に標準出力へ `{}` を出力して終了コード `0` で抜けます（要約のみ標準エラーへ出力し、トークン類はマスクします）。
+- **セッション分割時の挙動**：`manage.py resume` は既存の `conversation_id` を維持するため、別セッションへ分割した後に新スレッドへ通知を切り替えたい場合は `manage.py add --conversation-id <新UUID>` で上書き登録してください。
+- **Fail-open とタイムアウト上限**：`hooks.json` の 15 秒上限内で終了するよう全体デッドライン（12.5 秒、および `manage.py` 書き込み前の最低残余 2.0 秒）を管理し、対象外コマンドや取得失敗時も含め常に標準出力へ `{}` を出力して終了コード `0` で抜けます（要約のみ標準エラーへ出力し、URL エンコード済み値や URL 埋め込み認証を含むトークン類をマスクします）。
 
 ## Sidecar（`watcher.py`）と `agentapi send-message` のキューイング注意点
 

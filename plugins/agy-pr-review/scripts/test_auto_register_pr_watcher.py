@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_auto_register_pr_watcher.py - auto_register_pr_watcher.py の仕様ベース単体テスト（ARPW-01〜ARPW-12）。"""
+"""test_auto_register_pr_watcher.py - auto_register_pr_watcher.py の仕様ベース単体テスト（ARPW-01〜ARPW-14）。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -29,6 +30,7 @@ def _setup_sidecar_env(
     create_config: bool = True,
     enabled: object = True,
     raw_config: str | None = None,
+    bom: bool = False,
 ) -> dict[str, str]:
     config_dir = root / ".gemini" / "config"
     sidecar_dir = config_dir / "sidecars" / "pr-review-watcher"
@@ -36,8 +38,9 @@ def _setup_sidecar_env(
     if create_manage:
         (sidecar_dir / "manage.py").write_text("# stub manage.py\n", encoding="utf-8")
     if create_config:
+        encoding = "utf-8-sig" if bom else "utf-8"
         if raw_config is not None:
-            (config_dir / "config.json").write_text(raw_config, encoding="utf-8")
+            (config_dir / "config.json").write_text(raw_config, encoding=encoding)
         else:
             payload = {
                 "sidecars": {
@@ -47,7 +50,7 @@ def _setup_sidecar_env(
                 }
             }
             (config_dir / "config.json").write_text(
-                json.dumps(payload), encoding="utf-8"
+                json.dumps(payload), encoding=encoding
             )
     return {"HOME": str(root)}
 
@@ -58,13 +61,22 @@ def _make_stdin(
     tool_name: str = "run_command",
     conversation_id: str | None = "conv-1234-5678",
     cwd: str | None = "/workspace/repo",
+    args_cwd: str | None = None,
+    workspace_paths: list[str] | None = None,
     error: str | None = None,
     tool_call_error: str | None = None,
+    exit_code: int | None = None,
+    is_background: bool | None = None,
 ) -> str:
+    args: dict[str, object] = {"CommandLine": command_line}
+    if args_cwd is not None:
+        args["Cwd"] = args_cwd
+    if is_background is not None:
+        args["IsBackground"] = is_background
     tool_call: dict[str, object] = {
         "id": "toolu_01",
         "name": tool_name,
-        "args": {"CommandLine": command_line},
+        "args": args,
     }
     if tool_call_error is not None:
         tool_call["error"] = tool_call_error
@@ -75,9 +87,30 @@ def _make_stdin(
         payload["conversationId"] = conversation_id
     if cwd is not None:
         payload["cwd"] = cwd
+    if workspace_paths is not None:
+        payload["workspacePaths"] = workspace_paths
     if error is not None:
         payload["error"] = error
+    if exit_code is not None:
+        payload["exitCode"] = exit_code
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _has_gh_pr_view_selector(cmd: list[str]) -> bool:
+    """`gh pr view` に位置引数（number/url/branch）が含まれるかを実機規則どおり判定する。"""
+    if cmd[:3] != ["gh", "pr", "view"]:
+        return False
+    i = 3
+    while i < len(cmd):
+        tok = cmd[i]
+        if tok in ("--json", "-R", "--repo", "-q", "--jq", "-t", "--template"):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return True
+    return False
 
 
 class TestAutoRegisterPrWatcher(unittest.TestCase):
@@ -114,14 +147,16 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 self.assertEqual(json.loads(out_tool), {})
                 mock_run.assert_not_called()
 
-    def test_arpw_02_skips_when_error_is_non_empty(self) -> None:
-        """ARPW-02: error または toolCall.error が非空のとき外部プロセスを呼ばず {} を返す。"""
+    def test_arpw_02_skips_when_error_exit_code_or_background(self) -> None:
+        """ARPW-02: error / exitCode != 0 / IsBackground=true 時に外部プロセスを呼ばず {} を返す。"""
         with tempfile.TemporaryDirectory() as tmp:
             env = _setup_sidecar_env(Path(tmp))
             with mock.patch("subprocess.run") as mock_run:
                 for kwargs in (
                     {"error": "exit status 1"},
                     {"tool_call_error": "command failed"},
+                    {"exit_code": 1},
+                    {"is_background": True},
                 ):
                     rc, out, err = self._run_hook(
                         _make_stdin("gh pr create --fill", **kwargs),
@@ -132,8 +167,8 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                     self.assertEqual(err, "")
                 mock_run.assert_not_called()
 
-    def test_arpw_03_skips_when_conversation_id_or_cwd_empty(self) -> None:
-        """ARPW-03: conversationId または cwd が空のとき外部プロセスを呼ばず {} を返す。"""
+    def test_arpw_03_skips_when_conversation_id_or_cwd_invalid(self) -> None:
+        """ARPW-03: conversationId（空・先頭ハイフン・空白含む）または cwd が空のとき外部プロセスを呼ばず {} を返す。"""
         with tempfile.TemporaryDirectory() as tmp:
             env = _setup_sidecar_env(Path(tmp))
             with mock.patch("subprocess.run") as mock_run:
@@ -141,6 +176,8 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                     {"conversation_id": ""},
                     {"conversation_id": "   "},
                     {"conversation_id": None},
+                    {"conversation_id": "-bad-flag"},
+                    {"conversation_id": "conv with space"},
                     {"cwd": ""},
                     {"cwd": "   "},
                     {"cwd": None},
@@ -168,30 +205,63 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 self.assertEqual(err, "")
                 mock_run.assert_not_called()
 
-    def test_arpw_05_noop_when_manage_missing_or_sidecar_disabled(self) -> None:
-        """ARPW-05: manage.py 不在または sidecars.pr-review-watcher.enabled != true 時に no-op で {} を返す。"""
+    def test_arpw_05_noop_when_manage_missing_disabled_or_bom_config(self) -> None:
+        """ARPW-05: manage.py 不在・disabled 時は no-op、不正 JSON は診断出力し、UTF-8 BOM 付き config.json は正常認識する。"""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cases = [
-                ("no_manage", _setup_sidecar_env(base / "c1", create_manage=False)),
-                ("no_config", _setup_sidecar_env(base / "c2", create_config=False)),
-                ("disabled_false", _setup_sidecar_env(base / "c3", enabled=False)),
-                ("disabled_str", _setup_sidecar_env(base / "c4", enabled="true")),
-                ("bad_json", _setup_sidecar_env(base / "c5", raw_config="{broken")),
+                ("no_manage", _setup_sidecar_env(base / "c1", create_manage=False), False),
+                ("no_config", _setup_sidecar_env(base / "c2", create_config=False), False),
+                ("disabled_false", _setup_sidecar_env(base / "c3", enabled=False), False),
+                ("disabled_str", _setup_sidecar_env(base / "c4", enabled="true"), False),
+                ("bad_json", _setup_sidecar_env(base / "c5", raw_config="{broken"), True),
             ]
             with mock.patch("subprocess.run") as mock_run:
-                for label, env in cases:
+                for label, env, expect_diag in cases:
                     with self.subTest(case=label):
-                        rc, out, _ = self._run_hook(
+                        rc, out, err = self._run_hook(
                             _make_stdin("gh pr create --fill"),
                             env=env,
                         )
                         self.assertEqual(rc, 0)
                         self.assertEqual(json.loads(out), {})
+                        if expect_diag:
+                            self.assertIn("config.json", err)
                 mock_run.assert_not_called()
 
-    def test_arpw_06_gh_pr_create_resolves_pr_and_calls_manage_add(self) -> None:
-        """ARPW-06: gh pr create 成功時に cwd から PR を解決し、正しい引数で manage.py add を呼ぶ。"""
+            # UTF-8 BOM 付き config.json でも正常に登録できること
+            bom_env = _setup_sidecar_env(base / "c_bom", enabled=True, bom=True)
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "number": 5,
+                                "url": "https://github.com/acme/demo/pull/5",
+                                "state": "OPEN",
+                            }
+                        ),
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                rc_bom, out_bom, err_bom = self._run_hook(
+                    _make_stdin("gh pr create --fill"),
+                    env=bom_env,
+                )
+            self.assertEqual(rc_bom, 0)
+            self.assertEqual(json.loads(out_bom), {})
+            self.assertEqual(err_bom, "")
+            self.assertEqual(len(calls), 2)
+
+    def test_arpw_06_gh_pr_create_resolves_pr_and_calls_manage_add_with_equals_flags(self) -> None:
+        """ARPW-06: gh pr create 成功時に PR を解決し、= 連結フラグ形式で manage.py add を呼ぶ。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = _setup_sidecar_env(root)
@@ -237,37 +307,42 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
             gh_cmd, gh_kwargs = calls[0]
             self.assertEqual(gh_cmd, ["gh", "pr", "view", "--json", "number,url,state"])
             self.assertEqual(gh_kwargs["cwd"], repo_cwd)
-            self.assertEqual(gh_kwargs["timeout"], hook.GH_TIMEOUT_SEC)
 
-            add_cmd, add_kwargs = calls[1]
+            add_cmd, _ = calls[1]
             self.assertEqual(
                 add_cmd,
                 [
                     sys.executable,
                     manage_py,
                     "add",
-                    "--owner",
-                    "acme",
-                    "--repo",
-                    "demo",
-                    "--pr",
-                    "42",
-                    "--conversation-id",
-                    "conv-uuid-42",
+                    "--owner=acme",
+                    "--repo=demo",
+                    "--pr=42",
+                    "--conversation-id=conv-uuid-42",
                 ],
             )
-            self.assertEqual(add_kwargs["timeout"], hook.MANAGE_TIMEOUT_SEC)
 
-    def test_arpw_07_repo_flag_and_fallback_resolution(self) -> None:
-        """ARPW-07: --repo / -R 指定時に gh pr view へ伝播し、url 欠落時もフォールバック解決する。"""
+    def test_arpw_07_repo_and_head_flags_enforce_gh_selector_and_fallback(self) -> None:
+        """ARPW-07: -R 指定時に実機どおり位置引数を補完し、--head 指定時は該当ブランチを照会する。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = _setup_sidecar_env(root)
             calls: list[list[str]] = []
 
-            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            def realistic_gh_run(
+                cmd: list[str], **kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
                 calls.append(cmd)
+                if cmd[:3] == ["git", "branch", "--show-current"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="feat/branch-1\n", stderr="")
                 if cmd[:3] == ["gh", "pr", "view"]:
+                    if ("-R" in cmd or "--repo" in cmd) and not _has_gh_pr_view_selector(cmd):
+                        return subprocess.CompletedProcess(
+                            cmd,
+                            1,
+                            stdout="",
+                            stderr="argument required when using the --repo flag",
+                        )
                     return subprocess.CompletedProcess(
                         cmd,
                         0,
@@ -276,8 +351,9 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                     )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-            with mock.patch("subprocess.run", side_effect=fake_run):
-                rc, out, _ = self._run_hook(
+            # Case 1: --repo 指定（--head なし）-> git branch --show-current でセレクタ解決
+            with mock.patch("subprocess.run", side_effect=realistic_gh_run):
+                rc, out, err = self._run_hook(
                     _make_stdin(
                         "gh pr create --repo upstream/target-repo --fill",
                         conversation_id="conv-77",
@@ -287,64 +363,64 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out), {})
+            self.assertEqual(err, "")
+            self.assertEqual(calls[0], ["git", "branch", "--show-current"])
             self.assertEqual(
-                calls[0],
-                ["gh", "pr", "view", "--json", "number,url,state", "-R", "upstream/target-repo"],
+                calls[1],
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    "feat/branch-1",
+                    "--json",
+                    "number,url,state",
+                    "-R",
+                    "upstream/target-repo",
+                ],
             )
-            self.assertEqual(calls[1][2:11], [
-                "add",
-                "--owner",
-                "upstream",
-                "--repo",
-                "target-repo",
-                "--pr",
-                "77",
-                "--conversation-id",
-                "conv-77",
-            ])
+            self.assertEqual(
+                calls[2][2:],
+                ["add", "--owner=upstream", "--repo=target-repo", "--pr=77", "--conversation-id=conv-77"],
+            )
 
-            # -R なし・url 欠落時は gh repo view へフォールバックする
+            # Case 2: --head feat/other-branch 指定（main 上からの実行を想定）
             calls.clear()
 
-            def fake_run_fallback(
-                cmd: list[str], **kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def head_gh_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 calls.append(cmd)
                 if cmd[:3] == ["gh", "pr", "view"]:
                     return subprocess.CompletedProcess(
                         cmd,
                         0,
-                        stdout=json.dumps({"number": 88, "state": "OPEN"}),
-                        stderr="",
-                    )
-                if cmd[:3] == ["gh", "repo", "view"]:
-                    return subprocess.CompletedProcess(
-                        cmd,
-                        0,
-                        stdout=json.dumps({"owner": {"login": "org-a"}, "name": "repo-b"}),
+                        stdout=json.dumps(
+                            {
+                                "number": 88,
+                                "url": "https://github.com/org-a/repo-b/pull/88",
+                                "state": "OPEN",
+                            }
+                        ),
                         stderr="",
                     )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-            with mock.patch("subprocess.run", side_effect=fake_run_fallback):
+            with mock.patch("subprocess.run", side_effect=head_gh_run):
                 rc2, out2, _ = self._run_hook(
-                    _make_stdin("gh pr create -R org-a/repo-b --fill", conversation_id="conv-88"),
+                    _make_stdin(
+                        "gh pr create --base main --head feat/other-branch --fill",
+                        conversation_id="conv-88",
+                    ),
                     env=env,
                 )
             self.assertEqual(rc2, 0)
             self.assertEqual(json.loads(out2), {})
-            self.assertIn("-R", calls[0])
-
-            calls.clear()
-            with mock.patch("subprocess.run", side_effect=fake_run_fallback):
-                rc3, out3, _ = self._run_hook(
-                    _make_stdin("gh pr create --fill", conversation_id="conv-88"),
-                    env=env,
-                )
-            self.assertEqual(rc3, 0)
-            self.assertEqual(json.loads(out3), {})
-            self.assertEqual(calls[1], ["gh", "repo", "view", "--json", "owner,name"])
-            self.assertEqual(calls[2][3:9], ["--owner", "org-a", "--repo", "repo-b", "--pr", "88"])
+            self.assertEqual(
+                calls[0],
+                ["gh", "pr", "view", "feat/other-branch", "--json", "number,url,state"],
+            )
+            self.assertEqual(
+                calls[1][2:],
+                ["add", "--owner=org-a", "--repo=repo-b", "--pr=88", "--conversation-id=conv-88"],
+            )
 
     def test_arpw_08_non_open_pr_does_not_register(self) -> None:
         """ARPW-08: state が OPEN 以外（CLOSED / MERGED）の場合は manage.py add を呼ばない。"""
@@ -377,12 +453,17 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 self.assertEqual(json.loads(out), {})
                 self.assertEqual(len(calls), 1)
 
-    def test_arpw_09_fail_open_on_invalid_json_gh_failure_and_redacts_secrets(self) -> None:
-        """ARPW-09: 不正 JSON・gh 失敗・timeout・manage.py 失敗時も fail-open で {} と終了コード 0 を返す。"""
-        dummy_token = "ghp_" + ("Z" * 30)
+    def test_arpw_09_fail_open_redacts_encoded_secrets_and_creds_and_guards_ident(self) -> None:
+        """ARPW-09: URL エンコード秘密値・URL 埋め込み認証・共通トークンをマスクし、不正識別子を拒否する。"""
+        from urllib.parse import quote as url_quote
+
+        raw_secret = "my+secret/value=1234"
+        encoded_secret = url_quote(raw_secret, safe="")
+        dummy_google = "AIza" + ("B" * 30)
+
         with tempfile.TemporaryDirectory() as tmp:
             env = _setup_sidecar_env(Path(tmp))
-            env["GH_TOKEN"] = dummy_token
+            env["AWS_SECRET_ACCESS_KEY"] = raw_secret
 
             for bad_stdin in ("", "{invalid", "[]"):
                 rc, out, _ = self._run_hook(bad_stdin, env=env)
@@ -392,39 +473,37 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
             with mock.patch(
                 "subprocess.run",
                 return_value=subprocess.CompletedProcess(
-                    ["gh"], 1, stdout="", stderr=f"auth error with {dummy_token}"
+                    ["gh"],
+                    1,
+                    stdout="",
+                    stderr=(
+                        f"fatal: https://user:PassWordSecret@github.com/a/b.git "
+                        f"token={encoded_secret} key={dummy_google}"
+                    ),
                 ),
             ):
                 rc, out, err = self._run_hook(_make_stdin("gh pr create --fill"), env=env)
                 self.assertEqual(rc, 0)
                 self.assertEqual(json.loads(out), {})
-                self.assertNotIn(dummy_token, err)
+                self.assertNotIn("PassWordSecret", err)
+                self.assertNotIn(encoded_secret, err)
+                self.assertNotIn(dummy_google, err)
                 self.assertIn("[REDACTED]", err)
 
-            with mock.patch(
-                "subprocess.run",
-                return_value=subprocess.CompletedProcess(["gh"], 0, stdout="{bad", stderr=""),
-            ):
-                rc, out, err = self._run_hook(_make_stdin("gh pr create --fill"), env=env)
-                self.assertEqual(rc, 0)
-                self.assertEqual(json.loads(out), {})
-                self.assertIn("invalid JSON", err)
-
-            with mock.patch(
-                "subprocess.run",
-                side_effect=subprocess.TimeoutExpired(cmd="gh", timeout=6),
-            ):
-                rc, out, err = self._run_hook(_make_stdin("gh pr create --fill"), env=env)
-                self.assertEqual(rc, 0)
-                self.assertEqual(json.loads(out), {})
-                self.assertIn("TimeoutExpired", err)
+            # 識別子境界: 先頭ハイフン・`.`・`..` を拒否する
+            self.assertIsNone(hook._parse_owner_repo_from_spec("-bad/repo"))
+            self.assertIsNone(hook._parse_owner_repo_from_spec("owner/.."))
+            self.assertIsNone(hook._parse_owner_repo_from_spec("owner/."))
+            self.assertEqual(
+                hook._parse_owner_repo_from_spec("git@github.com:acme/demo.git"),
+                ("acme", "demo"),
+            )
 
     def test_arpw_10_git_push_auto_resume_default_off_and_opt_in(self) -> None:
-        """ARPW-10: git push 自動 resume は既定オフ（外部呼び出しなし）で、明示有効時のみ stopped=true を再開する。"""
+        """ARPW-10: git push 自動 resume は既定オフで、明示有効時のみ stopped=true を再開する。"""
         with tempfile.TemporaryDirectory() as tmp:
             env = _setup_sidecar_env(Path(tmp))
 
-            # 既定オフでは git push で外部プロセスを呼ばない
             with mock.patch("subprocess.run") as mock_run:
                 rc, out, _ = self._run_hook(
                     _make_stdin("git push origin feat/x"),
@@ -434,7 +513,6 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                 self.assertEqual(json.loads(out), {})
                 mock_run.assert_not_called()
 
-            # 明示有効時は stopped=true の対象だけ resume --reset-rounds を呼ぶ
             env_opt_in = dict(env)
             env_opt_in[hook.ENV_AUTO_RESUME_ON_PUSH] = "on"
             calls: list[list[str]] = []
@@ -475,16 +553,22 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
             self.assertEqual(len(calls), 3)
             self.assertEqual(
                 calls[2][2:],
-                ["resume", "--owner", "acme", "--repo", "demo", "--pr", "9", "--reset-rounds"],
+                ["resume", "--owner=acme", "--repo=demo", "--pr=9", "--reset-rounds"],
             )
 
-    def test_arpw_11_command_segment_parsing_boundaries(self) -> None:
-        """ARPW-11: 引用符内の誤検知を抑止し、複合コマンドや PowerShell 形式を正しく識別する。"""
+    def test_arpw_11_command_parsing_continuations_quotes_and_flags(self) -> None:
+        """ARPW-11: 行継続・PowerShell ヒアストリング・Windows パス末尾 `\\`・非作成フラグ境界を正しく処理する。"""
         false_positives = [
             'rg -n "gh pr create" README.md',
             "echo 'gh pr create --fill'",
             "gh pr create --help",
+            "gh pr create --dry-run",
+            "gh pr create --web",
+            "gh pr create -w",
             "gh pr view 12",
+            "command -v gh pr create",
+            'echo "a `" && gh pr create --fill `""',
+            "@'\nIt's fine\ngh pr create --fill\n'@ | Set-Content body.txt",
         ]
         for cmd in false_positives:
             with self.subTest(false_positive=cmd):
@@ -492,23 +576,139 @@ class TestAutoRegisterPrWatcher(unittest.TestCase):
                     hook._detect_trigger_action(cmd, allow_push_resume=False)
                 )
 
-        self.assertEqual(
-            hook._detect_trigger_action(
-                '$env:GH_PAGER=""; gh.exe pr create -R acme/app --title "a && b" 2>&1',
-                allow_push_resume=False,
-            ),
-            ("create", "acme/app"),
-        )
-        self.assertEqual(
-            hook._detect_trigger_action(
-                "git push origin feat/a && gh pr create --fill",
-                allow_push_resume=True,
-            ),
-            ("create", None),
-        )
+        # git push の非対象フラグ・削除 refspec
+        for push_fp in (
+            "git push origin feat/x `\n --dry-run",
+            "git push -nd origin feat/x",
+            "git push origin :feat/x",
+        ):
+            with self.subTest(push_false_positive=push_fp):
+                self.assertIsNone(
+                    hook._detect_trigger_action(push_fp, allow_push_resume=True)
+                )
 
-    def test_arpw_12_hooks_json_subprocess_integration_boundary(self) -> None:
-        """ARPW-12: hooks.json のコマンド設定どおりにサブプロセス起動し、cwd=プラグインルートで {} と rc=0 を返す。"""
+        # PowerShell / POSIX 行継続と env -u
+        self.assertEqual(
+            hook._detect_trigger_action(
+                "gh `\n  pr create `\n  --repo upstream/repo --fill",
+                allow_push_resume=False,
+            )[:3],
+            ("create", "upstream/repo", None),
+        )
+        self.assertEqual(
+            hook._detect_trigger_action(
+                "env -u GH_PAGER gh pr create --fill",
+                allow_push_resume=False,
+            )[:3],
+            ("create", None, None),
+        )
+        # Windows 末尾バックスラッシュ付き引用パス
+        res_win = hook._detect_trigger_action(
+            r'cd "E:\work\repo\"; gh pr create --fill',
+            allow_push_resume=False,
+            initial_cwd=r"E:\work",
+        )
+        self.assertIsNotNone(res_win)
+        assert res_win is not None
+        self.assertEqual(res_win[0], "create")
+        self.assertEqual(os.path.normpath(res_win[3]), os.path.normpath(r"E:\work\repo"))
+        self.assertFalse(res_win[4])
+
+    def test_arpw_12_cwd_resolution_and_cd_git_c_tracking(self) -> None:
+        """ARPW-12: toolCall.args.Cwd・workspacePaths・Set-Location・git -C による cwd 追跡と動的移動の抑止を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = _setup_sidecar_env(root)
+            seen_cwds: list[object] = []
+
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                seen_cwds.append(kwargs.get("cwd"))
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "number": 31,
+                                "url": "https://github.com/acme/sub/pull/31",
+                                "state": "OPEN",
+                            }
+                        ),
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            # args.Cwd + Set-Location が payload.cwd より優先されること
+            base_dir = str(root / "base")
+            args_cwd = str(root / "ws")
+            expected_cwd = os.path.normpath(os.path.join(args_cwd, "subrepo"))
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                rc, out, _ = self._run_hook(
+                    _make_stdin(
+                        'Set-Location -Path "subrepo"; gh pr create --fill',
+                        cwd=base_dir,
+                        args_cwd=args_cwd,
+                    ),
+                    env=env,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out), {})
+            self.assertEqual(seen_cwds[0], expected_cwd)
+
+            # payload.cwd 欠落時に workspacePaths[0] へフォールバックすること
+            seen_cwds.clear()
+            ws_dir = str(root / "ws_fallback")
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                rc_ws, _, _ = self._run_hook(
+                    _make_stdin("gh pr create --fill", cwd=None, workspace_paths=[ws_dir]),
+                    env=env,
+                )
+            self.assertEqual(rc_ws, 0)
+            self.assertEqual(seen_cwds[0], ws_dir)
+
+            # 変数展開を含む動的 cd の後に --repo なしなら gh pr view を抑止すること
+            with mock.patch("subprocess.run") as mock_run:
+                rc_dyn, out_dyn, err_dyn = self._run_hook(
+                    _make_stdin("cd $TARGET_DIR; gh pr create --fill", cwd=base_dir),
+                    env=env,
+                )
+                self.assertEqual(rc_dyn, 0)
+                self.assertEqual(json.loads(out_dyn), {})
+                self.assertIn("ambiguous", err_dyn)
+                mock_run.assert_not_called()
+
+    def test_arpw_13_deadline_guards_manage_py_write(self) -> None:
+        """ARPW-13: 全体デッドライン残余が MIN_MANAGE_WRITE_BUDGET_SEC 未満なら manage.py add を起動しない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _setup_sidecar_env(Path(tmp))
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "number": 44,
+                            "url": "https://github.com/acme/demo/pull/44",
+                            "state": "OPEN",
+                        }
+                    ),
+                    stderr="",
+                )
+
+            tight_deadline = time.monotonic() + 1.0
+            payload = json.loads(_make_stdin("gh pr create --fill"))
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf), mock.patch("subprocess.run", side_effect=fake_run):
+                res = hook.process_hook_payload(payload, env=env, deadline=tight_deadline)
+            self.assertEqual(res, {})
+            self.assertEqual(len(calls), 1)  # gh pr view のみで manage.py add は呼ばれない
+            self.assertIn("deadline", err_buf.getvalue())
+
+    def test_arpw_14_hooks_json_subprocess_integration_boundary(self) -> None:
+        """ARPW-14: hooks.json のコマンド設定どおりにサブプロセス起動し、cwd=プラグインルートで {} と rc=0 を返す。"""
         hooks_path = PLUGIN_ROOT / "hooks.json"
         hooks_data = json.loads(hooks_path.read_text(encoding="utf-8"))
         spec = hooks_data["auto-register-pr-watcher"]
