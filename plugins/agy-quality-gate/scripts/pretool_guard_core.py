@@ -3193,9 +3193,20 @@ def _check_destructive_command(
         return _check_destructive_git(tokens, cwd=cwd)
 
     if head == "gh" and len(args) >= 2:
-        if args[0].lower() == "pr" and args[1].lower() == "merge":
-            if not any(a in {"-h", "--help"} for a in args[2:]):
-                return "gh pr merge"
+        gh_pos: list[str] = []
+        g_i = 0
+        while g_i < len(args):
+            gtok = args[g_i]
+            if gtok in {"-R", "--repo", "--hostname"}:
+                g_i += 2
+                continue
+            if gtok.startswith("-"):
+                g_i += 1
+                continue
+            gh_pos.append(gtok.lower())
+            g_i += 1
+        if gh_pos[:2] == ["pr", "merge"] and not any(a in {"-h", "--help"} for a in args):
+            return "gh pr merge"
 
     if is_teamwork and head in {"powershell", "pwsh"}:
         for arg in args:
@@ -5053,10 +5064,27 @@ def _is_whitelisted_dev_runner(
         return False
 
     if head == "mypy":
-        for arg in args:
+        m_i = 0
+        while m_i < len(args):
+            arg = args[m_i]
             low = arg.lower()
+            if arg.startswith("@"):
+                return False
             if low == "--python-executable" or low.startswith("--python-executable="):
                 return False
+            if low == "--config-file":
+                if m_i + 1 >= len(args):
+                    return False
+                cval = args[m_i + 1].replace("\\", "/")
+                if ".." in [s for s in cval.split("/") if s] or Path(args[m_i + 1]).is_absolute():
+                    return False
+                m_i += 2
+                continue
+            if low.startswith("--config-file="):
+                cval = low.split("=", 1)[1].replace("\\", "/")
+                if ".." in [s for s in cval.split("/") if s] or Path(arg.split("=", 1)[1]).is_absolute():
+                    return False
+            m_i += 1
         return True
 
     if head == "uv":

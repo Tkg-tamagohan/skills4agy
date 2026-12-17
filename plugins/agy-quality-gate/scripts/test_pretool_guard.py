@@ -4813,7 +4813,7 @@ class TestPretoolGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for merge_cmd in (
                 "gh pr merge 12 --squash",
-                "gh pr merge 12 --auto",
+                "gh -R owner/repo pr merge 12 --auto",
                 "git merge feat/branch",
             ):
                 for tw in (False, True):
