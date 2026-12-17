@@ -2715,90 +2715,213 @@ def _is_main_or_master_ref(arg: str) -> bool:
     return dst in {"main", "master", "refs/heads/main", "refs/heads/master"}
 
 
-def _find_git_dir_safe(cwd: str) -> Path | None:
-    """cwd から親方向へ .git ディレクトリ（または worktree gitdir）をリンク非追従で解決する。"""
-    base = Path(cwd) if cwd else Path.cwd()
-    if not base.is_dir() or _has_reparse_in_path_from_anchor(base):
+def _find_git_worktree_root_safe(base_cwd: Path) -> Path | None:
+    """base_cwd から親方向へ .git を持つ作業ツリールートをリンク非追従で解決する。"""
+    if not base_cwd.is_dir() or _has_reparse_in_path_from_anchor(base_cwd):
         return None
-    for cur in (base, *base.parents):
+    for cur in (base_cwd, *base_cwd.parents):
         dot_git = cur / ".git"
         if not os.path.lexists(dot_git):
             continue
         if _is_reparse_or_symlink(dot_git):
             return None
-        if dot_git.is_dir():
-            return dot_git
-        if dot_git.is_file():
-            try:
-                raw = dot_git.read_bytes()[:4096].decode("utf-8", errors="replace").strip()
-            except OSError:
-                return None
-            if not raw.lower().startswith("gitdir:"):
-                return None
-            rel_or_abs = raw.split(":", 1)[1].strip()
-            if not rel_or_abs:
-                return None
-            gd = Path(rel_or_abs)
-            if not gd.is_absolute():
-                gd = (cur / gd).resolve()
-            if not gd.is_dir() or _has_reparse_in_path_from_anchor(gd):
-                return None
-            return gd
+        if dot_git.is_dir() or dot_git.is_file():
+            return cur
         return None
     return None
 
 
-def _resolve_git_branch_and_upstream(
-    cwd: str,
-) -> tuple[str | None, str | None, str | None]:
-    """現在ブランチ名、tracking remote、tracking branch を .git/HEAD と .git/config から解決する。"""
-    git_dir = _find_git_dir_safe(cwd)
-    if git_dir is None:
-        return None, None, None
-    head_file = git_dir / "HEAD"
-    if not os.path.lexists(head_file) or _is_reparse_or_symlink(head_file) or not head_file.is_file():
-        return None, None, None
+def _resolve_safe_git_subdir(anchor_dir: Path, raw_ref: str) -> Path | None:
+    """相対/絶対の git 参照先（gitdir / commondir）を .resolve() 前にリンク非追従検証して返す。"""
+    cleaned = raw_ref.strip()
+    if not cleaned:
+        return None
+    cand = Path(cleaned)
+    if cand.is_absolute():
+        abs_cand = Path(os.path.abspath(str(cand)))
+        if _has_reparse_in_path_from_anchor(abs_cand) or not abs_cand.is_dir():
+            return None
+        return abs_cand
+    joined = anchor_dir / cand
+    if _has_reparse_in_tree(anchor_dir, joined):
+        return None
+    abs_cand = Path(os.path.abspath(str(joined)))
+    if _has_reparse_in_path_from_anchor(abs_cand) or not abs_cand.is_dir():
+        return None
+    return abs_cand
+
+
+def _find_git_dir_safe(cwd: str) -> Path | None:
+    """cwd から親方向へ .git ディレクトリ（または worktree gitdir）をリンク非追従で解決する。"""
+    base = Path(cwd) if cwd else Path.cwd()
+    worktree_root = _find_git_worktree_root_safe(base)
+    if worktree_root is None:
+        return None
+    dot_git = worktree_root / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        try:
+            raw = dot_git.read_bytes()[:4096].decode("utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        if not raw.lower().startswith("gitdir:"):
+            return None
+        return _resolve_safe_git_subdir(worktree_root, raw.split(":", 1)[1])
+    return None
+
+
+def _strip_git_config_comment(line: str) -> str:
+    in_quote = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and in_quote and i + 1 < n:
+            i += 2
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+        elif not in_quote and ch in ("#", ";"):
+            return line[:i].strip()
+        i += 1
+    return line.strip()
+
+
+def _parse_single_git_config(
+    cfg_file: Path,
+    *,
+    current_branch: str,
+) -> tuple[bool, str | None, str | None]:
+    """単一 git config を安全検査し (config_ok, upstream_remote, upstream_branch) を返す。"""
+    if not os.path.lexists(cfg_file):
+        return True, None, None
+    if _is_reparse_or_symlink(cfg_file) or not cfg_file.is_file():
+        return False, None, None
     try:
-        head_text = head_file.read_bytes()[:4096].decode("utf-8", errors="replace").strip()
+        st_size = cfg_file.stat().st_size
     except OSError:
-        return None, None, None
-    prefix = "ref: refs/heads/"
-    if not head_text.startswith(prefix):
-        return None, None, None
-    current_branch = head_text[len(prefix) :].strip()
-    if not current_branch or not _is_safe_git_ref_name(current_branch):
-        return None, None, None
+        return False, None, None
+    if st_size > 65536:
+        return False, None, None
+    try:
+        cfg_text = cfg_file.read_bytes()[:65537].decode("utf-8", errors="replace")
+    except OSError:
+        return False, None, None
+    if len(cfg_text.encode("utf-8", errors="replace")) > 65536:
+        return False, None, None
 
     upstream_remote: str | None = None
     upstream_branch: str | None = None
-    cfg_file = git_dir / "config"
-    if os.path.lexists(cfg_file) and not _is_reparse_or_symlink(cfg_file) and cfg_file.is_file():
-        try:
-            cfg_text = cfg_file.read_bytes()[:65536].decode("utf-8", errors="replace")
-        except OSError:
-            cfg_text = ""
-        in_branch_sec = False
-        target_header = f'[branch "{current_branch}"]'
-        for raw_line in cfg_text.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith(("#", ";")):
-                continue
-            if line.startswith("["):
-                in_branch_sec = line == target_header
-                continue
-            if not in_branch_sec or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            key = k.strip().lower()
-            val = v.strip()
-            if key == "remote" and val:
-                upstream_remote = val
-            elif key == "merge" and val.startswith("refs/heads/"):
-                cand_b = val[len("refs/heads/") :].strip()
-                if _is_safe_git_ref_name(cand_b):
-                    upstream_branch = cand_b
+    section_kind = ""
+    section_sub = ""
+    target_branch_sec = f'[branch "{current_branch}"]'
 
-    return current_branch, upstream_remote, upstream_branch
+    for raw_line in cfg_text.splitlines():
+        line = _strip_git_config_comment(raw_line)
+        if not line:
+            continue
+        if line.startswith("["):
+            if not line.endswith("]"):
+                return False, None, None
+            inner = line[1:-1].strip()
+            parts = inner.split(None, 1)
+            section_kind = parts[0].lower() if parts else ""
+            section_sub = parts[1].strip() if len(parts) > 1 else ""
+            if line == target_branch_sec:
+                section_sub = f'"{current_branch}"'
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip().lower()
+        val = v.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+
+        if section_kind == "push":
+            if key == "default" and val.lower() not in {"simple", "current"}:
+                return False, None, None
+            if key in {"pushdefault", "followtags"} and val.lower() not in {"origin", "false", "no", "0"}:
+                return False, None, None
+        elif section_kind == "remote":
+            if key == "pushdefault" and val.lower() != "origin":
+                return False, None, None
+            if key == "push":
+                return False, None, None
+        elif section_kind == "branch" and section_sub == f'"{current_branch}"':
+            if key == "pushremote" and val.lower() != "origin":
+                return False, None, None
+            if key == "remote":
+                if not val:
+                    return False, None, None
+                upstream_remote = val
+            elif key == "merge":
+                if val.startswith("refs/heads/"):
+                    cand_b = val[len("refs/heads/") :].strip()
+                elif not val.startswith("refs/") and val.upper() != "HEAD":
+                    cand_b = val
+                else:
+                    return False, None, None
+                if not _is_safe_git_ref_name(cand_b):
+                    return False, None, None
+                upstream_branch = cand_b
+
+    return True, upstream_remote, upstream_branch
+
+
+def _resolve_git_branch_and_upstream(
+    cwd: str,
+) -> tuple[str | None, str | None, str | None, bool]:
+    """(current_branch, upstream_remote, upstream_branch, config_ok) を安全に解決する。"""
+    git_dir = _find_git_dir_safe(cwd)
+    if git_dir is None:
+        return None, None, None, False
+    head_file = git_dir / "HEAD"
+    if not os.path.lexists(head_file) or _is_reparse_or_symlink(head_file) or not head_file.is_file():
+        return None, None, None, False
+    try:
+        head_text = head_file.read_bytes()[:4096].decode("utf-8", errors="replace").strip()
+    except OSError:
+        return None, None, None, False
+    prefix = "ref: refs/heads/"
+    if not head_text.startswith(prefix):
+        return None, None, None, False
+    current_branch = head_text[len(prefix) :].strip()
+    if not current_branch or not _is_safe_git_ref_name(current_branch):
+        return None, None, None, False
+
+    cfg_files: list[Path] = []
+    commondir_file = git_dir / "commondir"
+    if os.path.lexists(commondir_file):
+        if _is_reparse_or_symlink(commondir_file) or not commondir_file.is_file():
+            return current_branch, None, None, False
+        try:
+            common_raw = commondir_file.read_bytes()[:4096].decode("utf-8", errors="replace").strip()
+        except OSError:
+            return current_branch, None, None, False
+        common_dir = _resolve_safe_git_subdir(git_dir, common_raw)
+        if common_dir is None:
+            return current_branch, None, None, False
+        cfg_files.append(common_dir / "config")
+
+    cfg_files.append(git_dir / "config")
+    worktree_cfg = git_dir / "config.worktree"
+    if os.path.lexists(worktree_cfg):
+        cfg_files.append(worktree_cfg)
+
+    upstream_remote: str | None = None
+    upstream_branch: str | None = None
+    for cfg_file in cfg_files:
+        ok, r_val, b_val = _parse_single_git_config(cfg_file, current_branch=current_branch)
+        if not ok:
+            return current_branch, None, None, False
+        if r_val is not None:
+            upstream_remote = r_val
+        if b_val is not None:
+            upstream_branch = b_val
+
+    return current_branch, upstream_remote, upstream_branch, True
 
 
 def _check_destructive_git(tokens: list[str], *, cwd: str = "") -> str | None:
@@ -2840,11 +2963,15 @@ def _check_destructive_git(tokens: list[str], *, cwd: str = "") -> str | None:
         for pos in positional:
             if pos.startswith("+") or pos.startswith(":") or _is_main_or_master_ref(pos):
                 return f"git push targeting {pos}"
-        if len(positional) <= 1 or (len(positional) == 2 and positional[1] == "HEAD"):
-            cur_branch, _, up_branch = _resolve_git_branch_and_upstream(git_cwd)
-            resolved_target = up_branch or cur_branch
-            if resolved_target and _is_main_or_master_ref(resolved_target):
-                return f"git push targeting {resolved_target}"
+        if len(positional) == 2 and positional[1] == "HEAD":
+            cur_branch, _, _, _ = _resolve_git_branch_and_upstream(git_cwd)
+            if cur_branch and _is_main_or_master_ref(cur_branch):
+                return f"git push targeting {cur_branch}"
+        elif len(positional) <= 1:
+            cur_branch, _, up_branch, _ = _resolve_git_branch_and_upstream(git_cwd)
+            for cand in (cur_branch, up_branch):
+                if cand and _is_main_or_master_ref(cand):
+                    return f"git push targeting {cand}"
         return None
 
     if subcmd == "reset":
@@ -3345,22 +3472,36 @@ def _is_whitelisted_git_push(args: list[str], *, cwd: str = "") -> bool:
         return False
 
     if len(positional) == 0:
-        cur_branch, upstream_remote, upstream_branch = _resolve_git_branch_and_upstream(cwd)
+        cur_branch, upstream_remote, upstream_branch, config_ok = _resolve_git_branch_and_upstream(cwd)
+        if not config_ok or not cur_branch:
+            return False
         if upstream_remote is not None and upstream_remote not in GIT_SAFE_PUSH_REMOTES:
             return False
-        branch = upstream_branch or cur_branch or ""
-        if not branch:
-            return False
+        for cand_b in (cur_branch, upstream_branch):
+            if cand_b is not None and (
+                not _is_safe_git_ref_name(cand_b)
+                or cand_b.lower() in GIT_PROTECTED_PUSH_BRANCHES
+                or cand_b.lower().startswith(GIT_PROTECTED_PUSH_PREFIXES)
+            ):
+                return False
+        branch = upstream_branch or cur_branch
     elif len(positional) == 1:
         remote = positional[0]
         if remote not in GIT_SAFE_PUSH_REMOTES:
             return False
-        cur_branch, upstream_remote, upstream_branch = _resolve_git_branch_and_upstream(cwd)
+        cur_branch, upstream_remote, upstream_branch, config_ok = _resolve_git_branch_and_upstream(cwd)
+        if not config_ok or not cur_branch:
+            return False
         if upstream_remote is not None and upstream_remote not in GIT_SAFE_PUSH_REMOTES:
             return False
-        branch = upstream_branch or cur_branch or ""
-        if not branch:
-            return False
+        for cand_b in (cur_branch, upstream_branch):
+            if cand_b is not None and (
+                not _is_safe_git_ref_name(cand_b)
+                or cand_b.lower() in GIT_PROTECTED_PUSH_BRANCHES
+                or cand_b.lower().startswith(GIT_PROTECTED_PUSH_PREFIXES)
+            ):
+                return False
+        branch = upstream_branch or cur_branch
     else:
         remote, refspec = positional
         if remote not in GIT_SAFE_PUSH_REMOTES:
@@ -3377,7 +3518,7 @@ def _is_whitelisted_git_push(args: list[str], *, cwd: str = "") -> bool:
                 return False
             target = dst
         elif refspec == "HEAD":
-            cur_branch, _, _ = _resolve_git_branch_and_upstream(cwd)
+            cur_branch, _, _, _ = _resolve_git_branch_and_upstream(cwd)
             if not cur_branch:
                 return False
             target = cur_branch
@@ -3870,7 +4011,10 @@ def _is_whitelisted_git_add(args: list[str], *, cwd: str = "") -> bool:
 
     if not paths:
         if update_flags & {"-A", "--all"}:
-            return _dir_has_no_secret_files(base_cwd)
+            worktree_root = _find_git_worktree_root_safe(base_cwd)
+            if worktree_root is None:
+                return False
+            return _dir_has_no_secret_files(worktree_root)
         return bool(update_flags & {"-u", "--update"})
 
     if paths == ["."] and not (update_flags & {"-u", "--update"}):
@@ -4995,56 +5139,140 @@ def _is_whitelisted_cd_segment(segment: str) -> bool:
     return _extract_cd_target(segment) is not None
 
 
+def _is_safe_workspace_relative_path(
+    raw_val: str,
+    *,
+    base_cwd: Path,
+) -> bool:
+    """ランナー引数パスがワークスペース内の安全な相対パス（リンク・トラバーサル・秘密ファイルなし）か検証する。"""
+    if not raw_val or not raw_val.strip():
+        return False
+    val = raw_val.strip()
+    if val.startswith("-") or any(ord(ch) < 32 for ch in val):
+        return False
+    if any(ch in val for ch in "*?[]"):
+        return False
+    if val.startswith(("/", "\\")) or WINDOWS_DRIVE_PREFIX_RE.match(val):
+        return False
+    norm = val.replace("\\", "/")
+    if ".." in [seg for seg in norm.split("/") if seg]:
+        return False
+    try:
+        p = Path(val)
+    except OSError:
+        return False
+    if p.is_absolute() or p.drive:
+        return False
+    if _is_secret_file_path(val):
+        return False
+    if _has_reparse_in_path_from_anchor(base_cwd):
+        return False
+    cand = base_cwd / val
+    if _has_reparse_in_tree(base_cwd, cand):
+        return False
+    if os.path.lexists(cand) and _is_reparse_or_symlink(cand):
+        return False
+    return True
+
+
 def _is_whitelisted_dev_runner(
     head: str,
     args: list[str],
     *,
     raw_segment: str,
+    cwd: str = "",
 ) -> bool:
     """ワークスペース内の定型ビルド・テスト・lint ランナーの安全呼び出しを判定する。"""
     if not args or _has_inline_secret_literal(raw_segment, strict_shell_quotes=True):
         return False
 
+    base_cwd = Path(cwd) if cwd else Path.cwd()
+
     if head == "cargo":
         subcmd: str | None = None
+        seen_dd = False
+        saw_check = False
         i = 0
         n = len(args)
         while i < n:
             tok = args[i]
+            if not seen_dd and tok == "--":
+                seen_dd = True
+                i += 1
+                continue
+            if seen_dd:
+                i += 1
+                continue
             if tok.startswith("+") and subcmd is None:
                 i += 1
                 continue
-            if tok in {"--manifest-path"}:
-                if i + 1 >= n:
+            low = tok.lower()
+            if low in {"--config", "-c", "-C"} or low.startswith(("--config=", "-c", "-C")):
+                if low in {"--config", "-c", "-C"} or low.startswith("--config="):
                     return False
-                val = args[i + 1].replace("\\", "/")
-                if ".." in [s for s in val.split("/") if s] or Path(args[i + 1]).is_absolute():
+                # `-c` / `-C` 短縮フラグ（`-Cdir` 含む）も禁止（`--check` / `--color` 等の長オプションは除外）
+                if not tok.startswith("--"):
+                    return False
+            if tok in {"--manifest-path", "--target-dir"}:
+                if i + 1 >= n or not _is_safe_workspace_relative_path(args[i + 1], base_cwd=base_cwd):
                     return False
                 i += 2
                 continue
-            if tok.startswith("--manifest-path="):
-                val = tok.split("=", 1)[1].replace("\\", "/")
-                if ".." in [s for s in val.split("/") if s] or Path(tok.split("=", 1)[1]).is_absolute():
+            if tok.startswith(("--manifest-path=", "--target-dir=")):
+                val = tok.split("=", 1)[1]
+                if not _is_safe_workspace_relative_path(val, base_cwd=base_cwd):
                     return False
                 i += 1
                 continue
-            if tok.startswith("-"):
+            if tok == "--check":
+                saw_check = True
                 i += 1
                 continue
-            subcmd = tok
-            break
+            if tok.startswith("-"):
+                if tok in {"-p", "--package", "--features", "-F", "--target", "--profile", "--jobs", "-j", "--color"}:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if subcmd is None:
+                subcmd = tok
+            i += 1
         if subcmd in SAFE_CARGO_SUBCOMMANDS:
             return True
-        if subcmd == "fmt" and "--check" in args:
+        if subcmd == "fmt" and saw_check:
             return True
         return False
 
     if head in {"npm", "pnpm"}:
         for arg in args:
+            if arg == "--":
+                break
             low = arg.lower()
-            if low in {"-e", "--eval", "--script-shell", "--shell"} or low.startswith(
-                ("--eval=", "--script-shell=", "--shell=")
-            ):
+            if low in {
+                "-e",
+                "--eval",
+                "--script-shell",
+                "--shell",
+                "--prefix",
+                "--dir",
+                "-C",
+                "--workspace-root",
+                "--global",
+                "-g",
+                "--userconfig",
+                "--globalconfig",
+            } or low.startswith(
+                (
+                    "--eval=",
+                    "--script-shell=",
+                    "--shell=",
+                    "--prefix=",
+                    "--dir=",
+                    "--workspace-root=",
+                    "--userconfig=",
+                    "--globalconfig=",
+                )
+            ) or (arg.startswith("-C") and len(arg) > 1):
                 return False
         first = args[0].lower()
         if first == "test":
@@ -5057,32 +5285,57 @@ def _is_whitelisted_dev_runner(
 
     if head == "ruff":
         first = args[0].lower()
+        if first not in {"check", "format"}:
+            return False
+        saw_check = False
+        i = 1
+        n = len(args)
+        while i < n:
+            arg = args[i]
+            if arg == "--":
+                break
+            low = arg.lower()
+            if low in {"--fix", "--fix-only", "--unsafe-fixes", "--add-noqa"} or low.startswith(
+                ("--fix=", "--fix-only=", "--unsafe-fixes=", "--add-noqa=")
+            ):
+                return False
+            if low == "--config":
+                if i + 1 >= n or not _is_safe_workspace_relative_path(args[i + 1], base_cwd=base_cwd):
+                    return False
+                i += 2
+                continue
+            if low.startswith("--config="):
+                if not _is_safe_workspace_relative_path(arg.split("=", 1)[1], base_cwd=base_cwd):
+                    return False
+                i += 1
+                continue
+            if low == "--check":
+                saw_check = True
+            i += 1
         if first == "check":
             return True
-        if first == "format" and "--check" in args:
-            return True
-        return False
+        return saw_check
 
     if head == "mypy":
         m_i = 0
         while m_i < len(args):
             arg = args[m_i]
+            if arg == "--":
+                break
             low = arg.lower()
             if arg.startswith("@"):
                 return False
             if low == "--python-executable" or low.startswith("--python-executable="):
                 return False
             if low == "--config-file":
-                if m_i + 1 >= len(args):
-                    return False
-                cval = args[m_i + 1].replace("\\", "/")
-                if ".." in [s for s in cval.split("/") if s] or Path(args[m_i + 1]).is_absolute():
+                if m_i + 1 >= len(args) or not _is_safe_workspace_relative_path(
+                    args[m_i + 1], base_cwd=base_cwd
+                ):
                     return False
                 m_i += 2
                 continue
             if low.startswith("--config-file="):
-                cval = low.split("=", 1)[1].replace("\\", "/")
-                if ".." in [s for s in cval.split("/") if s] or Path(arg.split("=", 1)[1]).is_absolute():
+                if not _is_safe_workspace_relative_path(arg.split("=", 1)[1], base_cwd=base_cwd):
                     return False
             m_i += 1
         return True
@@ -5090,20 +5343,35 @@ def _is_whitelisted_dev_runner(
     if head == "uv":
         if args[0].lower() != "run":
             return False
+        safe_uv_bool_flags = {"--frozen", "--locked", "--offline", "--no-sync", "--no-dev", "--quiet", "-q", "--verbose", "-v"}
         idx = 1
         while idx < len(args) and args[idx].startswith("-"):
-            if args[idx] in {"--python", "-p", "--with", "--directory"}:
-                idx += 2
+            if args[idx] in safe_uv_bool_flags:
+                idx += 1
                 continue
-            idx += 1
+            return False
         if idx >= len(args):
             return False
-        runner = _command_basename(args[idx])
-        if runner in {"pytest", "ruff", "mypy"}:
-            return _is_whitelisted_dev_runner(runner, args[idx + 1 :], raw_segment=raw_segment) if runner in {"ruff", "mypy"} else True
+        runner_tok = args[idx]
+        if "/" in runner_tok or "\\" in runner_tok or ":" in runner_tok:
+            return False
+        runner = _command_basename(runner_tok)
+        if runner == "pytest":
+            return True
+        if runner in {"ruff", "mypy"}:
+            return _is_whitelisted_dev_runner(
+                runner, args[idx + 1 :], raw_segment=raw_segment, cwd=cwd
+            )
         if runner in {"python", "python3", "py"}:
             rest = args[idx + 1 :]
-            return len(rest) >= 2 and rest[0] == "-m" and rest[1] in SAFE_PYTHON_UNIT_MODULES
+            if len(rest) < 2 or rest[0] != "-m" or rest[1] not in SAFE_PYTHON_UNIT_MODULES:
+                return False
+            mod = rest[1]
+            if mod in {"ruff", "mypy"}:
+                return _is_whitelisted_dev_runner(
+                    mod, rest[2:], raw_segment=raw_segment, cwd=cwd
+                )
+            return True
         return False
 
     return False
@@ -5160,7 +5428,7 @@ def _classify_whitelisted_single_command(
             return False, False
         if head == "pytest":
             return True, False
-        return _is_whitelisted_dev_runner(head, args, raw_segment=segment), False
+        return _is_whitelisted_dev_runner(head, args, raw_segment=segment, cwd=cwd), False
 
     if head in {"python", "python3", "py"}:
         if cwd_tainted:
@@ -5182,6 +5450,14 @@ def _classify_whitelisted_single_command(
         if idx + 1 < len(tokens) and tokens[idx] == "-m" and tokens[idx + 1] in SAFE_PYTHON_UNIT_MODULES:
             if cwd_outside_workspace:
                 return False, False
+            mod = tokens[idx + 1]
+            if mod in {"ruff", "mypy"}:
+                return (
+                    _is_whitelisted_dev_runner(
+                        mod, tokens[idx + 2 :], raw_segment=segment, cwd=cwd
+                    ),
+                    False,
+                )
             return True, False
         if idx < len(tokens):
             if cwd_outside_workspace:
@@ -7386,10 +7662,11 @@ def evaluate_stage1(
             "or environment data passed to an external transfer command.",
         )
 
+    init_cwd_path = Path(cwd) if cwd else Path.cwd()
+    norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
+    scan_text = stripped_for_scan if use_stripped else command
+
     if is_teamwork:
-        init_cwd_path = Path(cwd) if cwd else Path.cwd()
-        norm_init = Path(os.path.normcase(os.path.abspath(str(init_cwd_path))))
-        scan_text = stripped_for_scan if use_stripped else command
         destructive_reason, _, _, _ = _check_destructive_in_text(
             scan_text,
             is_teamwork=True,
@@ -7407,15 +7684,34 @@ def evaluate_stage1(
                 f"Requires explicit confirmation: destructive operation detected locally ({destructive_reason}).",
             )
     else:
-        for seg_tokens in segments:
-            destructive_reason = _check_destructive_command(
-                seg_tokens, is_teamwork=False, cwd=cwd, posix_shell=posix_shell
+        destructive_reason, _, _, _ = _check_destructive_in_text(
+            scan_text,
+            is_teamwork=False,
+            destruct_cwd=cwd,
+            destruct_cwd_tainted=_has_reparse_in_path_from_anchor(init_cwd_path),
+            cwd_outside_workspace=False,
+            init_cwd_exists=init_cwd_path.is_dir(),
+            norm_init=norm_init,
+            posix_shell=posix_shell,
+            quote_aware=bool(use_stripped and heredoc_opener_lines),
+        )
+        if destructive_reason is None:
+            saw_cd_seg = any(
+                seg_tokens and _command_basename(seg_tokens[0], posix_shell=posix_shell) in SAFE_CD_COMMANDS
+                for seg_tokens in segments
             )
-            if destructive_reason is not None:
-                return (
-                    "force_ask",
-                    f"Requires explicit confirmation: destructive operation detected locally ({destructive_reason}).",
+            fallback_cwd = "" if saw_cd_seg else cwd
+            for seg_tokens in segments:
+                destructive_reason = _check_destructive_command(
+                    seg_tokens, is_teamwork=False, cwd=fallback_cwd, posix_shell=posix_shell
                 )
+                if destructive_reason is not None:
+                    break
+        if destructive_reason is not None:
+            return (
+                "force_ask",
+                f"Requires explicit confirmation: destructive operation detected locally ({destructive_reason}).",
+            )
 
     if is_teamwork:
         shell_text = stripped_for_scan if use_stripped else command
@@ -7440,15 +7736,75 @@ def evaluate_stage1(
                 "Requires explicit confirmation: inline credential or private key pattern detected in command.",
             )
         push_scan_text = stripped_for_scan if use_stripped else command
-        for seg_tokens in _extract_teamwork_push_segments(
-            push_scan_text, segments, posix_shell=posix_shell
+        tw_flat_segs = _split_whitelist_segments(push_scan_text.strip(), posix_shell=posix_shell)
+        if tw_flat_segs is not None and all(
+            PS_FAILFAST_GUARD_RE.fullmatch(s)
+            or PS_ENV_ASSIGN_RE.fullmatch(s)
+            or not _contains_unquoted_grouping_chars(s)
+            for s in tw_flat_segs
         ):
-            subcmd, _ = _extract_git_subcommand(seg_tokens, strict_safe_globals=False)
-            if subcmd == "push" and not _classify_whitelisted_git(seg_tokens, cwd=cwd)[0]:
-                return (
-                    "force_ask",
-                    "Requires explicit confirmation: git push outside explicit non-protected origin branch whitelist.",
-                )
+            tw_cwd = cwd
+            tw_tainted = _has_reparse_in_path_from_anchor(init_cwd_path)
+            tw_outside = False
+            tw_strict_ancestor = False
+            init_cwd_str = str(init_cwd_path)
+            init_cwd_exists = init_cwd_path.is_dir()
+            for raw_seg in tw_flat_segs:
+                if PS_FAILFAST_GUARD_RE.fullmatch(raw_seg) or PS_ENV_ASSIGN_RE.fullmatch(raw_seg):
+                    continue
+                cd_target = _extract_cd_target(raw_seg)
+                if cd_target is not None:
+                    next_cwd, next_tainted = _apply_cd_target(
+                        cd_target, effective_cwd=tw_cwd, cwd_tainted=tw_tainted
+                    )
+                    tw_tainted = next_tainted
+                    if not next_tainted:
+                        tw_cwd = os.path.abspath(next_cwd)
+                        if init_cwd_exists and not Path(tw_cwd).is_dir():
+                            tw_tainted = True
+                        else:
+                            norm_eff = Path(os.path.normcase(tw_cwd))
+                            tw_outside = not norm_eff.is_relative_to(norm_init)
+                            tw_strict_ancestor = (
+                                tw_outside and norm_init.is_relative_to(norm_eff)
+                            )
+                    continue
+                if _contains_unsafe_dollar(raw_seg):
+                    tw_tainted = True
+                cmd_part = _strip_safe_posix_env_prefixes(raw_seg)
+                if cmd_part is None:
+                    tw_tainted = True
+                    continue
+                try:
+                    seg_toks = _tokenize_command(cmd_part)
+                except ValueError:
+                    tw_tainted = True
+                    continue
+                subcmd, _ = _extract_git_subcommand(seg_toks, strict_safe_globals=False)
+                if subcmd == "push" and not _classify_whitelisted_git(
+                    seg_toks,
+                    cwd=tw_cwd,
+                    init_cwd=init_cwd_str,
+                    cwd_tainted=tw_tainted,
+                    cwd_outside_workspace=tw_outside,
+                    cwd_strict_ancestor=tw_strict_ancestor,
+                )[0]:
+                    return (
+                        "force_ask",
+                        "Requires explicit confirmation: git push outside explicit non-protected origin branch whitelist.",
+                    )
+        else:
+            for seg_tokens in _extract_teamwork_push_segments(
+                push_scan_text, segments, posix_shell=posix_shell
+            ):
+                subcmd, push_args = _extract_git_subcommand(seg_tokens, strict_safe_globals=False)
+                if subcmd == "push":
+                    pos_count = sum(1 for a in push_args if not a.startswith("-"))
+                    if pos_count < 2 or not _classify_whitelisted_git(seg_tokens, cwd=cwd)[0]:
+                        return (
+                            "force_ask",
+                            "Requires explicit confirmation: git push outside explicit non-protected origin branch whitelist.",
+                        )
         dynamic_reason = _detect_teamwork_dynamic_exec_or_obfuscation(
             push_scan_text, segments, posix_shell=posix_shell
         )
