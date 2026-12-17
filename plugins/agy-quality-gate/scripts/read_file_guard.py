@@ -2,9 +2,9 @@
 """PreToolUse (read_file) 読込規律ガード。
 
 200 行超のソースコードやロックファイルの範囲未指定読込、および 250 行超の過大範囲読込を
-`read_file` 実行前に機械検査し、既定の `deny` モードでは `rg -n` による行番号特定と
-範囲指定を案内する。環境変数 `SKILLS4AGY_READ_GUARD_MODE` で `deny` / `clamp` / `ask` / `off`
-を切り替えられる。
+`read_file` 実行前に機械検査し、既定の `clamp` モードでは範囲を自動クランプしつつ
+`rg -n` によるピンポイント読込を案内する。環境変数 `SKILLS4AGY_READ_GUARD_MODE` で
+`clamp` / `deny` / `ask` / `off` を切り替えられる。
 
 トップレベルでは標準ライブラリの最小モジュールのみを import し、`argparse`・`pathlib`・
 `re`・`urllib` をホットパスへ読み込まない。
@@ -20,10 +20,10 @@ import sys
 from typing import Any
 
 CLI_NAME = "read_file_guard"
-CLI_VERSION = "0.16.4"
+CLI_VERSION = "0.16.5"
 CLI_KIND = "hook"
 
-DEFAULT_MODE = "deny"
+DEFAULT_MODE = "clamp"
 VALID_MODES: frozenset[str] = frozenset({"deny", "clamp", "ask", "off"})
 DEFAULT_MAX_BLIND_LINES = 200
 DEFAULT_MAX_RANGE_SPAN = 250
