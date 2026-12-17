@@ -7697,7 +7697,9 @@ def evaluate_stage1(
         )
         if destructive_reason is None:
             saw_cd_seg = any(
-                seg_tokens and _command_basename(seg_tokens[0], posix_shell=posix_shell) in SAFE_CD_COMMANDS
+                seg_tokens
+                and _command_basename(seg_tokens[0], posix_shell=posix_shell)
+                in (SAFE_CD_COMMANDS | CURRENT_SHELL_CWD_TAINT_COMMANDS)
                 for seg_tokens in segments
             )
             fallback_cwd = "" if saw_cd_seg else cwd
@@ -7752,8 +7754,33 @@ def evaluate_stage1(
             for raw_seg in tw_flat_segs:
                 if PS_FAILFAST_GUARD_RE.fullmatch(raw_seg) or PS_ENV_ASSIGN_RE.fullmatch(raw_seg):
                     continue
-                cd_target = _extract_cd_target(raw_seg)
-                if cd_target is not None:
+                is_cd_wrapped, cd_eff_tokens, cleaned_seg = _extract_cd_command_tokens(
+                    raw_seg, posix_shell=posix_shell
+                )
+                cd_head = (
+                    _command_basename(cd_eff_tokens[0], posix_shell=posix_shell)
+                    if cd_eff_tokens
+                    else ""
+                )
+                if cd_eff_tokens and (
+                    (posix_shell and _has_posix_brace_comma_expansion(cd_eff_tokens[0]))
+                    or (
+                        not posix_shell
+                        and cd_eff_tokens[0].strip().lower() in {".$__group__", "&$__group__"}
+                    )
+                ):
+                    tw_tainted = True
+                if cd_head in CURRENT_SHELL_CWD_TAINT_COMMANDS:
+                    tw_tainted = True
+                    continue
+                if cd_head in SAFE_CD_COMMANDS:
+                    if is_cd_wrapped or _contains_unsafe_dollar(cleaned_seg):
+                        tw_tainted = True
+                        continue
+                    cd_target = _extract_cd_target(cleaned_seg)
+                    if cd_target is None:
+                        tw_tainted = True
+                        continue
                     next_cwd, next_tainted = _apply_cd_target(
                         cd_target, effective_cwd=tw_cwd, cwd_tainted=tw_tainted
                     )
@@ -7794,13 +7821,25 @@ def evaluate_stage1(
                         "Requires explicit confirmation: git push outside explicit non-protected origin branch whitelist.",
                     )
         else:
+            else_tainted = (
+                _has_reparse_in_path_from_anchor(init_cwd_path)
+                or _text_contains_untrackable_cd_or_wrapper(
+                    push_scan_text, posix_shell=posix_shell
+                )
+            )
+            init_cwd_str = str(init_cwd_path)
             for seg_tokens in _extract_teamwork_push_segments(
                 push_scan_text, segments, posix_shell=posix_shell
             ):
                 subcmd, push_args = _extract_git_subcommand(seg_tokens, strict_safe_globals=False)
                 if subcmd == "push":
                     pos_count = sum(1 for a in push_args if not a.startswith("-"))
-                    if pos_count < 2 or not _classify_whitelisted_git(seg_tokens, cwd=cwd)[0]:
+                    if pos_count < 2 or not _classify_whitelisted_git(
+                        seg_tokens,
+                        cwd=cwd,
+                        init_cwd=init_cwd_str,
+                        cwd_tainted=else_tainted,
+                    )[0]:
                         return (
                             "force_ask",
                             "Requires explicit confirmation: git push outside explicit non-protected origin branch whitelist.",

@@ -4966,6 +4966,62 @@ class TestPretoolGuard(unittest.TestCase):
                 with self.subTest(unsafe_runner=cmd):
                     self.assertIsNone(pg.evaluate_stage1(cmd, cwd=tmp), msg=cmd)
 
+    def test_p2_40_teamwork_push_cd_taint_and_group_head(self) -> None:
+        """P2-40: /teamwork 中の未解析 cd / popd やグループ内 HEAD Push が cwd 汚染で allow にならないこと。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feat_repo = root / "feat-repo"
+            main_repo = root / "main-repo"
+            sub_feat_repo = feat_repo / "sub-feat"
+            for repo_dir, branch in (
+                (feat_repo, "feat/ok"),
+                (main_repo, "main"),
+                (sub_feat_repo, "feat/sub"),
+            ):
+                git_dir = repo_dir / ".git"
+                git_dir.mkdir(parents=True, exist_ok=True)
+                (git_dir / "HEAD").write_text(
+                    f"ref: refs/heads/{branch}\n", encoding="utf-8"
+                )
+                (git_dir / "config").write_text(
+                    f'[branch "{branch}"]\n\tremote = origin\n\tmerge = refs/heads/{branch}\n',
+                    encoding="utf-8",
+                )
+
+            blocked_cmds = [
+                f"Set-Location -Path '{main_repo}' -PassThru; git push",
+                "popd; git push",
+                "Pop-Location; git push origin HEAD",
+                "cd; git push",
+                "cd -; git push",
+                f"command cd '{main_repo}'; git push",
+                f"Set-Location '{main_repo}'; git push",
+                f"(cd '{main_repo}' && git push origin HEAD)",
+                f"if ($true) {{ cd '{main_repo}'; git push origin HEAD }}",
+                "(cd .. && git push origin feat/ok)",
+                f"if ($true) {{ Set-Location '{main_repo}'; git push origin feat/ok }}",
+                f"Set-Location '{main_repo}' || git push origin HEAD",
+            ]
+            for cmd in blocked_cmds:
+                with self.subTest(blocked_cmd=cmd):
+                    res = pg.evaluate_stage1(cmd, cwd=str(feat_repo), is_teamwork=True)
+                    self.assertIsNotNone(res, msg=cmd)
+                    assert res is not None
+                    self.assertEqual(res[0], "force_ask", msg=f"{cmd} -> {res}")
+
+            allowed_cmds = [
+                "git push",
+                "git push origin HEAD",
+                f"Set-Location -Path '{sub_feat_repo}'; git push",
+                "(echo ok && git push origin HEAD)",
+            ]
+            for cmd in allowed_cmds:
+                with self.subTest(allowed_cmd=cmd):
+                    res = pg.evaluate_stage1(cmd, cwd=str(feat_repo), is_teamwork=True)
+                    self.assertIsNotNone(res, msg=cmd)
+                    assert res is not None
+                    self.assertEqual(res[0], "allow", msg=f"{cmd} -> {res}")
+
 
 if __name__ == "__main__":
     unittest.main()
