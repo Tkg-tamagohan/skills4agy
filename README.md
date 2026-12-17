@@ -32,7 +32,7 @@ Antigravity セッション向けに機能別の 5 プラグイン（`agy-core`�
 
 ### agy-pr-review
 
-PR レビュー指摘トリアージと Devin Review 状態確認をまとめたプラグインです。
+PR レビュー指摘トリアージ、`pr-review-watcher` 自動登録フック（`hooks.json`: `auto_register_pr_watcher.py`）、および Devin Review 状態確認をまとめたプラグインです。
 `agy-quality-gate` とは独立して Antigravity App 上でオンオフできるため、Devin Review の利用上限に応じて `pr-review-triage` だけを無効化できます。
 
 #### スキル
@@ -114,6 +114,7 @@ Web UI の簡潔な文言基準、MV3 Chrome 拡張の実 UI テスト、日本�
 
 - `shared/`: 共有ランタイムの原本（`decision1_runtime/`、`audit_runtime/`）であり、`sync_shared_runtime.py` で各プラグインの `scripts/` へ同期する
 - `plugins/<plugin>/plugin.json`: 各プラグインのマニフェスト
+- `plugins/agy-pr-review/hooks.json`: `gh pr create` 成功時に `pr-review-watcher` へ PR と会話 ID を自動登録する `PostToolUse` フック設定（`enabled` と環境変数で切り替え可能）
 - `plugins/agy-quality-gate/hooks.json`: ツール実行前ガードレール（`PreToolUse`）、書込後整合ガード（`PostToolUse`: `post_write_guard.py`）、および Teamwork 反復上限ガード（`PreInvocation`）を定義するライフサイクルフック設定（`enabled` で切り替え可能）
 - `plugins/agy-core/rules/AGENTS.md`: 全セッションで常時読み込まれる共通ルール
 - `plugins/<plugin>/rules/*.md`: `trigger: model_decision` により状況に応じて読み込まれるルール
