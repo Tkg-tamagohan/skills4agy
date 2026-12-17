@@ -99,17 +99,22 @@ class TestReadFileGuard(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(res, {"decision": "allow"})
 
-    def test_RFG_02_code_201_lines_blind_denied_with_rg_guidance(self) -> None:
+    def test_RFG_02_code_201_lines_blind_clamped_by_default_and_denied_when_configured(self) -> None:
         f_nl = self._write_file("over201.py", _make_lines(201, trailing_newline=True))
         f_nonl = self._write_file("over201_nonl.py", _make_lines(201, trailing_newline=False))
         for path in (f_nl, f_nonl):
             rc, res, _ = _run_hook(_read_payload(path))
             self.assertEqual(rc, 0)
-            self.assertEqual(res.get("decision"), "deny")
+            self.assertEqual(res.get("decision"), "allow")
+            self.assertEqual(res.get("overwrite"), {"StartLine": 1, "EndLine": 200})
             reason = str(res.get("reason") or "")
             self.assertIn("blind_large_code_read", reason)
             self.assertIn("rg -n", reason)
             self.assertIn(path.name, reason)
+
+            rc_d, res_d, _ = _run_hook(_read_payload(path), env={rfg.ENV_MODE: "deny"})
+            self.assertEqual(rc_d, 0)
+            self.assertEqual(res_d.get("decision"), "deny")
 
     def test_RFG_03_code_201_lines_blind_clamp_mode_overwrites(self) -> None:
         path = self._write_file("over201_clamp.py", _make_lines(201))
@@ -128,12 +133,21 @@ class TestReadFileGuard(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(res, {"decision": "allow"})
 
-    def test_RFG_05_code_500_lines_span_251_denied_clamped_and_asked(self) -> None:
+    def test_RFG_05_code_500_lines_span_251_clamped_denied_and_asked(self) -> None:
         path = self._write_file("big500_over.py", _make_lines(500))
         rc, res, _ = _run_hook(_read_payload(path, start_line=1, end_line=251))
         self.assertEqual(rc, 0)
-        self.assertEqual(res.get("decision"), "deny")
+        self.assertEqual(res.get("decision"), "allow")
+        self.assertEqual(res.get("overwrite"), {"StartLine": 1, "EndLine": 250})
         self.assertIn("oversized_range_read", str(res.get("reason") or ""))
+
+        rc_d, res_d, _ = _run_hook(
+            _read_payload(path, start_line=1, end_line=251),
+            env={rfg.ENV_MODE: "deny"},
+        )
+        self.assertEqual(rc_d, 0)
+        self.assertEqual(res_d.get("decision"), "deny")
+        self.assertIn("oversized_range_read", str(res_d.get("reason") or ""))
 
         rc_c, res_c, _ = _run_hook(
             _read_payload(path, start_line=1, end_line=251),
@@ -156,12 +170,21 @@ class TestReadFileGuard(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(res, {"decision": "allow"})
 
-    def test_RFG_07_code_500_lines_start_only_200_effective_301_denied(self) -> None:
+    def test_RFG_07_code_500_lines_start_only_200_effective_301_clamped_and_denied(self) -> None:
         path = self._write_file("start_only_over.py", _make_lines(500))
         rc, res, _ = _run_hook(_read_payload(path, start_line=200))
         self.assertEqual(rc, 0)
-        self.assertEqual(res.get("decision"), "deny")
+        self.assertEqual(res.get("decision"), "allow")
+        self.assertEqual(res.get("overwrite"), {"StartLine": 200, "EndLine": 449})
         self.assertIn("oversized_range_read", str(res.get("reason") or ""))
+
+        rc_d, res_d, _ = _run_hook(
+            _read_payload(path, start_line=200),
+            env={rfg.ENV_MODE: "deny"},
+        )
+        self.assertEqual(rc_d, 0)
+        self.assertEqual(res_d.get("decision"), "deny")
+        self.assertIn("oversized_range_read", str(res_d.get("reason") or ""))
 
         rc_c, res_c, _ = _run_hook(
             _read_payload(path, start_line=200),
@@ -189,7 +212,7 @@ class TestReadFileGuard(unittest.TestCase):
             self.assertEqual(rc, 0, msg=str(path))
             self.assertEqual(res, {"decision": "allow"}, msg=str(path))
 
-    def test_RFG_10_lock_and_generated_files_blind_denied(self) -> None:
+    def test_RFG_10_lock_and_generated_files_blind_clamped_and_denied(self) -> None:
         files = [
             self._write_file("Cargo.lock", _make_lines(300)),
             self._write_file("package-lock.json", _make_lines(300)),
@@ -198,8 +221,13 @@ class TestReadFileGuard(unittest.TestCase):
         for path in files:
             rc, res, _ = _run_hook(_read_payload(path))
             self.assertEqual(rc, 0, msg=str(path))
-            self.assertEqual(res.get("decision"), "deny", msg=str(path))
+            self.assertEqual(res.get("decision"), "allow", msg=str(path))
+            self.assertEqual(res.get("overwrite"), {"StartLine": 1, "EndLine": 200}, msg=str(path))
             self.assertIn("lock_blind_read", str(res.get("reason") or ""), msg=str(path))
+
+            rc_d, res_d, _ = _run_hook(_read_payload(path), env={rfg.ENV_MODE: "deny"})
+            self.assertEqual(rc_d, 0, msg=str(path))
+            self.assertEqual(res_d.get("decision"), "deny", msg=str(path))
 
     def test_RFG_11_lock_file_with_small_range_allowed(self) -> None:
         path = self._write_file("Cargo.lock", _make_lines(300))

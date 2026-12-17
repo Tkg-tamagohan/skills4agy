@@ -276,6 +276,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                 ("c0000002-0000-4000-8000-000000000002", "teamwork_challenger", 50),
                 ("c0000003-0000-4000-8000-000000000003", "teamwork_reviewer", 100),
                 ("c0000004-0000-4000-8000-000000000004", "teamwork_auditor", 150),
+                ("c0000005-0000-4000-8000-000000000005", "teamwork_reviewer", 180),
             ]
             tr, art = _setup_conversation(
                 brain,
@@ -292,7 +293,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                 "invocationNum": 25,
             }
 
-            # Round 3 (> soft=2): 初回は systemMessage 警告を注入
+            # Round 4 (> soft=3): 初回は systemMessage 警告を注入
             rc1, out1, err1 = _run_main([], stdin_text=json.dumps(base_payload), env=env)
             self.assertEqual(rc1, 0)
             self.assertEqual(err1, "")
@@ -302,13 +303,13 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             sys_msg = res1["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("ADR-SCOPE-01", sys_msg)
             self.assertIn("別管理のドキュメントまたは Issue", sys_msg)
-            self.assertIn("3 回", sys_msg)
+            self.assertIn("4 回", sys_msg)
 
             # 状態ファイルが PLUGIN_DATA 配下に作成されていること
             expected_state = plugin_data / "teamwork_iteration_guard" / f"{CID_ORCH}.json"
             self.assertTrue(expected_state.is_file())
             st_data = json.loads(expected_state.read_text(encoding="utf-8"))
-            self.assertEqual(st_data["last_warned_round"], 3)
+            self.assertEqual(st_data["last_warned_round"], 4)
             self.assertEqual(st_data["warn_count"], 1)
 
             # 同ラウンド再呼び出し: 重複警告を抑止して {} を返す
@@ -317,11 +318,11 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertEqual(json.loads(out2), {})
 
-            # Round 4 へ進行: 新たに 1 回だけ警告注入
+            # Round 5 へ進行: 新たに 1 回だけ警告注入
             _write_json(
-                art / ".system_generated" / "subagents" / "c0000005-0000-4000-8000-000000000005.json",
+                art / ".system_generated" / "subagents" / "c0000006-0000-4000-8000-000000000006.json",
                 {
-                    "conversationId": "c0000005-0000-4000-8000-000000000005",
+                    "conversationId": "c0000006-0000-4000-8000-000000000006",
                     "spawnStepIndex": 200,
                     "subagentDescriptor": {"typeName": "teamwork_reviewer", "role": "reviewer"},
                 },
@@ -331,30 +332,31 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             self.assertEqual(rc3, 0)
             res3 = json.loads(out3)
             self.assertEqual(res3["terminationBehavior"], "")
-            self.assertIn("4 回", res3["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("5 回", res3["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # Round 4 の重複抑止
+            # Round 5 の重複抑止
             base_payload["invocationNum"] = 36
             rc4, out4, _ = _run_main([], stdin_text=json.dumps(base_payload), env=env)
             self.assertEqual(rc4, 0)
             self.assertEqual(json.loads(out4), {})
 
-            # Round 5 (> hard=4): errorMessage + terminationBehavior="terminate"
-            _write_json(
-                art / ".system_generated" / "subagents" / "c0000006-0000-4000-8000-000000000006.json",
-                {
-                    "conversationId": "c0000006-0000-4000-8000-000000000006",
-                    "spawnStepIndex": 250,
-                    "subagentDescriptor": {"typeName": "teamwork_challenger", "role": "challenger"},
-                },
-            )
+            # Round 7 (> hard=6): errorMessage + terminationBehavior="terminate"
+            for idx_num, step_v in ((7, 250), (8, 300)):
+                _write_json(
+                    art / ".system_generated" / "subagents" / f"c000000{idx_num}-0000-4000-8000-00000000000{idx_num}.json",
+                    {
+                        "conversationId": f"c000000{idx_num}-0000-4000-8000-00000000000{idx_num}",
+                        "spawnStepIndex": step_v,
+                        "subagentDescriptor": {"typeName": "teamwork_challenger", "role": "challenger"},
+                    },
+                )
             base_payload["invocationNum"] = 40
             rc5, out5, _ = _run_main([], stdin_text=json.dumps(base_payload), env=env)
             self.assertEqual(rc5, 0)
             res5 = json.loads(out5)
             self.assertEqual(res5["terminationBehavior"], "terminate")
             err_msg = res5["injectSteps"][0]["errorMessage"]["userMessage"]
-            self.assertIn("検証ラウンド数 5 > 硬上限 4", err_msg)
+            self.assertIn("検証ラウンド数 7 > 硬上限 6", err_msg)
             self.assertIn("別管理のドキュメントまたは Issue", err_msg)
 
             # 硬上限超過後の再呼び出しも抑止せず継続して terminate を返す
@@ -366,7 +368,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             brain = Path(tmp) / "brain"
             state_dir = Path(tmp) / "state"
-            # 検証サブエージェント 0 件でも親マークが teamwork なら invocationNum >= 80 で停止
+            # 検証サブエージェント 0 件でも親マークが teamwork なら invocationNum >= 150 で停止
             tr, art = _setup_conversation(
                 brain,
                 CID_ORCH,
@@ -379,7 +381,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                     "conversationId": CID_ORCH,
                     "transcriptPath": str(tr),
                     "artifactDirectoryPath": str(art),
-                    "invocationNum": "80",  # protojson int64 文字列形式も受理
+                    "invocationNum": "150",  # protojson int64 文字列形式も受理
                 }
             )
             rc_dry, out_dry, err_dry = _run_main(
@@ -390,7 +392,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
             self.assertEqual(err_dry, "")
             res = json.loads(out_dry)
             self.assertEqual(res["terminationBehavior"], "terminate")
-            self.assertIn("invocationNum 80 >= 上限 80", res["injectSteps"][0]["errorMessage"]["userMessage"])
+            self.assertIn("invocationNum 150 >= 上限 150", res["injectSteps"][0]["errorMessage"]["userMessage"])
             # --dry-run は状態ファイルを作成しない
             self.assertFalse(state_dir.exists())
 
@@ -404,6 +406,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                     ("d0000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
                     ("d0000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
                     ("d0000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                    ("d0000004-0000-4000-8000-000000000004", "teamwork_reviewer", 40),
                 ],
             )
             payload = json.dumps(
@@ -642,6 +645,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                     ("a1000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
                     ("a1000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
                     ("a1000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                    ("a1000004-0000-4000-8000-000000000004", "teamwork_reviewer", 40),
                 ],
             )
             payload = json.dumps(
@@ -678,6 +682,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                     ("a2000001-0000-4000-8000-000000000001", "teamwork_reviewer", 10),
                     ("a2000002-0000-4000-8000-000000000002", "teamwork_reviewer", 20),
                     ("a2000003-0000-4000-8000-000000000003", "teamwork_reviewer", 30),
+                    ("a2000004-0000-4000-8000-000000000004", "teamwork_reviewer", 40),
                 ],
             )
             payload2 = json.dumps(
@@ -891,7 +896,7 @@ class TestTeamworkIterationGuard(unittest.TestCase):
                     "conversationId": CID_ORCH,
                     "transcriptPath": str(tr),
                     "artifactDirectoryPath": str(art),
-                    "invocationNum": 80,
+                    "invocationNum": 150,
                 }
             )
             rc, out, _ = _run_main([], stdin_text=payload, env={"PLUGIN_DATA": str(state_dir)})
