@@ -454,6 +454,222 @@ class TestAuditContextMetrics(unittest.TestCase):
             self.assertEqual(m_media.large_lock_reads, 0)
             self.assertEqual(m_media.blind_large_lock_reads, 0)
 
+    def test_SCA_26_reread_total_lines_reset_sysgen_and_boundary_tolerance(self) -> None:
+        """SCA-26: Fix S（system_generated）・Fix T（total_lines 変化リセット）・D3 Option A（ユニオン完全被覆と 20 行境界許容）を検証する。"""
+        # T1: Fix S 分類優先度
+        self.assertEqual(
+            mod.classify_file_path(r"C:\Users\u\.gemini\brain\id\.system_generated\tasks\task-1.log"),
+            "system_generated",
+        )
+        self.assertEqual(
+            mod.classify_file_path(".system_generated/logs/transcript.jsonl"),
+            "system_generated",
+        )
+        self.assertEqual(
+            mod.classify_file_path("/.system_generated/package-lock.json"),
+            "system_generated",
+        )
+
+        # T7: 逆転レンジ防御
+        self.assertFalse(mod._has_redundant_reread([(1, 100)], 50, 40))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+
+            # T1: system_generated 複数回読込の非汚染
+            t_sysgen = _write_session(
+                app_dir,
+                "reread-t1-sysgen",
+                [
+                    _user_step(0, "system_generated 配下の複数回読込"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": r'"C:\\Users\\u\\.gemini\\brain\\id\\.system_generated\\tasks\\task-1.log"'}}]),
+                    _generic_step(2, "Showing lines 1-300 of 500"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": r'"C:\\Users\\u\\.gemini\\brain\\id\\.system_generated\\tasks\\task-1.log"'}}]),
+                    _generic_step(4, "Showing lines 1-300 of 500"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '".system_generated/logs/transcript.jsonl"'}}]),
+                    _generic_step(6, "Showing lines 1-300 of 500"),
+                    _planner_step(7, tool_calls=[{"name": "read_file", "args": {"Path": '".system_generated/logs/transcript.jsonl"'}}]),
+                    _generic_step(8, "Showing lines 1-300 of 500"),
+                    _planner_step(9, tool_calls=[{"name": "read_file", "args": {"Path": '"/.system_generated/package-lock.json"'}}]),
+                    _generic_step(10, "Showing lines 1-300 of 500"),
+                    _planner_step(11, tool_calls=[{"name": "read_file", "args": {"Path": '"/.system_generated/package-lock.json"'}}]),
+                    _generic_step(12, "Showing lines 1-300 of 500"),
+                ],
+            )
+            m_sysgen = mod.analyze_session("reread-t1-sysgen", t_sysgen, is_subagent=False)
+            self.assertEqual(m_sysgen.redundant_rereads, 0)
+            self.assertEqual(m_sysgen.code_read_calls, 0)
+            self.assertEqual(m_sysgen.large_code_reads, 0)
+            self.assertEqual(m_sysgen.large_lock_reads, 0)
+            self.assertEqual(m_sysgen.blind_large_lock_reads, 0)
+
+            # T2: total_lines 変化時のリセットと連鎖防止
+            t_total_change = _write_session(
+                app_dir,
+                "reread-t2-total-change",
+                [
+                    _user_step(0, "外部変更による total_lines 変化後の再読"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(2, "Showing lines 1-200 of 600"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"300"', "EndLine": '"400"'}}]),
+                    _generic_step(4, "Showing lines 300-400 of 600"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(6, "Showing lines 1-200 of 650"),
+                    _planner_step(7, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"300"', "EndLine": '"400"'}}]),
+                    _generic_step(8, "Showing lines 300-400 of 650"),
+                    _planner_step(9, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(10, "Showing lines 1-200 of 650"),
+                ],
+            )
+            m_total_change = mod.analyze_session("reread-t2-total-change", t_total_change, is_subagent=False)
+            self.assertEqual(m_total_change.redundant_rereads, 1)
+
+            # T3(a): 失敗 read_file は last_code_total_lines を更新しない
+            t_err_total = _write_session(
+                app_dir,
+                "reread-t3a-err-total",
+                [
+                    _user_step(0, "失敗 read_file の total_lines 非更新"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(4, "Showing lines 1-100 of 350", status="ERROR", error="read failed"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(6, "Showing lines 1-100 of 300"),
+                ],
+            )
+            m_err_total = mod.analyze_session("reread-t3a-err-total", t_err_total, is_subagent=False)
+            self.assertEqual(m_err_total.redundant_rereads, 1)
+
+            # T3(b): edit_file 成功時は last_code_total_lines を消去する
+            t_edit_reset = _write_session(
+                app_dir,
+                "reread-t3b-edit-reset",
+                [
+                    _user_step(0, "edit_file 成功後の同総行数再読"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    _planner_step(3, tool_calls=[{"name": "edit_file", "args": {"Path": '"c:/repo/app.py"'}}]),
+                    _generic_step(4, "edited"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(6, "Showing lines 1-100 of 300"),
+                ],
+            )
+            m_edit_reset = mod.analyze_session("reread-t3b-edit-reset", t_edit_reset, is_subagent=False)
+            self.assertEqual(m_edit_reset.redundant_rereads, 0)
+
+            # T4: 境界のりしろ許容（1 / 11 / 20 行）と 21 行超検知
+            t_tol_ok = _write_session(
+                app_dir,
+                "reread-t4-tol-ok",
+                [
+                    _user_step(0, "20 行以下の境界のりしろ"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(2, "Showing lines 1-200 of 600"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"200"', "EndLine": '"350"'}}]),
+                    _generic_step(4, "Showing lines 200-350 of 600"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"340"', "EndLine": '"500"'}}]),
+                    _generic_step(6, "Showing lines 340-500 of 600"),
+                    _planner_step(7, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"481"', "EndLine": '"600"'}}]),
+                    _generic_step(8, "Showing lines 481-600 of 600"),
+                ],
+            )
+            m_tol_ok = mod.analyze_session("reread-t4-tol-ok", t_tol_ok, is_subagent=False)
+            self.assertEqual(m_tol_ok.redundant_rereads, 0)
+
+            t_tol_over = _write_session(
+                app_dir,
+                "reread-t4-tol-over",
+                [
+                    _user_step(0, "21 行重複"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(2, "Showing lines 1-200 of 600"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"180"', "EndLine": '"350"'}}]),
+                    _generic_step(4, "Showing lines 180-350 of 600"),
+                ],
+            )
+            m_tol_over = mod.analyze_session("reread-t4-tol-over", t_tol_over, is_subagent=False)
+            self.assertEqual(m_tol_over.redundant_rereads, 1)
+
+            # T5: 新規行 0 行の完全被覆（単一区間 / 2 区間和集合）
+            t_full_single = _write_session(
+                app_dir,
+                "reread-t5-full-single",
+                [
+                    _user_step(0, "単一区間による完全包含"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"20"', "EndLine": '"29"'}}]),
+                    _generic_step(4, "Showing lines 20-29 of 300"),
+                ],
+            )
+            m_full_single = mod.analyze_session("reread-t5-full-single", t_full_single, is_subagent=False)
+            self.assertEqual(m_full_single.redundant_rereads, 1)
+
+            t_full_union = _write_session(
+                app_dir,
+                "reread-t5-full-union",
+                [
+                    _user_step(0, "2 区間の和集合による完全被覆"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"50"'}}]),
+                    _generic_step(2, "Showing lines 1-50 of 300"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"51"', "EndLine": '"100"'}}]),
+                    _generic_step(4, "Showing lines 51-100 of 300"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"46"', "EndLine": '"55"'}}]),
+                    _generic_step(6, "Showing lines 46-55 of 300"),
+                ],
+            )
+            m_full_union = mod.analyze_session("reread-t5-full-union", t_full_union, is_subagent=False)
+            self.assertEqual(m_full_union.redundant_rereads, 1)
+
+            # T6: 両端境界またぎの和集合行数境界（20 行 vs 21 行）
+            t_both_20 = _write_session(
+                app_dir,
+                "reread-t6a-both-20",
+                [
+                    _user_step(0, "両端重複合計 20 行"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(2, "Showing lines 1-100 of 400"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"200"', "EndLine": '"300"'}}]),
+                    _generic_step(4, "Showing lines 200-300 of 400"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"91"', "EndLine": '"209"'}}]),
+                    _generic_step(6, "Showing lines 91-209 of 400"),
+                ],
+            )
+            m_both_20 = mod.analyze_session("reread-t6a-both-20", t_both_20, is_subagent=False)
+            self.assertEqual(m_both_20.redundant_rereads, 0)
+
+            t_both_21 = _write_session(
+                app_dir,
+                "reread-t6b-both-21",
+                [
+                    _user_step(0, "両端重複合計 21 行"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(2, "Showing lines 1-100 of 400"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"200"', "EndLine": '"300"'}}]),
+                    _generic_step(4, "Showing lines 200-300 of 400"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"90"', "EndLine": '"209"'}}]),
+                    _generic_step(6, "Showing lines 90-209 of 400"),
+                ],
+            )
+            m_both_21 = mod.analyze_session("reread-t6b-both-21", t_both_21, is_subagent=False)
+            self.assertEqual(m_both_21.redundant_rereads, 1)
+
+            # T7: フォールバック全読み (1, 10**9) の重複検知
+            t_fallback = _write_session(
+                app_dir,
+                "reread-t7-fallback",
+                [
+                    _user_step(0, "Showing lines なし範囲未指定の 2 回連続読込"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"'}}]),
+                    _generic_step(2, "file contents"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"'}}]),
+                    _generic_step(4, "file contents"),
+                ],
+            )
+            m_fallback = mod.analyze_session("reread-t7-fallback", t_fallback, is_subagent=False)
+            self.assertEqual(m_fallback.redundant_rereads, 1)
+
     def test_SCA_05_parallel_burst_search_before_read_and_pipe_violation(self) -> None:
         """SCA-05: 検索先行率、並列読込バースト、およびパイプ切り詰め違反の検出と非誤検知を検証する。"""
         with tempfile.TemporaryDirectory() as tmp:
