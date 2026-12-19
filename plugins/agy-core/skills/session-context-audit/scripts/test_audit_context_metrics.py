@@ -367,6 +367,93 @@ class TestAuditContextMetrics(unittest.TestCase):
             m_edit = mod.analyze_session("chunk-edit-reset", t_edit, is_subagent=False)
             self.assertEqual(m_edit.redundant_rereads, 1)
 
+    def test_SCA_25_reread_error_clamp_and_media_exclusion(self) -> None:
+        """SCA-25: 失敗 read_file 汚染防止、clamp 実表示範囲優先、media_binary 除外と指標非汚染を検証する。"""
+        # 分類優先度（Windows 大文字拡張子・readme.png 等を含む）
+        self.assertEqual(mod.classify_file_path("C:\\Repo\\shot.PNG"), "media_binary")
+        self.assertEqual(mod.classify_file_path("/a/b/doc.pdf"), "media_binary")
+        self.assertEqual(mod.classify_file_path("readme.png"), "media_binary")
+        self.assertEqual(mod.classify_file_path("audio/clip.wav"), "media_binary")
+        self.assertEqual(mod.classify_file_path("package-lock.json"), "lock_or_generated")
+        self.assertEqual(mod.classify_file_path("README.md"), "exempt_doc_config")
+        self.assertEqual(mod.classify_file_path("src/main.py"), "code")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+
+            # Fix E: 失敗 read_file は seen_code_ranges を汚染せず、再読誤検知も起こさない
+            t_err = _write_session(
+                app_dir,
+                "reread-fix-e",
+                [
+                    _user_step(0, "失敗 read_file 後の再試行"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"C:\\Repo\\Main.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(2, "hook denied", status="ERROR", error="read_file_guard"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/main.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(4, "Showing lines 1-200 of 600"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/main.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(6, "transient failure", status="ERROR", error="io"),
+                    _planner_step(7, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/main.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(8, "hook denied", status="DONE", error="read_file_guard"),
+                    _planner_step(9, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/main.py"', "StartLine": '"1"', "EndLine": '"200"'}}]),
+                    _generic_step(10, "Showing lines 1-200 of 600"),
+                ],
+            )
+            m_err = mod.analyze_session("reread-fix-e", t_err, is_subagent=False)
+            self.assertEqual(m_err.redundant_rereads, 1)
+
+            # Fix O: clamp 時は要求 StartLine/EndLine より SHOWING_LINES_RE の実表示範囲を優先
+            t_clamp_ok = _write_session(
+                app_dir,
+                "reread-fix-o-ok",
+                [
+                    _user_step(0, "clamp 後の次行読込と obs_start 優先"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"500"'}}]),
+                    _generic_step(2, "Showing lines 1-200 of 600"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"201"', "EndLine": '"400"'}}]),
+                    _generic_step(4, "Showing lines 201-400 of 600"),
+                    _planner_step(5, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/other.py"', "EndLine": '"500"'}}]),
+                    _generic_step(6, "Showing lines 101-200 of 600"),
+                    _planner_step(7, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/other.py"', "StartLine": '"1"', "EndLine": '"100"'}}]),
+                    _generic_step(8, "Showing lines 1-100 of 600"),
+                ],
+            )
+            m_clamp_ok = mod.analyze_session("reread-fix-o-ok", t_clamp_ok, is_subagent=False)
+            self.assertEqual(m_clamp_ok.redundant_rereads, 0)
+
+            t_clamp_overlap = _write_session(
+                app_dir,
+                "reread-fix-o-overlap",
+                [
+                    _user_step(0, "clamp 実表示範囲と重複する再読"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"1"', "EndLine": '"500"'}}]),
+                    _generic_step(2, "Showing lines 1-200 of 600"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/app.py"', "StartLine": '"150"', "EndLine": '"300"'}}]),
+                    _generic_step(4, "Showing lines 150-300 of 600"),
+                ],
+            )
+            m_clamp_overlap = mod.analyze_session("reread-fix-o-overlap", t_clamp_overlap, is_subagent=False)
+            self.assertEqual(m_clamp_overlap.redundant_rereads, 1)
+
+            # Fix M: media_binary 複数回読込は redundant_rereads / code / lock いずれも汚染しない
+            t_media = _write_session(
+                app_dir,
+                "reread-fix-m",
+                [
+                    _user_step(0, "画像ファイルの複数回読込"),
+                    _planner_step(1, tool_calls=[{"name": "read_file", "args": {"Path": '"C:\\Repo\\screen.png"'}}]),
+                    _generic_step(2, "Showing lines 1-300 of 500"),
+                    _planner_step(3, tool_calls=[{"name": "read_file", "args": {"Path": '"c:/repo/screen.PNG"'}}]),
+                    _generic_step(4, "image bytes"),
+                ],
+            )
+            m_media = mod.analyze_session("reread-fix-m", t_media, is_subagent=False)
+            self.assertEqual(m_media.redundant_rereads, 0)
+            self.assertEqual(m_media.code_read_calls, 0)
+            self.assertEqual(m_media.large_code_reads, 0)
+            self.assertEqual(m_media.large_lock_reads, 0)
+            self.assertEqual(m_media.blind_large_lock_reads, 0)
+
     def test_SCA_05_parallel_burst_search_before_read_and_pipe_violation(self) -> None:
         """SCA-05: 検索先行率、並列読込バースト、およびパイプ切り詰め違反の検出と非誤検知を検証する。"""
         with tempfile.TemporaryDirectory() as tmp:
