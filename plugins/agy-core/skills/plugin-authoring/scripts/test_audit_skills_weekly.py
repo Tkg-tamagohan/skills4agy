@@ -2205,6 +2205,249 @@ class TestAuditSkillsWeekly(unittest.TestCase):
                 md,
             )
 
+    def _setup_hook_overlap_repo(
+        self,
+        repo: Path,
+        rules: dict[str, str],
+        *,
+        enabled: bool = True,
+    ) -> None:
+        core = repo / "plugins" / "agy-core"
+        qg = repo / "plugins" / "agy-quality-gate"
+        (core / "rules").mkdir(parents=True, exist_ok=True)
+        (qg / "scripts").mkdir(parents=True, exist_ok=True)
+        (core / "plugin.json").write_text(
+            json.dumps({"name": "agy-core", "version": "0.1.0", "description": "core"}),
+            encoding="utf-8",
+        )
+        (qg / "plugin.json").write_text(
+            json.dumps({"name": "agy-quality-gate", "version": "0.1.0", "description": "qg"}),
+            encoding="utf-8",
+        )
+        for rel_name, content in rules.items():
+            (core / "rules" / rel_name).write_text(content, encoding="utf-8")
+        (qg / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "read-file-guard": {
+                        "enabled": enabled,
+                        "PreToolUse": [
+                            {
+                                "matcher": "read_file",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python scripts/read_file_guard.py",
+                                        "timeout": 5,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_asw_exc_01_known_overlap_exception_separated(self) -> None:
+        """ASW-EXC-01 (T1): 既知許容例が hints から除外され reason 付きで allowed へ分離されることを検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._setup_hook_overlap_repo(
+                repo,
+                {"scope-and-iteration-guard.md": "# 規約\n- 200 行超の盲目読込を抑止する。\n"},
+            )
+            res = asw.analyze_coupling_and_hooks(
+                repo, [], pretool_fallback_7d=0, pretool_fallback_28d=0
+            )
+            self.assertEqual(res["hook_rule_overlap_hints"], [])
+            allowed = res["hook_rule_overlap_allowed"]
+            self.assertEqual(len(allowed), 1)
+            self.assertEqual(allowed[0]["hook"], "read-file-guard")
+            self.assertEqual(allowed[0]["script"], "read_file_guard.py")
+            self.assertEqual(
+                allowed[0]["file"], "plugins/agy-core/rules/scope-and-iteration-guard.md"
+            )
+            self.assertEqual(allowed[0]["line"], 2)
+            self.assertEqual(allowed[0]["keyword"], "200 行")
+            self.assertIsInstance(allowed[0].get("reason"), str)
+            self.assertTrue(allowed[0]["reason"].strip())
+
+    def test_asw_exc_02_same_file_other_keyword_not_exempt(self) -> None:
+        """ASW-EXC-02 (T2): 同一ファイルでも別キーワード（ロックファイル）は免除されないことを検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._setup_hook_overlap_repo(
+                repo,
+                {
+                    "scope-and-iteration-guard.md": (
+                        "# 規約\n- 200 行超の盲目読込を抑止する。\n- ロックファイルを直接読まない。\n"
+                    )
+                },
+            )
+            res = asw.analyze_coupling_and_hooks(
+                repo, [], pretool_fallback_7d=0, pretool_fallback_28d=0
+            )
+            hints = res["hook_rule_overlap_hints"]
+            allowed = res["hook_rule_overlap_allowed"]
+            self.assertEqual(len(allowed), 1)
+            self.assertEqual(allowed[0]["keyword"], "200 行")
+            self.assertEqual(allowed[0]["line"], 2)
+            self.assertEqual(len(hints), 1)
+            self.assertEqual(hints[0]["script"], "read_file_guard.py")
+            self.assertEqual(
+                hints[0]["file"], "plugins/agy-core/rules/scope-and-iteration-guard.md"
+            )
+            self.assertEqual(hints[0]["line"], 3)
+            self.assertEqual(hints[0]["keyword"], "ロックファイル")
+            self.assertNotIn("reason", hints[0])
+
+    def test_asw_exc_03_other_file_same_keyword_not_exempt(self) -> None:
+        """ASW-EXC-03 (T3): 別ファイルの同キーワード（200 行）は免除されないことを検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._setup_hook_overlap_repo(
+                repo,
+                {
+                    "scope-and-iteration-guard.md": "# 規約\n- 200 行超の盲目読込を抑止する。\n",
+                    "AGENTS.md": "# AGENTS\n- 200 行超の全文読込は禁止。\n",
+                },
+            )
+            res = asw.analyze_coupling_and_hooks(
+                repo, [], pretool_fallback_7d=0, pretool_fallback_28d=0
+            )
+            hints = res["hook_rule_overlap_hints"]
+            allowed = res["hook_rule_overlap_allowed"]
+            self.assertEqual(len(allowed), 1)
+            self.assertEqual(
+                allowed[0]["file"], "plugins/agy-core/rules/scope-and-iteration-guard.md"
+            )
+            self.assertEqual(len(hints), 1)
+            self.assertEqual(hints[0]["file"], "plugins/agy-core/rules/AGENTS.md")
+            self.assertEqual(hints[0]["line"], 2)
+            self.assertEqual(hints[0]["keyword"], "200 行")
+            self.assertNotIn("reason", hints[0])
+
+    def test_asw_exc_04_disabled_hook_not_counted(self) -> None:
+        """ASW-EXC-04 (T4): enabled: false のフックでは hints も allowed も計上されないことを検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._setup_hook_overlap_repo(
+                repo,
+                {"scope-and-iteration-guard.md": "# 規約\n- 200 行超の盲目読込を抑止する。\n"},
+                enabled=False,
+            )
+            res = asw.analyze_coupling_and_hooks(
+                repo, [], pretool_fallback_7d=0, pretool_fallback_28d=0
+            )
+            self.assertEqual(res["hook_rule_overlap_hints"], [])
+            self.assertEqual(res["hook_rule_overlap_allowed"], [])
+
+    def test_asw_exc_05_markdown_allowed_section_branching(self) -> None:
+        """ASW-EXC-05 (T5): Markdown レポートで許容例あり時の理由付き描画と空時の非出力を検証する。"""
+        def _run_md(repo_dir: Path) -> tuple[int, str]:
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                rc = asw.main(
+                    [
+                        "--repo",
+                        str(repo_dir),
+                        "--prod-root",
+                        str(repo_dir),
+                        "--app-data-dir",
+                        str(repo_dir / "no_app_data"),
+                        "--no-git",
+                        "--format",
+                        "markdown",
+                    ]
+                )
+            return rc, out_buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            repo_a = Path(td) / "with_allowed"
+            self._setup_hook_overlap_repo(
+                repo_a,
+                {"scope-and-iteration-guard.md": "# 規約\n- 200 行超の盲目読込を抑止する。\n"},
+            )
+            rc_a, md_a = _run_md(repo_a)
+            self.assertEqual(rc_a, 0)
+            sec_a = md_a.split("## フック重複点検ヒント", 1)[1].split("\n## ", 1)[0]
+            sub_parts = sec_a.split("### 既知の許容例（フック重複除外）")
+            self.assertEqual(len(sub_parts), 2)
+            self.assertEqual(sub_parts[0].strip(), "- なし")
+            expected_reason = asw.HOOK_RULE_OVERLAP_EXCEPTIONS[
+                (
+                    "read_file_guard.py",
+                    "plugins/agy-core/rules/scope-and-iteration-guard.md",
+                    "200 行",
+                )
+            ]
+            allowed_lines = [ln for ln in sub_parts[1].splitlines() if ln.startswith("- ")]
+            self.assertEqual(len(allowed_lines), 1)
+            self.assertIn(
+                "`read_file_guard.py` (`read-file-guard`) ⇄ `plugins/agy-core/rules/scope-and-iteration-guard.md:L2`",
+                allowed_lines[0],
+            )
+            self.assertIn("`200 行`", allowed_lines[0])
+            self.assertIn(expected_reason, allowed_lines[0])
+
+            repo_b = Path(td) / "no_allowed"
+            self._setup_hook_overlap_repo(
+                repo_b,
+                {"AGENTS.md": "# AGENTS\n- 200 行超の全文読込は禁止。\n"},
+            )
+            rc_b, md_b = _run_md(repo_b)
+            self.assertEqual(rc_b, 0)
+            sec_b = md_b.split("## フック重複点検ヒント", 1)[1].split("\n## ", 1)[0]
+            self.assertNotIn("### 既知の許容例（フック重複除外）", sec_b)
+            hint_lines_b = [ln for ln in sec_b.splitlines() if ln.startswith("- ")]
+            self.assertEqual(len(hint_lines_b), 1)
+            self.assertIn("plugins/agy-core/rules/AGENTS.md:L2", hint_lines_b[0])
+
+            repo_c = Path(td) / "both_empty"
+            self._setup_hook_overlap_repo(
+                repo_c,
+                {"scope-and-iteration-guard.md": "# 規約\n- 通常の記述のみ。\n"},
+            )
+            rc_c, md_c = _run_md(repo_c)
+            self.assertEqual(rc_c, 0)
+            sec_c = md_c.split("## フック重複点検ヒント", 1)[1].split("\n## ", 1)[0]
+            self.assertEqual(sec_c.strip(), "- なし")
+            self.assertNotIn("### 既知の許容例（フック重複除外）", sec_c)
+
+    def test_asw_exc_06_detect_overlap_hints_compat_wrapper(self) -> None:
+        """ASW-EXC-06 (T6): _detect_hook_rule_overlap_hints が未確認リストのみを返す後方互換を検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._setup_hook_overlap_repo(
+                repo,
+                {
+                    "scope-and-iteration-guard.md": (
+                        "# 規約\n- 200 行超の盲目読込を抑止する。\n- ロックファイルを直接読まない。\n"
+                    )
+                },
+            )
+            hooks_summary = [
+                {
+                    "name": "read-file-guard",
+                    "enabled": True,
+                    "commands": ["python scripts/read_file_guard.py"],
+                }
+            ]
+            res = asw._detect_hook_rule_overlap_hints(repo, hooks_summary)
+            self.assertIsInstance(res, list)
+            self.assertEqual(len(res), 1)
+            self.assertEqual(
+                res[0],
+                {
+                    "hook": "read-file-guard",
+                    "script": "read_file_guard.py",
+                    "file": "plugins/agy-core/rules/scope-and-iteration-guard.md",
+                    "line": 3,
+                    "keyword": "ロックファイル",
+                },
+            )
+
     def test_asw_bp_07_aux_guides_stale_identifier_and_obsolete_convention(self) -> None:
         """ASW-BP-07: 補助ガイドと register-to-skills4agy.md の旧規約・未登録識別子を検出する。"""
         with tempfile.TemporaryDirectory() as td:

@@ -275,6 +275,13 @@ HOOK_RULE_OVERLAP_KEYWORDS: dict[str, tuple[str, ...]] = {
     "post_write_guard.py": ("U+FFFD", "競合マーカー"),
     "subagent_cleanup_guard.py": ("manage_subagents",),
 }
+HOOK_RULE_OVERLAP_EXCEPTIONS: dict[tuple[str, str, str], str] = {
+    (
+        "read_file_guard.py",
+        "plugins/agy-core/rules/scope-and-iteration-guard.md",
+        "200 行",
+    ): "/swarm ワーカー（typeName=worker）で PreToolUse フック未発火かつ agy-core 単体利用時の補償のため維持（Issue #61）",
+}
 AUX_GUIDE_RELATIVE_PATHS: tuple[str, ...] = (
     "plugins/agy-core/skills/plugin-authoring/guidelines.md",
     "plugins/agy-core/skills/plugin-authoring/weekly-audit-guide.md",
@@ -1982,7 +1989,9 @@ def analyze_coupling_and_hooks(
         except (OSError, json.JSONDecodeError) as exc:
             hooks_error = str(exc)
 
-    hook_rule_overlap_hints = _detect_hook_rule_overlap_hints(repo_root, hooks_summary)
+    hook_rule_overlap_hints, hook_rule_overlap_allowed = _classify_hook_rule_overlaps(
+        repo_root, hooks_summary
+    )
 
     return {
         "cross_skill_imports": cross_edges,
@@ -1990,6 +1999,7 @@ def analyze_coupling_and_hooks(
         "hooks": hooks_summary,
         "hooks_error": hooks_error,
         "hook_rule_overlap_hints": hook_rule_overlap_hints,
+        "hook_rule_overlap_allowed": hook_rule_overlap_allowed,
         "pretool_fallback_7d": pretool_fallback_7d,
         "pretool_fallback_28d": pretool_fallback_28d,
         "pretool_fallback_top_commands": list(pretool_fallback_top_commands or ()),
@@ -2006,10 +2016,10 @@ def _extract_hook_script_names(commands: Sequence[str]) -> list[str]:
     return names
 
 
-def _detect_hook_rule_overlap_hints(
+def _classify_hook_rule_overlaps(
     repo_root: Path, hooks_summary: Sequence[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """enabled: true のフックと AGENTS.md / rules/*.md の二重記載候補を抽出する。"""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """enabled: true のフックと AGENTS.md / rules/*.md の二重記載候補を未確認と既知許容例へ分離する。"""
     active_scripts: list[tuple[str, str]] = []
     for h in hooks_summary:
         if not h.get("enabled", False):
@@ -2019,7 +2029,7 @@ def _detect_hook_rule_overlap_hints(
             if sname in HOOK_RULE_OVERLAP_KEYWORDS:
                 active_scripts.append((hname, sname))
     if not active_scripts:
-        return []
+        return [], []
 
     rule_files: list[Path] = []
     plugin_roots = _iter_plugin_roots_for_inventory(repo_root)
@@ -2037,6 +2047,7 @@ def _detect_hook_rule_overlap_hints(
             rule_files.append(agents_md)
 
     hints: list[dict[str, Any]] = []
+    allowed: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int, str]] = set()
     for rf in rule_files:
         try:
@@ -2053,15 +2064,29 @@ def _detect_hook_rule_overlap_hints(
                         key = (script_name, rel, line_no, kw)
                         if key not in seen:
                             seen.add(key)
-                            hints.append(
-                                {
-                                    "hook": hook_name,
-                                    "script": script_name,
-                                    "file": rel,
-                                    "line": line_no,
-                                    "keyword": kw,
-                                }
+                            entry: dict[str, Any] = {
+                                "hook": hook_name,
+                                "script": script_name,
+                                "file": rel,
+                                "line": line_no,
+                                "keyword": kw,
+                            }
+                            exc_reason = HOOK_RULE_OVERLAP_EXCEPTIONS.get(
+                                (script_name, rel, kw)
                             )
+                            if exc_reason is not None:
+                                entry["reason"] = exc_reason
+                                allowed.append(entry)
+                            else:
+                                hints.append(entry)
+    return hints, allowed
+
+
+def _detect_hook_rule_overlap_hints(
+    repo_root: Path, hooks_summary: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """enabled: true のフックと AGENTS.md / rules/*.md の未確認二重記載候補のみを返す（後方互換ラッパー）。"""
+    hints, _ = _classify_hook_rule_overlaps(repo_root, hooks_summary)
     return hints
 
 
@@ -3018,6 +3043,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
 
     overlap_hints = ch.get("hook_rule_overlap_hints") or []
+    overlap_allowed = ch.get("hook_rule_overlap_allowed") or []
     lines.extend(["", "## フック重複点検ヒント", ""])
     if overlap_hints:
         for h in overlap_hints:
@@ -3026,6 +3052,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             )
     else:
         lines.append("- なし")
+    if overlap_allowed:
+        lines.extend(["", "### 既知の許容例（フック重複除外）", ""])
+        for a in overlap_allowed:
+            lines.append(
+                f"- `{a['script']}` (`{a['hook']}`) ⇄ `{a['file']}:L{a['line']}`（キーワード: `{a['keyword']}` / 理由: {a['reason']}）"
+            )
     lines.append("")
 
     return "\n".join(lines) + "\n"
