@@ -63,6 +63,13 @@ DESCRIPTION_SOFT_LIMIT = 220
 SKILL_BODY_SOFT_LIMIT = 180
 RULE_COUNT_REVIEW_THRESHOLD = 12
 PRETOOL_FALLBACK_MARKER = "Decision 1 guard unavailable; fallback to standard confirmation."
+MEAN_KPI_KEYS: frozenset[str] = frozenset(
+    {
+        "redundant_reread_rate",
+        "search_before_read_rate",
+        "checkpoint_rate",
+    }
+)
 
 BUILTIN_SKILL_NAMES: frozenset[str] = frozenset(
     {
@@ -2412,12 +2419,16 @@ def run_context_audit_summary(
     def pick_p50_or_rate(metrics: dict[str, Any], key: str) -> Any:
         val = metrics.get(key)
         if isinstance(val, dict):
+            if key in MEAN_KPI_KEYS and "mean" in val:
+                return val.get("mean")
             return val.get("p50")
         return val
 
     def pick_delta(key: str) -> Any:
         val = delta.get(key)
         if isinstance(val, dict):
+            if key in MEAN_KPI_KEYS and "mean" in val:
+                return val.get("mean")
             return val.get("p50") if "p50" in val else val.get("rate")
         return val
 
@@ -2812,7 +2823,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             [
                 f"### セッション指標比較 (`audit_context_metrics.py`, cutoff `{ca['cutoff']}`, until `{ca.get('until', '-')}`)",
                 "",
-                f"比較母数: before `{ca['before_sessions']}` 件 / after `{ca['after_sessions']}` 件",
+                f"比較母数: before `{ca['before_sessions']}` 件 / after `{ca['after_sessions']}` 件（代表値: 既定 `p50`、`(mean)` は平均値、`weighted_*` は全体加重率）",
                 "",
                 "| 指標 | before | after | delta(%) |",
                 "| --- | ---: | ---: | ---: |",
@@ -2820,8 +2831,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
         for k, vals in ca["kpis"].items():
             is_pct = "rate" in k
+            label = f"`{k}` (mean)" if k in MEAN_KPI_KEYS else f"`{k}`"
             lines.append(
-                f"| `{k}` | {_fmt_val(vals['before'], is_pct=is_pct)} | {_fmt_val(vals['after'], is_pct=is_pct)} | {_fmt_val(vals['delta_pct'])} |"
+                f"| {label} | {_fmt_val(vals['before'], is_pct=is_pct)} | {_fmt_val(vals['after'], is_pct=is_pct)} | {_fmt_val(vals['delta_pct'])} |"
             )
         lines.append("")
     else:

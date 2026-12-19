@@ -870,6 +870,254 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             rep_err = dict(rep, context_audit=res)
             self.assertIn("untrusted_context_audit_script_path", asw.render_markdown(rep_err))
 
+    def test_context_audit_mean_kpi_extraction_and_markdown(self) -> None:
+        """Issue #59: 二値比率 KPI の mean 優先抽出・フォールバック・Markdown 表示・JSON 互換を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "prod"
+            app = root / "app"
+            fake_plugin = root / "trusted_plugin"
+            _build_fixture_repo(repo)
+            prod.mkdir(parents=True)
+            app.mkdir(parents=True)
+            _write_text(
+                fake_plugin
+                / "skills"
+                / "session-context-audit"
+                / "scripts"
+                / "audit_context_metrics.py",
+                "print('{}')\n",
+            )
+            now_dt = asw.parse_iso_datetime("2026-11-27T12:00:00Z")
+            base_report = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=now_dt,
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+
+            def run_with_payload(payload: dict[str, object]) -> dict[str, object]:
+                fake_proc = subprocess.CompletedProcess(
+                    args=["python"],
+                    returncode=0,
+                    stdout=json.dumps(payload),
+                    stderr="",
+                )
+                with mock.patch.object(asw.subprocess, "run", return_value=fake_proc):
+                    return asw.run_context_audit_summary(
+                        app,
+                        now_dt=now_dt,
+                        days=7,
+                        trusted_plugin_root=fake_plugin,
+                    )
+
+            def table_rows(md: str) -> dict[str, list[str]]:
+                rows: dict[str, list[str]] = {}
+                for line in md.splitlines():
+                    if line.startswith("| `") and line.endswith(" |"):
+                        cells = [c.strip() for c in line.strip("|").split("|")]
+                        rows[cells[0]] = cells
+                return rows
+
+            # WK-MEAN-01 (T1) & WK-MEAN-02 (T2) & WK-MEAN-06 (T6):
+            # 二値指標は mean を採用して (mean) 表記、非二値 4 指標は p50 を維持、JSON キー構造は不変
+            payload_t1 = {
+                "comparison": {
+                    "before": {
+                        "n": 10,
+                        "aggregates": {"weighted_cache_hit_rate": 0.8},
+                        "metrics": {
+                            "peak_context_tokens": {"p50": 10000, "mean": 25000},
+                            "blind_large_code_read_rate": {"p50": 0.1, "mean": 0.4},
+                            "turns_to_first_edit": {"p50": 3.0, "mean": 8.0},
+                            "edit_error_rate": {"p50": 0.05, "mean": 0.25},
+                            "redundant_reread_rate": {"p50": 0.0, "mean": 0.25},
+                        },
+                    },
+                    "after": {
+                        "n": 12,
+                        "aggregates": {"weighted_cache_hit_rate": 0.9},
+                        "metrics": {
+                            "peak_context_tokens": {"p50": 9000, "mean": 20000},
+                            "blind_large_code_read_rate": {"p50": 0.05, "mean": 0.35},
+                            "turns_to_first_edit": {"p50": 2.0, "mean": 7.0},
+                            "edit_error_rate": {"p50": 0.02, "mean": 0.2},
+                            "redundant_reread_rate": {"p50": 0.0, "mean": 0.5},
+                        },
+                    },
+                    "delta_pct": {
+                        "peak_context_tokens": {"p50": -10.0, "mean": -20.0},
+                        "blind_large_code_read_rate": {"p50": -50.0, "mean": -12.5},
+                        "turns_to_first_edit": {"p50": -33.33, "mean": -12.5},
+                        "edit_error_rate": {"p50": -60.0, "mean": -20.0},
+                        "redundant_reread_rate": {"p50": 0.0, "mean": 100.0, "rate": 999.0},
+                    },
+                }
+            }
+            res_t1 = run_with_payload(payload_t1)
+            self.assertEqual(res_t1["status"], "ok")
+            kpis = res_t1["kpis"]
+            # T6: JSON キー集合と 3 フィールド構造が不変
+            expected_keys = {
+                "weighted_cache_hit_rate",
+                "peak_context_tokens",
+                "blind_large_code_read_rate",
+                "turns_to_first_edit",
+                "edit_error_rate",
+                "redundant_reread_rate",
+            }
+            self.assertEqual(set(kpis.keys()), expected_keys)
+            for k in expected_keys:
+                self.assertEqual(set(kpis[k].keys()), {"before", "after", "delta_pct"})
+            # T1: redundant_reread_rate は mean 基準
+            self.assertEqual(
+                kpis["redundant_reread_rate"],
+                {"before": 0.25, "after": 0.5, "delta_pct": 100.0},
+            )
+            # T2: 非二値 4 指標は p50 維持 + weighted_cache_hit_rate は aggregates 由来
+            self.assertEqual(
+                kpis["weighted_cache_hit_rate"],
+                {"before": 0.8, "after": 0.9, "delta_pct": 12.5},
+            )
+            self.assertEqual(
+                kpis["peak_context_tokens"],
+                {"before": 10000, "after": 9000, "delta_pct": -10.0},
+            )
+            self.assertEqual(
+                kpis["blind_large_code_read_rate"],
+                {"before": 0.1, "after": 0.05, "delta_pct": -50.0},
+            )
+            self.assertEqual(
+                kpis["turns_to_first_edit"],
+                {"before": 3.0, "after": 2.0, "delta_pct": -33.33},
+            )
+            self.assertEqual(
+                kpis["edit_error_rate"],
+                {"before": 0.05, "after": 0.02, "delta_pct": -60.0},
+            )
+            md_t1 = asw.render_markdown(dict(base_report, context_audit=res_t1))
+            self.assertIn(
+                "比較母数: before `10` 件 / after `12` 件（代表値: 既定 `p50`、`(mean)` は平均値、`weighted_*` は全体加重率）",
+                md_t1,
+            )
+            rows_t1 = table_rows(md_t1)
+            self.assertEqual(
+                rows_t1["`redundant_reread_rate` (mean)"],
+                ["`redundant_reread_rate` (mean)", "25.0%", "50.0%", "100.00"],
+            )
+            self.assertNotIn("`redundant_reread_rate`", rows_t1)
+            for non_mean_k in expected_keys - {"redundant_reread_rate"}:
+                self.assertIn(f"`{non_mean_k}`", rows_t1)
+                self.assertNotIn(f"`{non_mean_k}` (mean)", rows_t1)
+                self.assertEqual(len(rows_t1[f"`{non_mean_k}`"]), 4)
+
+            # WK-MEAN-03 (T3): mean == 0.0 のとき p50 へ誤フォールバックしない
+            payload_t3 = {
+                "comparison": {
+                    "before": {
+                        "n": 4,
+                        "metrics": {"redundant_reread_rate": {"p50": 1.0, "mean": 0.0}},
+                    },
+                    "after": {
+                        "n": 4,
+                        "metrics": {"redundant_reread_rate": {"p50": 1.0, "mean": 0.0}},
+                    },
+                    "delta_pct": {
+                        "redundant_reread_rate": {"p50": 50.0, "mean": 0.0, "rate": 25.0}
+                    },
+                }
+            }
+            res_t3 = run_with_payload(payload_t3)
+            self.assertEqual(
+                res_t3["kpis"]["redundant_reread_rate"],
+                {"before": 0.0, "after": 0.0, "delta_pct": 0.0},
+            )
+            rows_t3 = table_rows(asw.render_markdown(dict(base_report, context_audit=res_t3)))
+            self.assertEqual(
+                rows_t3["`redundant_reread_rate` (mean)"],
+                ["`redundant_reread_rate` (mean)", "0.0%", "0.0%", "0.00"],
+            )
+
+            # WK-MEAN-04 (T4): mean is None のとき p50 へ誤フォールバックしない
+            payload_t4 = {
+                "comparison": {
+                    "before": {
+                        "n": 0,
+                        "metrics": {"redundant_reread_rate": {"p50": 1.0, "mean": None}},
+                    },
+                    "after": {
+                        "n": 2,
+                        "metrics": {"redundant_reread_rate": {"p50": 1.0, "mean": 0.5}},
+                    },
+                    "delta_pct": {
+                        "redundant_reread_rate": {"p50": 50.0, "mean": None, "rate": 25.0}
+                    },
+                }
+            }
+            res_t4 = run_with_payload(payload_t4)
+            self.assertEqual(
+                res_t4["kpis"]["redundant_reread_rate"],
+                {"before": None, "after": 0.5, "delta_pct": None},
+            )
+            rows_t4 = table_rows(asw.render_markdown(dict(base_report, context_audit=res_t4)))
+            self.assertEqual(
+                rows_t4["`redundant_reread_rate` (mean)"],
+                ["`redundant_reread_rate` (mean)", "-", "50.0%", "-"],
+            )
+
+            # WK-MEAN-05 (T5): "mean" キー不在時のみ既存フォールバック（p50 / rate）
+            payload_t5_p50 = {
+                "comparison": {
+                    "before": {"n": 2, "metrics": {"redundant_reread_rate": {"p50": 0.2}}},
+                    "after": {"n": 2, "metrics": {"redundant_reread_rate": {"p50": 0.4}}},
+                    "delta_pct": {"redundant_reread_rate": {"p50": 100.0, "rate": 50.0}},
+                }
+            }
+            res_t5_p50 = run_with_payload(payload_t5_p50)
+            self.assertEqual(
+                res_t5_p50["kpis"]["redundant_reread_rate"],
+                {"before": 0.2, "after": 0.4, "delta_pct": 100.0},
+            )
+            payload_t5_rate = {
+                "comparison": {
+                    "before": {"n": 2, "metrics": {"redundant_reread_rate": {"p50": 0.2}}},
+                    "after": {"n": 2, "metrics": {"redundant_reread_rate": {"p50": 0.4}}},
+                    "delta_pct": {"redundant_reread_rate": {"rate": 50.0}},
+                }
+            }
+            res_t5_rate = run_with_payload(payload_t5_rate)
+            self.assertEqual(
+                res_t5_rate["kpis"]["redundant_reread_rate"],
+                {"before": 0.2, "after": 0.4, "delta_pct": 50.0},
+            )
+
+            # WK-MEAN-06 (T6): MEAN_KPI_KEYS の共通参照と Markdown (mean) ラベル整合
+            self.assertEqual(
+                asw.MEAN_KPI_KEYS,
+                frozenset(
+                    {"redundant_reread_rate", "search_before_read_rate", "checkpoint_rate"}
+                ),
+            )
+            ca_all_mean = dict(
+                res_t1,
+                kpis={
+                    **kpis,
+                    "search_before_read_rate": {"before": 0.1, "after": 0.2, "delta_pct": 100.0},
+                    "checkpoint_rate": {"before": 0.5, "after": 0.6, "delta_pct": 20.0},
+                },
+            )
+            rows_all_mean = table_rows(
+                asw.render_markdown(dict(base_report, context_audit=ca_all_mean))
+            )
+            for mk in asw.MEAN_KPI_KEYS:
+                self.assertIn(f"`{mk}` (mean)", rows_all_mean)
+                self.assertNotIn(f"`{mk}`", rows_all_mean)
+
     def test_no_pycache_written_and_git_no_optional_locks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
