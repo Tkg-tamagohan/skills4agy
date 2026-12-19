@@ -85,6 +85,7 @@ TURN_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
     ("200+", 200, None),
 )
 LARGE_LINE_THRESHOLD = 200
+REREAD_BOUNDARY_OVERLAP_TOLERANCE = 20
 LARGE_CMD_OUTPUT_BYTES = 10_240
 PARALLEL_READ_BURST_MIN = 4
 LOW_SAMPLE_THRESHOLD = 5
@@ -702,8 +703,10 @@ def normalize_file_path(path_value: Any) -> str:
 
 
 def classify_file_path(path_value: Any) -> str:
-    """ファイルを lock_or_generated / media_binary / exempt_doc_config / code の 4 区分へ分類する。"""
+    """ファイルを system_generated / lock_or_generated / media_binary / exempt_doc_config / code の 5 区分へ分類する。"""
     norm = normalize_file_path(path_value)
+    if "/.system_generated/" in norm or norm.startswith(".system_generated/"):
+        return "system_generated"
     basename = norm.rsplit("/", 1)[-1]
     if (
         basename in LOCK_BASENAMES
@@ -976,16 +979,57 @@ def _lookup_full_command_sizes(
     return resolved, misses
 
 
+def _union_overlap_lines(
+    seen_ranges: list[tuple[int, int]],
+    r_start: int,
+    r_end: int,
+) -> int:
+    """今回範囲 [r_start, r_end] と既読範囲集合との和集合重複行数を返す。"""
+    if r_end < r_start or not seen_ranges:
+        return 0
+    overlaps: list[tuple[int, int]] = []
+    for prev_s, prev_e in seen_ranges:
+        lo = max(prev_s, r_start)
+        hi = min(prev_e, r_end)
+        if lo <= hi:
+            overlaps.append((lo, hi))
+    if not overlaps:
+        return 0
+    overlaps.sort()
+    merged_start, merged_end = overlaps[0]
+    total = 0
+    for lo, hi in overlaps[1:]:
+        if lo <= merged_end + 1:
+            if hi > merged_end:
+                merged_end = hi
+        else:
+            total += merged_end - merged_start + 1
+            merged_start, merged_end = lo, hi
+    total += merged_end - merged_start + 1
+    return total
+
+
 def _has_redundant_reread(
     seen_ranges: list[tuple[int, int]],
     r_start: int,
     r_end: int,
+    *,
+    boundary_tolerance: int = REREAD_BOUNDARY_OVERLAP_TOLERANCE,
 ) -> bool:
-    """既読範囲との実質重複がある再読を判定する。"""
-    for prev_s, prev_e in seen_ranges:
-        if max(prev_s, r_start) <= min(prev_e, r_end):
-            return True
-    return False
+    """既読範囲との実質重複がある再読を判定する。
+
+    今回範囲全体が既読範囲の和集合に完全被覆される場合（新規行 0 行）は行数不問で True とし、
+    新規行を含む部分重複は和集合重複行数が boundary_tolerance を超える場合のみ True とする。
+    """
+    if r_end < r_start:
+        return False
+    overlap = _union_overlap_lines(seen_ranges, r_start, r_end)
+    if overlap <= 0:
+        return False
+    cur_span = r_end - r_start + 1
+    if overlap >= cur_span:
+        return True
+    return overlap > boundary_tolerance
 
 
 def _choose_primary_model(
@@ -1069,6 +1113,7 @@ def analyze_session(
     last_planner_raw = ""
     mid_anomaly_raw = ""
     seen_code_ranges: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    last_code_total_lines: dict[str, int] = {}
 
     edited_paths_by_cat: dict[str, set[str]] = {k: set() for k in EDIT_CATEGORY_ORDER}
     unknown_edit_seq = 0
@@ -1300,6 +1345,11 @@ def analyze_session(
                                 r_end = total_lines
                             else:
                                 r_end = 10**9
+                            if total_lines is not None:
+                                prev_total = last_code_total_lines.get(norm_path)
+                                if prev_total is not None and total_lines != prev_total:
+                                    seen_code_ranges[norm_path].clear()
+                                last_code_total_lines[norm_path] = total_lines
                             if _has_redundant_reread(seen_code_ranges[norm_path], r_start, r_end):
                                 redundant_rereads += 1
                                 if not mid_anomaly_raw:
@@ -1341,6 +1391,7 @@ def analyze_session(
                         norm_path = normalize_file_path(tc_args.get("Path"))
                         if norm_path:
                             seen_code_ranges[norm_path].clear()
+                            last_code_total_lines.pop(norm_path, None)
 
     if pending_idx < len(pending_calls):
         unpaired_tool_calls += len(pending_calls) - pending_idx
