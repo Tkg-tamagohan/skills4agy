@@ -146,6 +146,18 @@ EXEMPT_SUFFIXES: tuple[str, ...] = (
     ".env.template",
 )
 
+MEDIA_BINARY_SUFFIXES: tuple[str, ...] = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".pdf",
+    ".mp4",
+    ".mp3",
+    ".wav",
+)
+
 DOC_EDIT_SUFFIXES: tuple[str, ...] = (".md", ".mdx", ".txt", ".rst", ".adoc")
 CFG_EDIT_SUFFIXES: tuple[str, ...] = (
     ".json",
@@ -690,7 +702,7 @@ def normalize_file_path(path_value: Any) -> str:
 
 
 def classify_file_path(path_value: Any) -> str:
-    """ファイルを lock_or_generated / exempt_doc_config / code の 3 区分へ分類する。"""
+    """ファイルを lock_or_generated / media_binary / exempt_doc_config / code の 4 区分へ分類する。"""
     norm = normalize_file_path(path_value)
     basename = norm.rsplit("/", 1)[-1]
     if (
@@ -699,6 +711,8 @@ def classify_file_path(path_value: Any) -> str:
         or ".generated." in basename
     ):
         return "lock_or_generated"
+    if basename.endswith(MEDIA_BINARY_SUFFIXES):
+        return "media_binary"
     if (
         basename in EXEMPT_BASENAMES
         or basename.startswith(("readme", "license"))
@@ -1244,9 +1258,11 @@ def analyze_session(
                     e_line = parse_optional_int(tc_args.get("EndLine"))
 
                     m_show = SHOWING_LINES_RE.search(content_str)
+                    obs_start: int | None = None
                     obs_end: int | None = None
                     total_lines: int | None = None
                     if m_show:
+                        obs_start = int(m_show.group(1))
                         obs_end = int(m_show.group(2))
                         total_lines = int(m_show.group(3))
 
@@ -1267,27 +1283,28 @@ def analyze_session(
                             large_exempt_reads += 1
                             if is_unscoped:
                                 blind_large_exempt_reads += 1
-                        else:
+                        elif file_cat == "lock_or_generated":
                             large_lock_reads += 1
                             if is_unscoped:
                                 blind_large_lock_reads += 1
 
                     if file_cat == "code":
                         code_read_calls += 1
-                        r_start = s_line if s_line is not None else 1
-                        if e_line is not None:
-                            r_end = e_line
-                        elif obs_end is not None:
-                            r_end = obs_end
-                        elif total_lines is not None:
-                            r_end = total_lines
-                        else:
-                            r_end = 10**9
-                        if _has_redundant_reread(seen_code_ranges[norm_path], r_start, r_end):
-                            redundant_rereads += 1
-                            if not mid_anomaly_raw:
-                                mid_anomaly_raw = f"redundant_reread on code file (lines {r_start}-{r_end})"
-                        seen_code_ranges[norm_path].append((r_start, r_end))
+                        if not is_tool_err:
+                            r_start = obs_start if obs_start is not None else (s_line if s_line is not None else 1)
+                            if obs_end is not None:
+                                r_end = obs_end
+                            elif e_line is not None:
+                                r_end = e_line
+                            elif total_lines is not None:
+                                r_end = total_lines
+                            else:
+                                r_end = 10**9
+                            if _has_redundant_reread(seen_code_ranges[norm_path], r_start, r_end):
+                                redundant_rereads += 1
+                                if not mid_anomaly_raw:
+                                    mid_anomaly_raw = f"redundant_reread on code file (lines {r_start}-{r_end})"
+                            seen_code_ranges[norm_path].append((r_start, r_end))
 
                 elif tc_name == "run_command":
                     cmd_idx = run_command_calls
