@@ -24,6 +24,7 @@ from dataclasses import dataclass, field  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 import glob  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
 import posixpath  # noqa: E402
@@ -2363,6 +2364,19 @@ def _is_safe_trusted_script_path(root: Path, target: Path) -> bool:
     return target.is_file()
 
 
+def _coerce_finite_float(val: Any) -> Optional[float]:
+    """bool・OverflowError・非有限 float を除外して有限 float（不能時は None）を返す。"""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        f = float(val)
+    except OverflowError:
+        return None
+    if not math.isfinite(f):
+        return None
+    return f
+
+
 def run_context_audit_summary(
     app_data_dir: Path,
     *,
@@ -2488,13 +2502,65 @@ def run_context_audit_summary(
             "delta_pct": pick_delta(k),
         }
 
+    before_sessions = before_obj.get("n", 0)
+    after_sessions = after_obj.get("n", 0)
+    b_mid_zero_share = (
+        _coerce_finite_float(before_agg.get("mid_zero_cache_new_input_share"))
+        if isinstance(before_agg, dict)
+        else None
+    )
+    a_mid_zero_share = (
+        _coerce_finite_float(after_agg.get("mid_zero_cache_new_input_share"))
+        if isinstance(after_agg, dict)
+        else None
+    )
+
+    by_model = comp.get("by_model")
+    after_new_model_session_share: Optional[float] = None
+    if (
+        isinstance(by_model, dict)
+        and by_model
+        and isinstance(after_sessions, int)
+        and not isinstance(after_sessions, bool)
+        and after_sessions > 0
+    ):
+        new_model_after_n = 0
+        for model_name, grp in by_model.items():
+            if (
+                not isinstance(model_name, str)
+                or not model_name.strip()
+                or model_name.strip().lower() == "unknown"
+            ):
+                continue
+            if not isinstance(grp, dict):
+                continue
+            grp_b = grp.get("before") if isinstance(grp.get("before"), dict) else {}
+            grp_a = grp.get("after") if isinstance(grp.get("after"), dict) else {}
+            b_n = grp_b.get("n")
+            a_n = grp_a.get("n")
+            if (
+                isinstance(b_n, int)
+                and not isinstance(b_n, bool)
+                and isinstance(a_n, int)
+                and not isinstance(a_n, bool)
+                and b_n == 0
+                and a_n > 0
+            ):
+                new_model_after_n += a_n
+        after_new_model_session_share = round(new_model_after_n / after_sessions, 4)
+
     return {
         "status": "ok",
         "cutoff": cutoff_iso,
         "until": until_iso,
-        "before_sessions": before_obj.get("n", 0),
-        "after_sessions": after_obj.get("n", 0),
+        "before_sessions": before_sessions,
+        "after_sessions": after_sessions,
         "kpis": kpis,
+        "mid_zero_cache_new_input_share": {
+            "before": b_mid_zero_share,
+            "after": a_mid_zero_share,
+        },
+        "after_new_model_session_share": after_new_model_session_share,
     }
 
 
@@ -2859,6 +2925,28 @@ def render_markdown(report: dict[str, Any]) -> str:
             label = f"`{k}` (mean)" if k in MEAN_KPI_KEYS else f"`{k}`"
             lines.append(
                 f"| {label} | {_fmt_val(vals['before'], is_pct=is_pct)} | {_fmt_val(vals['after'], is_pct=is_pct)} | {_fmt_val(vals['delta_pct'])} |"
+            )
+        mid_zero = ca.get("mid_zero_cache_new_input_share")
+        b_mid_zero = (
+            _coerce_finite_float(mid_zero.get("before"))
+            if isinstance(mid_zero, dict)
+            else None
+        )
+        a_mid_zero = (
+            _coerce_finite_float(mid_zero.get("after"))
+            if isinstance(mid_zero, dict)
+            else None
+        )
+        lines.extend(
+            [
+                "",
+                f"- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `{_fmt_val(b_mid_zero, is_pct=True)}` → after `{_fmt_val(a_mid_zero, is_pct=True)}`",
+            ]
+        )
+        new_model_share = _coerce_finite_float(ca.get("after_new_model_session_share"))
+        if new_model_share is not None and new_model_share > 0:
+            lines.append(
+                f"- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `{_fmt_val(new_model_share, is_pct=True)}` を占有（キャッシュ率等はモデル構成差の交絡に注意）"
             )
         lines.append("")
     else:

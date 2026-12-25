@@ -2592,6 +2592,400 @@ class TestAuditSkillsWeekly(unittest.TestCase):
         self.assertNotIn("gemini-decision-2", targets)
         self.assertNotIn("gemini-decision-1", targets)
 
+    def test_ASW_context_audit_mid_zero_cache_and_new_model_shift(self) -> None:
+        """ASW-CA-01〜05: mid_zero_cache_new_input_share と新規モデル占有率注記の抽出・表示・結合・欠損時フェイルセーフを検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            prod = root / "prod"
+            app = root / "app"
+            fake_plugin = root / "trusted_plugin"
+            _build_fixture_repo(repo)
+            prod.mkdir(parents=True)
+            app.mkdir(parents=True)
+            _write_text(
+                fake_plugin
+                / "skills"
+                / "session-context-audit"
+                / "scripts"
+                / "audit_context_metrics.py",
+                "print('{}')\n",
+            )
+            now_dt = asw.parse_iso_datetime("2026-12-25T09:00:00Z")
+            base_report = asw.build_weekly_report(
+                repo_root=repo,
+                prod_root=prod,
+                app_data_dir=app,
+                now_dt=now_dt,
+                days=7,
+                window_days=28,
+                use_git=False,
+                include_context_audit=False,
+            )
+
+            def run_with_payload(payload: dict[str, object]) -> dict[str, object]:
+                fake_proc = subprocess.CompletedProcess(
+                    args=["python"],
+                    returncode=0,
+                    stdout=json.dumps(payload),
+                    stderr="",
+                )
+                with mock.patch.object(asw.subprocess, "run", return_value=fake_proc):
+                    return asw.run_context_audit_summary(
+                        app,
+                        now_dt=now_dt,
+                        days=7,
+                        trusted_plugin_root=fake_plugin,
+                    )
+
+            # ASW-CA-01: 途中キャッシュ失効比率（int 0 の 0.0% 整形含む）と before=0 新規モデル占有率注記
+            payload_shift = {
+                "comparison": {
+                    "before": {
+                        "n": 3,
+                        "aggregates": {
+                            "weighted_cache_hit_rate": 0.92,
+                            "mid_zero_cache_new_input_share": 0,
+                        },
+                        "metrics": {},
+                    },
+                    "after": {
+                        "n": 10,
+                        "aggregates": {
+                            "weighted_cache_hit_rate": 0.89,
+                            "mid_zero_cache_new_input_share": 0.6502,
+                        },
+                        "metrics": {},
+                    },
+                    "delta_pct": {},
+                    "by_model": {
+                        "model-old": {"before": {"n": 3}, "after": {"n": 2}},
+                        "model-new-a": {"before": {"n": 0}, "after": {"n": 5}},
+                        "model-new-b": {"before": {"n": 0}, "after": {"n": 3}},
+                        "model-retired": {"before": {"n": 1}, "after": {"n": 0}},
+                    },
+                }
+            }
+            res_shift = run_with_payload(payload_shift)
+            self.assertEqual(
+                set(res_shift["kpis"].keys()),
+                {
+                    "weighted_cache_hit_rate",
+                    "peak_context_tokens",
+                    "blind_large_code_read_rate",
+                    "turns_to_first_edit",
+                    "edit_error_rate",
+                    "redundant_reread_rate",
+                },
+            )
+            self.assertEqual(
+                res_shift["mid_zero_cache_new_input_share"],
+                {"before": 0.0, "after": 0.6502},
+            )
+            self.assertEqual(res_shift["after_new_model_session_share"], 0.8)
+            md_shift = asw.render_markdown(dict(base_report, context_audit=res_shift))
+            shift_lines = md_shift.splitlines()
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `0.0%` → after `65.0%`",
+                shift_lines,
+            )
+            self.assertIn(
+                "- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `80.0%` を占有（キャッシュ率等はモデル構成差の交絡に注意）",
+                shift_lines,
+            )
+            self.assertFalse(
+                any(
+                    line.startswith("| `mid_zero_cache_new_input_share`")
+                    for line in shift_lines
+                )
+            )
+
+            # ASW-CA-02: 新規モデル占有率 0.0% の場合は注記行を出さない
+            payload_no_shift = {
+                "comparison": {
+                    "before": {
+                        "n": 4,
+                        "aggregates": {
+                            "weighted_cache_hit_rate": 0.9,
+                            "mid_zero_cache_new_input_share": 0.25,
+                        },
+                        "metrics": {},
+                    },
+                    "after": {
+                        "n": 4,
+                        "aggregates": {
+                            "weighted_cache_hit_rate": 0.91,
+                            "mid_zero_cache_new_input_share": 0.2,
+                        },
+                        "metrics": {},
+                    },
+                    "delta_pct": {},
+                    "by_model": {
+                        "model-old": {"before": {"n": 4}, "after": {"n": 4}},
+                    },
+                }
+            }
+            res_no_shift = run_with_payload(payload_no_shift)
+            self.assertEqual(res_no_shift["after_new_model_session_share"], 0.0)
+            md_no_shift = asw.render_markdown(dict(base_report, context_audit=res_no_shift))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `25.0%` → after `20.0%`",
+                md_no_shift,
+            )
+            self.assertNotIn("注記（モデル構成比シフト）", md_no_shift)
+
+            # ASW-CA-03: 欠損・旧形式（mid_zero_cache_new_input_share なし、by_model なし）時はフェイルセーフ
+            payload_legacy = {
+                "comparison": {
+                    "before": {"n": 2, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 2, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                }
+            }
+            res_legacy = run_with_payload(payload_legacy)
+            self.assertEqual(
+                res_legacy["mid_zero_cache_new_input_share"],
+                {"before": None, "after": None},
+            )
+            self.assertIsNone(res_legacy["after_new_model_session_share"])
+            md_legacy = asw.render_markdown(dict(base_report, context_audit=res_legacy))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `-` → after `-`",
+                md_legacy,
+            )
+            self.assertNotIn("注記（モデル構成比シフト）", md_legacy)
+
+            # ASW-CA-04: after_sessions=0 と不正型（bool / 非 dict）は安全に無視または None
+            payload_guard = {
+                "comparison": {
+                    "before": {
+                        "n": 1,
+                        "aggregates": {"mid_zero_cache_new_input_share": True},
+                        "metrics": {},
+                    },
+                    "after": {
+                        "n": 0,
+                        "aggregates": {"mid_zero_cache_new_input_share": "bad"},
+                        "metrics": {},
+                    },
+                    "delta_pct": {},
+                    "by_model": {"m-x": {"before": {"n": False}, "after": {"n": 2}}},
+                }
+            }
+            res_guard = run_with_payload(payload_guard)
+            self.assertEqual(
+                res_guard["mid_zero_cache_new_input_share"],
+                {"before": None, "after": None},
+            )
+            self.assertIsNone(res_guard["after_new_model_session_share"])
+
+            # ASW-CA-04b: after_sessions > 0 でも bool や非 dict 要素を誤計上しない
+            payload_bad_group = {
+                "comparison": {
+                    "before": {"n": 1, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 2, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                    "by_model": {
+                        "m-bool": {"before": {"n": False}, "after": {"n": 1}},
+                        "m-bad": "invalid",
+                        "m-real-new": {"before": {"n": 0}, "after": {"n": 1}},
+                    },
+                }
+            }
+            res_bad_group = run_with_payload(payload_bad_group)
+            self.assertEqual(res_bad_group["after_new_model_session_share"], 0.5)
+
+            # ASW-CA-04c: 巨大整数（OverflowError）と NaN / Infinity は None へ退避し allow_nan=False 出力が通る
+            huge_int_literal = "1" + ("0" * 400)
+            raw_nonfinite_json = (
+                '{"comparison": {'
+                f'"before": {{"n": 1, "aggregates": {{"mid_zero_cache_new_input_share": {huge_int_literal}}}, "metrics": {{}}}},'
+                '"after": {"n": 1, "aggregates": {"mid_zero_cache_new_input_share": NaN}, "metrics": {}},'
+                '"delta_pct": {},'
+                '"by_model": {"model-old": {"before": {"n": 1}, "after": {"n": 1}}}'
+                "}}"
+            )
+            fake_nonfinite_proc = subprocess.CompletedProcess(
+                args=["python"],
+                returncode=0,
+                stdout=raw_nonfinite_json,
+                stderr="",
+            )
+            with mock.patch.object(asw.subprocess, "run", return_value=fake_nonfinite_proc):
+                res_nonfinite = asw.run_context_audit_summary(
+                    app,
+                    now_dt=now_dt,
+                    days=7,
+                    trusted_plugin_root=fake_plugin,
+                )
+            self.assertEqual(
+                res_nonfinite["mid_zero_cache_new_input_share"],
+                {"before": None, "after": None},
+            )
+            json.dumps(res_nonfinite, allow_nan=False)
+            md_nonfinite = asw.render_markdown(dict(base_report, context_audit=res_nonfinite))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `-` → after `-`",
+                md_nonfinite,
+            )
+            # render_markdown 単体へ非有限・巨大整数が渡った場合も安全に - 化・注記非表示とする
+            ca_direct_bad = dict(
+                res_nonfinite,
+                mid_zero_cache_new_input_share={"before": float("inf"), "after": 10**400},
+                after_new_model_session_share=float("nan"),
+            )
+            md_direct_bad = asw.render_markdown(dict(base_report, context_audit=ca_direct_bad))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `-` → after `-`",
+                md_direct_bad,
+            )
+            self.assertNotIn("nan%", md_direct_bad.lower())
+            self.assertNotIn("inf%", md_direct_bad.lower())
+            self.assertNotIn("注記（モデル構成比シフト）", md_direct_bad)
+
+            # ASW-CA-06: by_model の "unknown" / 空文字 / 非文字列キーは新規モデル占有率から除外する
+            payload_unknown_only = {
+                "comparison": {
+                    "before": {"n": 2, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 3, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                    "by_model": {
+                        "model-old": {"before": {"n": 2}, "after": {"n": 2}},
+                        "unknown": {"before": {"n": 0}, "after": {"n": 1}},
+                    },
+                }
+            }
+            res_unknown_only = run_with_payload(payload_unknown_only)
+            self.assertEqual(res_unknown_only["after_new_model_session_share"], 0.0)
+            md_unknown_only = asw.render_markdown(
+                dict(base_report, context_audit=res_unknown_only)
+            )
+            self.assertNotIn("注記（モデル構成比シフト）", md_unknown_only)
+
+            payload_unknown_mixed = {
+                "comparison": {
+                    "before": {"n": 1, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 5, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                    "by_model": {
+                        "unknown": {"before": {"n": 0}, "after": {"n": 1}},
+                        "UNKNOWN": {"before": {"n": 0}, "after": {"n": 1}},
+                        "   ": {"before": {"n": 0}, "after": {"n": 1}},
+                        "model-new": {"before": {"n": 0}, "after": {"n": 2}},
+                    },
+                }
+            }
+            res_unknown_mixed = run_with_payload(payload_unknown_mixed)
+            self.assertEqual(res_unknown_mixed["after_new_model_session_share"], 0.4)
+
+            # ASW-CA-05: 実 audit_context_metrics.py 呼び出しによる結合検証
+            real_plugin_root = Path(__file__).resolve().parents[3]
+            real_app = root / "real_app"
+            for cid, ts, model_name, steps in (
+                (
+                    "before-s1",
+                    "2026-12-10T10:00:00Z",
+                    "model-old",
+                    [
+                        {
+                            "step_index": 0,
+                            "type": "USER_INPUT",
+                            "created_at": "2026-12-10T10:00:00Z",
+                            "content": "before task",
+                        },
+                        {
+                            "step_index": 1,
+                            "type": "PLANNER_RESPONSE",
+                            "created_at": "2026-12-10T10:00:05Z",
+                            "model": "model-old",
+                            "input_tokens": 100,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 10,
+                            "content": "step 1",
+                        },
+                        {
+                            "step_index": 2,
+                            "type": "PLANNER_RESPONSE",
+                            "created_at": "2026-12-10T10:00:10Z",
+                            "model": "model-old",
+                            "input_tokens": 100,
+                            "cache_read_tokens": 900,
+                            "output_tokens": 10,
+                            "content": "done",
+                        },
+                    ],
+                ),
+                (
+                    "after-s1",
+                    "2026-12-22T10:00:00Z",
+                    "model-new",
+                    [
+                        {
+                            "step_index": 0,
+                            "type": "USER_INPUT",
+                            "created_at": "2026-12-22T10:00:00Z",
+                            "content": "after task",
+                        },
+                        {
+                            "step_index": 1,
+                            "type": "PLANNER_RESPONSE",
+                            "created_at": "2026-12-22T10:00:05Z",
+                            "model": "model-new",
+                            "input_tokens": 100,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 10,
+                            "content": "step 1",
+                        },
+                        {
+                            "step_index": 2,
+                            "type": "PLANNER_RESPONSE",
+                            "created_at": "2026-12-22T10:02:05Z",
+                            "model": "model-new",
+                            "input_tokens": 300,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 10,
+                            "content": "done",
+                        },
+                    ],
+                ),
+            ):
+                log_path = (
+                    real_app
+                    / "brain"
+                    / cid
+                    / ".system_generated"
+                    / "logs"
+                    / "transcript.jsonl"
+                )
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(
+                    "\n".join(json.dumps(s, ensure_ascii=False) for s in steps) + "\n",
+                    encoding="utf-8",
+                )
+            res_real = asw.run_context_audit_summary(
+                real_app,
+                now_dt=now_dt,
+                days=7,
+                trusted_plugin_root=real_plugin_root,
+            )
+            self.assertEqual(res_real["status"], "ok")
+            self.assertEqual(res_real["before_sessions"], 1)
+            self.assertEqual(res_real["after_sessions"], 1)
+            self.assertEqual(
+                res_real["mid_zero_cache_new_input_share"],
+                {"before": 0.0, "after": 0.75},
+            )
+            self.assertEqual(res_real["after_new_model_session_share"], 1.0)
+            md_real = asw.render_markdown(dict(base_report, context_audit=res_real))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `0.0%` → after `75.0%`",
+                md_real,
+            )
+            self.assertIn(
+                "- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `100.0%` を占有（キャッシュ率等はモデル構成差の交絡に注意）",
+                md_real,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
