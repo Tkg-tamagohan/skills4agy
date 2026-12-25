@@ -2795,6 +2795,89 @@ class TestAuditSkillsWeekly(unittest.TestCase):
             res_bad_group = run_with_payload(payload_bad_group)
             self.assertEqual(res_bad_group["after_new_model_session_share"], 0.5)
 
+            # ASW-CA-04c: 巨大整数（OverflowError）と NaN / Infinity は None へ退避し allow_nan=False 出力が通る
+            huge_int_literal = "1" + ("0" * 400)
+            raw_nonfinite_json = (
+                '{"comparison": {'
+                f'"before": {{"n": 1, "aggregates": {{"mid_zero_cache_new_input_share": {huge_int_literal}}}, "metrics": {{}}}},'
+                '"after": {"n": 1, "aggregates": {"mid_zero_cache_new_input_share": NaN}, "metrics": {}},'
+                '"delta_pct": {},'
+                '"by_model": {"model-old": {"before": {"n": 1}, "after": {"n": 1}}}'
+                "}}"
+            )
+            fake_nonfinite_proc = subprocess.CompletedProcess(
+                args=["python"],
+                returncode=0,
+                stdout=raw_nonfinite_json,
+                stderr="",
+            )
+            with mock.patch.object(asw.subprocess, "run", return_value=fake_nonfinite_proc):
+                res_nonfinite = asw.run_context_audit_summary(
+                    app,
+                    now_dt=now_dt,
+                    days=7,
+                    trusted_plugin_root=fake_plugin,
+                )
+            self.assertEqual(
+                res_nonfinite["mid_zero_cache_new_input_share"],
+                {"before": None, "after": None},
+            )
+            json.dumps(res_nonfinite, allow_nan=False)
+            md_nonfinite = asw.render_markdown(dict(base_report, context_audit=res_nonfinite))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `-` → after `-`",
+                md_nonfinite,
+            )
+            # render_markdown 単体へ非有限・巨大整数が渡った場合も安全に - 化・注記非表示とする
+            ca_direct_bad = dict(
+                res_nonfinite,
+                mid_zero_cache_new_input_share={"before": float("inf"), "after": 10**400},
+                after_new_model_session_share=float("nan"),
+            )
+            md_direct_bad = asw.render_markdown(dict(base_report, context_audit=ca_direct_bad))
+            self.assertIn(
+                "- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `-` → after `-`",
+                md_direct_bad,
+            )
+            self.assertNotIn("nan%", md_direct_bad.lower())
+            self.assertNotIn("inf%", md_direct_bad.lower())
+            self.assertNotIn("注記（モデル構成比シフト）", md_direct_bad)
+
+            # ASW-CA-06: by_model の "unknown" / 空文字 / 非文字列キーは新規モデル占有率から除外する
+            payload_unknown_only = {
+                "comparison": {
+                    "before": {"n": 2, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 3, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                    "by_model": {
+                        "model-old": {"before": {"n": 2}, "after": {"n": 2}},
+                        "unknown": {"before": {"n": 0}, "after": {"n": 1}},
+                    },
+                }
+            }
+            res_unknown_only = run_with_payload(payload_unknown_only)
+            self.assertEqual(res_unknown_only["after_new_model_session_share"], 0.0)
+            md_unknown_only = asw.render_markdown(
+                dict(base_report, context_audit=res_unknown_only)
+            )
+            self.assertNotIn("注記（モデル構成比シフト）", md_unknown_only)
+
+            payload_unknown_mixed = {
+                "comparison": {
+                    "before": {"n": 1, "aggregates": {}, "metrics": {}},
+                    "after": {"n": 5, "aggregates": {}, "metrics": {}},
+                    "delta_pct": {},
+                    "by_model": {
+                        "unknown": {"before": {"n": 0}, "after": {"n": 1}},
+                        "UNKNOWN": {"before": {"n": 0}, "after": {"n": 1}},
+                        "   ": {"before": {"n": 0}, "after": {"n": 1}},
+                        "model-new": {"before": {"n": 0}, "after": {"n": 2}},
+                    },
+                }
+            }
+            res_unknown_mixed = run_with_payload(payload_unknown_mixed)
+            self.assertEqual(res_unknown_mixed["after_new_model_session_share"], 0.4)
+
             # ASW-CA-05: 実 audit_context_metrics.py 呼び出しによる結合検証
             real_plugin_root = Path(__file__).resolve().parents[3]
             real_app = root / "real_app"

@@ -2458,6 +2458,60 @@ class TestAuditContextMetrics(unittest.TestCase):
                 out_md.getvalue().splitlines(),
             )
 
+            # T5: 先頭に 0 トークン PLANNER_RESPONSE がある場合、初回実プロンプトはコールドスタートとして除外
+            t_zero_lead = _write_session(
+                app_dir,
+                "mz-zero-lead",
+                [
+                    _user_step(0, "leading zero token step", ts="2026-12-10T03:00:00Z"),
+                    _planner_step(1, ts="2026-12-10T03:00:05Z", inp=0, cac=0, content="empty"),
+                    _planner_step(2, ts="2026-12-10T03:00:10Z", inp=150, cac=0, content="cold start"),
+                ],
+            )
+            m_zero_lead = mod.analyze_session("mz-zero-lead", t_zero_lead, is_subagent=False)
+            self.assertEqual(m_zero_lead.valid_token_steps, 2)
+            self.assertEqual(m_zero_lead.mid_zero_cache_turns, 0)
+            self.assertEqual(m_zero_lead.mid_zero_cache_input_tokens, 0)
+            self.assertEqual(m_zero_lead.total_input_tokens, 150)
+
+            t_zero_lead_then_miss = _write_session(
+                app_dir,
+                "mz-zero-lead-then-miss",
+                [
+                    _user_step(0, "leading zero then miss", ts="2026-12-10T03:10:00Z"),
+                    _planner_step(1, ts="2026-12-10T03:10:05Z", inp=0, cac=0, content="empty"),
+                    _planner_step(2, ts="2026-12-10T03:10:10Z", inp=150, cac=0, content="cold start"),
+                    _planner_step(3, ts="2026-12-10T03:12:10Z", inp=50, cac=0, content="ttl miss"),
+                ],
+            )
+            m_zero_lead_miss = mod.analyze_session(
+                "mz-zero-lead-then-miss", t_zero_lead_then_miss, is_subagent=False
+            )
+            self.assertEqual(m_zero_lead_miss.mid_zero_cache_turns, 1)
+            self.assertEqual(m_zero_lead_miss.mid_zero_cache_input_tokens, 50)
+            self.assertEqual(m_zero_lead_miss.total_input_tokens, 200)
+
+            # T6: bool・負値・NaN・Infinity を含む破損トークン行は除外し、share が 1.0 を超過しない
+            t_corrupt = _write_session(
+                app_dir,
+                "mz-corrupt-tokens",
+                [
+                    _user_step(0, "corrupt tokens", ts="2026-12-10T03:20:00Z"),
+                    _planner_step(1, ts="2026-12-10T03:20:05Z", inp=100, cac=0, content="ok"),
+                    '{"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T03:20:10Z", "input_tokens": true, "cache_read_tokens": false, "content": "bool"}',
+                    '{"step_index": 3, "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T03:20:15Z", "input_tokens": -50, "cache_read_tokens": 0, "content": "neg"}',
+                    '{"step_index": 4, "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T03:20:20Z", "input_tokens": NaN, "cache_read_tokens": 0, "content": "nan"}',
+                    _planner_step(5, ts="2026-12-10T03:22:20Z", inp=50, cac=0, content="real miss"),
+                ],
+            )
+            m_corrupt = mod.analyze_session("mz-corrupt-tokens", t_corrupt, is_subagent=False)
+            self.assertEqual(m_corrupt.valid_token_steps, 2)
+            self.assertEqual(m_corrupt.total_input_tokens, 150)
+            self.assertEqual(m_corrupt.mid_zero_cache_turns, 1)
+            self.assertEqual(m_corrupt.mid_zero_cache_input_tokens, 50)
+            agg_corrupt = mod.aggregate_cohort([m_corrupt])["aggregates"]
+            self.assertAlmostEqual(agg_corrupt["mid_zero_cache_new_input_share"], 0.3333)
+
 
 if __name__ == "__main__":
     unittest.main()

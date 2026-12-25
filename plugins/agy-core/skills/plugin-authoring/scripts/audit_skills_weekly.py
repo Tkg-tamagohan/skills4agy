@@ -24,6 +24,7 @@ from dataclasses import dataclass, field  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 import glob  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
 import posixpath  # noqa: E402
@@ -2363,6 +2364,19 @@ def _is_safe_trusted_script_path(root: Path, target: Path) -> bool:
     return target.is_file()
 
 
+def _coerce_finite_float(val: Any) -> Optional[float]:
+    """bool・OverflowError・非有限 float を除外して有限 float（不能時は None）を返す。"""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        f = float(val)
+    except OverflowError:
+        return None
+    if not math.isfinite(f):
+        return None
+    return f
+
+
 def run_context_audit_summary(
     app_data_dir: Path,
     *,
@@ -2490,16 +2504,14 @@ def run_context_audit_summary(
 
     before_sessions = before_obj.get("n", 0)
     after_sessions = after_obj.get("n", 0)
-    b_mid_raw = before_agg.get("mid_zero_cache_new_input_share") if isinstance(before_agg, dict) else None
-    a_mid_raw = after_agg.get("mid_zero_cache_new_input_share") if isinstance(after_agg, dict) else None
     b_mid_zero_share = (
-        float(b_mid_raw)
-        if isinstance(b_mid_raw, (int, float)) and not isinstance(b_mid_raw, bool)
+        _coerce_finite_float(before_agg.get("mid_zero_cache_new_input_share"))
+        if isinstance(before_agg, dict)
         else None
     )
     a_mid_zero_share = (
-        float(a_mid_raw)
-        if isinstance(a_mid_raw, (int, float)) and not isinstance(a_mid_raw, bool)
+        _coerce_finite_float(after_agg.get("mid_zero_cache_new_input_share"))
+        if isinstance(after_agg, dict)
         else None
     )
 
@@ -2513,7 +2525,13 @@ def run_context_audit_summary(
         and after_sessions > 0
     ):
         new_model_after_n = 0
-        for grp in by_model.values():
+        for model_name, grp in by_model.items():
+            if (
+                not isinstance(model_name, str)
+                or not model_name.strip()
+                or model_name.strip().lower() == "unknown"
+            ):
+                continue
             if not isinstance(grp, dict):
                 continue
             grp_b = grp.get("before") if isinstance(grp.get("before"), dict) else {}
@@ -2910,17 +2928,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             )
         mid_zero = ca.get("mid_zero_cache_new_input_share")
         b_mid_zero = (
-            float(mid_zero["before"])
+            _coerce_finite_float(mid_zero.get("before"))
             if isinstance(mid_zero, dict)
-            and isinstance(mid_zero.get("before"), (int, float))
-            and not isinstance(mid_zero.get("before"), bool)
             else None
         )
         a_mid_zero = (
-            float(mid_zero["after"])
+            _coerce_finite_float(mid_zero.get("after"))
             if isinstance(mid_zero, dict)
-            and isinstance(mid_zero.get("after"), (int, float))
-            and not isinstance(mid_zero.get("after"), bool)
             else None
         )
         lines.extend(
@@ -2929,14 +2943,10 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `{_fmt_val(b_mid_zero, is_pct=True)}` → after `{_fmt_val(a_mid_zero, is_pct=True)}`",
             ]
         )
-        new_model_share = ca.get("after_new_model_session_share")
-        if (
-            isinstance(new_model_share, (int, float))
-            and not isinstance(new_model_share, bool)
-            and new_model_share > 0
-        ):
+        new_model_share = _coerce_finite_float(ca.get("after_new_model_session_share"))
+        if new_model_share is not None and new_model_share > 0:
             lines.append(
-                f"- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `{_fmt_val(float(new_model_share), is_pct=True)}` を占有（キャッシュ率等はモデル構成差の交絡に注意）"
+                f"- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `{_fmt_val(new_model_share, is_pct=True)}` を占有（キャッシュ率等はモデル構成差の交絡に注意）"
             )
         lines.append("")
     else:

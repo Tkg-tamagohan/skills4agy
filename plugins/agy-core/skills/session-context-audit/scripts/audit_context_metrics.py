@@ -1034,6 +1034,17 @@ def _has_redundant_reread(
     return overlap > boundary_tolerance
 
 
+def _as_nonneg_int_token(val: Any) -> int | None:
+    """bool・非有限値・負値を除外して非負整数トークン数を返す。"""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    if val < 0:
+        return None
+    return int(val)
+
+
 def _choose_primary_model(
     model_counts: Counter[str],
     model_input_tokens: Counter[str],
@@ -1199,15 +1210,17 @@ def analyze_session(
                 cac = obj.get("cache_read_tokens")
                 out = obj.get("output_tokens")
                 step_ctx: int | None = None
-                if isinstance(inp, (int, float)) and isinstance(cac, (int, float)):
-                    inp_i = int(inp)
-                    cac_i = int(cac)
-                    out_i = int(out) if isinstance(out, (int, float)) else 0
+                inp_i = _as_nonneg_int_token(inp)
+                cac_i = _as_nonneg_int_token(cac)
+                if inp_i is not None and cac_i is not None:
+                    out_i = _as_nonneg_int_token(out)
+                    out_i = out_i if out_i is not None else 0
+                    had_prior_context = (total_input_tokens + total_cache_read_tokens) > 0
                     total_input_tokens += inp_i
                     total_cache_read_tokens += cac_i
                     total_output_tokens += out_i
                     valid_token_steps += 1
-                    if valid_token_steps >= 2 and cac_i == 0 and inp_i > 0:
+                    if had_prior_context and cac_i == 0 and inp_i > 0:
                         mid_zero_cache_turns += 1
                         mid_zero_cache_input_tokens += inp_i
                     step_ctx = inp_i + cac_i
