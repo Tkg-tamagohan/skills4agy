@@ -367,6 +367,8 @@ class SessionMetrics:
     work_edit_errors: int = 0
     rg_no_match_exits: int = 0
     work_cmd_errors: int = 0
+    mid_zero_cache_turns: int = 0
+    mid_zero_cache_input_tokens: int = 0
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -1066,6 +1068,8 @@ def analyze_session(
     total_cache_read_tokens = 0
     total_output_tokens = 0
     valid_token_steps = 0
+    mid_zero_cache_turns = 0
+    mid_zero_cache_input_tokens = 0
     peak_context_tokens: int | None = None
     model_counts: Counter[str] = Counter()
     model_input_tokens: Counter[str] = Counter()
@@ -1177,6 +1181,7 @@ def analyze_session(
 
             elif step_type == "CHECKPOINT":
                 checkpoint_count += 1
+                seen_code_ranges.clear()
                 if not mid_anomaly_raw:
                     mid_anomaly_raw = "checkpoint triggered"
 
@@ -1202,6 +1207,9 @@ def analyze_session(
                     total_cache_read_tokens += cac_i
                     total_output_tokens += out_i
                     valid_token_steps += 1
+                    if valid_token_steps >= 2 and cac_i == 0 and inp_i > 0:
+                        mid_zero_cache_turns += 1
+                        mid_zero_cache_input_tokens += inp_i
                     step_ctx = inp_i + cac_i
                     if peak_context_tokens is None or step_ctx > peak_context_tokens:
                         peak_context_tokens = step_ctx
@@ -1496,6 +1504,8 @@ def analyze_session(
         work_edit_errors=work_edit_errors,
         rg_no_match_exits=rg_no_match_exits,
         work_cmd_errors=max(0, cmd_errors - rg_no_match_exits),
+        mid_zero_cache_turns=mid_zero_cache_turns,
+        mid_zero_cache_input_tokens=mid_zero_cache_input_tokens,
     )
 
 
@@ -1564,6 +1574,7 @@ def aggregate_cohort(sessions: list[SessionMetrics]) -> dict[str, Any]:
 
     sum_inp = sum(s.total_input_tokens for s in sessions)
     sum_cac = sum(s.total_cache_read_tokens for s in sessions)
+    sum_mid_zero_cache_inp = sum(s.mid_zero_cache_input_tokens for s in sessions)
     sum_large_code = sum(s.large_code_reads for s in sessions)
     sum_blind_code = sum(s.blind_large_code_reads for s in sessions)
     sum_cmd = sum(s.run_command_calls for s in sessions)
@@ -1587,6 +1598,9 @@ def aggregate_cohort(sessions: list[SessionMetrics]) -> dict[str, Any]:
 
     aggregates = {
         "weighted_cache_hit_rate": round(sum_cac / (sum_inp + sum_cac), 4) if (sum_inp + sum_cac) > 0 else None,
+        "mid_zero_cache_new_input_share": (
+            round(sum_mid_zero_cache_inp / sum_inp, 4) if sum_inp > 0 else None
+        ),
         "aggregate_blind_large_code_read_rate": round(sum_blind_code / sum_large_code, 4) if sum_large_code > 0 else None,
         "aggregate_large_cmd_output_rate": round(sum_large_cmd / sum_cmd, 4) if sum_cmd > 0 else None,
         "aggregate_edit_error_rate": round(sum_edit_err / sum_edit, 4) if sum_edit > 0 else None,
@@ -2486,6 +2500,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         aa = a.get("aggregates") or {}
         lines.append(
             f"- 全体トークン加重キャッシュヒット率: Before {_fmt_num(ba.get('weighted_cache_hit_rate'), is_pct=True)} → After {_fmt_num(aa.get('weighted_cache_hit_rate'), is_pct=True)}"
+        )
+        lines.append(
+            f"- 途中キャッシュ失効（2 ターン目以降 cache_read_tokens == 0）由来新規入力比率: Before {_fmt_num(ba.get('mid_zero_cache_new_input_share'), is_pct=True)} → After {_fmt_num(aa.get('mid_zero_cache_new_input_share'), is_pct=True)}"
         )
         lines.append(
             f"- 総計200行超コード盲目読込率: Before {_fmt_num(ba.get('aggregate_blind_large_code_read_rate'), is_pct=True)} ({ba.get('total_blind_large_code_reads', 0)}/{ba.get('total_large_code_reads', 0)}) → After {_fmt_num(aa.get('aggregate_blind_large_code_read_rate'), is_pct=True)} ({aa.get('total_blind_large_code_reads', 0)}/{aa.get('total_large_code_reads', 0)})"

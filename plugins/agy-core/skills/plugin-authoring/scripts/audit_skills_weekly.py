@@ -2488,13 +2488,61 @@ def run_context_audit_summary(
             "delta_pct": pick_delta(k),
         }
 
+    before_sessions = before_obj.get("n", 0)
+    after_sessions = after_obj.get("n", 0)
+    b_mid_raw = before_agg.get("mid_zero_cache_new_input_share") if isinstance(before_agg, dict) else None
+    a_mid_raw = after_agg.get("mid_zero_cache_new_input_share") if isinstance(after_agg, dict) else None
+    b_mid_zero_share = (
+        float(b_mid_raw)
+        if isinstance(b_mid_raw, (int, float)) and not isinstance(b_mid_raw, bool)
+        else None
+    )
+    a_mid_zero_share = (
+        float(a_mid_raw)
+        if isinstance(a_mid_raw, (int, float)) and not isinstance(a_mid_raw, bool)
+        else None
+    )
+
+    by_model = comp.get("by_model")
+    after_new_model_session_share: Optional[float] = None
+    if (
+        isinstance(by_model, dict)
+        and by_model
+        and isinstance(after_sessions, int)
+        and not isinstance(after_sessions, bool)
+        and after_sessions > 0
+    ):
+        new_model_after_n = 0
+        for grp in by_model.values():
+            if not isinstance(grp, dict):
+                continue
+            grp_b = grp.get("before") if isinstance(grp.get("before"), dict) else {}
+            grp_a = grp.get("after") if isinstance(grp.get("after"), dict) else {}
+            b_n = grp_b.get("n")
+            a_n = grp_a.get("n")
+            if (
+                isinstance(b_n, int)
+                and not isinstance(b_n, bool)
+                and isinstance(a_n, int)
+                and not isinstance(a_n, bool)
+                and b_n == 0
+                and a_n > 0
+            ):
+                new_model_after_n += a_n
+        after_new_model_session_share = round(new_model_after_n / after_sessions, 4)
+
     return {
         "status": "ok",
         "cutoff": cutoff_iso,
         "until": until_iso,
-        "before_sessions": before_obj.get("n", 0),
-        "after_sessions": after_obj.get("n", 0),
+        "before_sessions": before_sessions,
+        "after_sessions": after_sessions,
         "kpis": kpis,
+        "mid_zero_cache_new_input_share": {
+            "before": b_mid_zero_share,
+            "after": a_mid_zero_share,
+        },
+        "after_new_model_session_share": after_new_model_session_share,
     }
 
 
@@ -2859,6 +2907,36 @@ def render_markdown(report: dict[str, Any]) -> str:
             label = f"`{k}` (mean)" if k in MEAN_KPI_KEYS else f"`{k}`"
             lines.append(
                 f"| {label} | {_fmt_val(vals['before'], is_pct=is_pct)} | {_fmt_val(vals['after'], is_pct=is_pct)} | {_fmt_val(vals['delta_pct'])} |"
+            )
+        mid_zero = ca.get("mid_zero_cache_new_input_share")
+        b_mid_zero = (
+            float(mid_zero["before"])
+            if isinstance(mid_zero, dict)
+            and isinstance(mid_zero.get("before"), (int, float))
+            and not isinstance(mid_zero.get("before"), bool)
+            else None
+        )
+        a_mid_zero = (
+            float(mid_zero["after"])
+            if isinstance(mid_zero, dict)
+            and isinstance(mid_zero.get("after"), (int, float))
+            and not isinstance(mid_zero.get("after"), bool)
+            else None
+        )
+        lines.extend(
+            [
+                "",
+                f"- **途中キャッシュ失効由来新規入力比率 (`mid_zero_cache_new_input_share`)**: before `{_fmt_val(b_mid_zero, is_pct=True)}` → after `{_fmt_val(a_mid_zero, is_pct=True)}`",
+            ]
+        )
+        new_model_share = ca.get("after_new_model_session_share")
+        if (
+            isinstance(new_model_share, (int, float))
+            and not isinstance(new_model_share, bool)
+            and new_model_share > 0
+        ):
+            lines.append(
+                f"- **注記（モデル構成比シフト）**: after セッションのうち before=0 の新規モデル群が `{_fmt_val(float(new_model_share), is_pct=True)}` を占有（キャッシュ率等はモデル構成差の交絡に注意）"
             )
         lines.append("")
     else:

@@ -2206,6 +2206,258 @@ class TestAuditContextMetrics(unittest.TestCase):
                         self.assertEqual(rc_bad, 2)
                         self.assertIn("--decision-model", err.getvalue())
 
+    def test_SCA_27_checkpoint_clears_seen_code_ranges(self) -> None:
+        """SCA-27: CHECKPOINT 通過時に seen_code_ranges をクリアし、再読後の新規重複は引き続き検知する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+
+            # T1: CHECKPOINT 後の同一範囲再読は除外され、checkpoint_count=1 となる
+            t_cp_ok = _write_session(
+                app_dir,
+                "cp-reread-ok",
+                [
+                    _user_step(0, "checkpoint 後の文脈復元再読"),
+                    _planner_step(
+                        1,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    {
+                        "step_index": 3,
+                        "type": "CHECKPOINT",
+                        "status": "DONE",
+                        "created_at": "2026-11-20T01:01:00Z",
+                    },
+                    _planner_step(
+                        4,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(5, "Showing lines 1-100 of 300"),
+                ],
+            )
+            m_cp_ok = mod.analyze_session("cp-reread-ok", t_cp_ok, is_subagent=False)
+            self.assertEqual(m_cp_ok.checkpoint_count, 1)
+            self.assertEqual(m_cp_ok.redundant_rereads, 0)
+
+            # T2: CHECKPOINT 後でも、復元再読のさらに後の重複再読は検知する（無効化されていないこと）
+            t_cp_mixed = _write_session(
+                app_dir,
+                "cp-reread-mixed",
+                [
+                    _user_step(0, "checkpoint 後の復元再読と再度の重複再読"),
+                    _planner_step(
+                        1,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    {
+                        "step_index": 3,
+                        "type": "CHECKPOINT",
+                        "status": "DONE",
+                        "created_at": "2026-11-20T01:01:00Z",
+                    },
+                    _planner_step(
+                        4,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(5, "Showing lines 1-100 of 300"),
+                    _planner_step(
+                        6,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"20"',
+                                    "EndLine": '"50"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(7, "Showing lines 20-50 of 300"),
+                ],
+            )
+            m_cp_mixed = mod.analyze_session("cp-reread-mixed", t_cp_mixed, is_subagent=False)
+            self.assertEqual(m_cp_mixed.checkpoint_count, 1)
+            self.assertEqual(m_cp_mixed.redundant_rereads, 1)
+
+            # T3: 対照群（CHECKPOINT なし）は従来どおり 1 件計上
+            t_no_cp = _write_session(
+                app_dir,
+                "no-cp-reread",
+                [
+                    _user_step(0, "checkpoint なしの重複再読"),
+                    _planner_step(
+                        1,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(2, "Showing lines 1-100 of 300"),
+                    _planner_step(
+                        3,
+                        tool_calls=[
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "Path": '"c:/repo/app.py"',
+                                    "StartLine": '"1"',
+                                    "EndLine": '"100"',
+                                },
+                            }
+                        ],
+                    ),
+                    _generic_step(4, "Showing lines 1-100 of 300"),
+                ],
+            )
+            m_no_cp = mod.analyze_session("no-cp-reread", t_no_cp, is_subagent=False)
+            self.assertEqual(m_no_cp.checkpoint_count, 0)
+            self.assertEqual(m_no_cp.redundant_rereads, 1)
+
+    def test_SCA_28_mid_zero_cache_new_input_share(self) -> None:
+        """SCA-28: valid_token_steps 2 ターン目以降の cache_read_tokens==0 集計、ゼロ除算防止、JSON/Markdown 出力を検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+
+            # T1: 混在ステップ（初回・キャッシュヒット・inp==0・cac欠落を除外し、対象 2 ステップのみ加算）
+            t_mix = _write_session(
+                app_dir,
+                "mz-mix",
+                [
+                    _user_step(0, "mixed token steps", ts="2026-12-20T01:00:00Z"),
+                    _planner_step(1, ts="2026-12-20T01:00:05Z", inp=100, cac=0, content="turn1"),
+                    _planner_step(2, ts="2026-12-20T01:00:10Z", inp=200, cac=500, content="turn2"),
+                    _planner_step(3, ts="2026-12-20T01:02:00Z", inp=300, cac=0, content="turn3"),
+                    _planner_step(4, ts="2026-12-20T01:02:05Z", inp=0, cac=0, content="turn4"),
+                    _planner_step(5, ts="2026-12-20T01:02:10Z", inp=999, cac=None, content="turn5"),
+                    _planner_step(6, ts="2026-12-20T01:04:00Z", inp=400, cac=0, content="turn6"),
+                ],
+            )
+            m_mix = mod.analyze_session("mz-mix", t_mix, is_subagent=False)
+            self.assertEqual(m_mix.valid_token_steps, 5)
+            self.assertEqual(m_mix.mid_zero_cache_turns, 2)
+            self.assertEqual(m_mix.mid_zero_cache_input_tokens, 700)
+            self.assertEqual(m_mix.total_input_tokens, 1000)
+
+            # T2: 先頭 planner_turn のトークンが欠落しても、valid_token_steps の 1 ターン目は除外される
+            t_skip = _write_session(
+                app_dir,
+                "mz-skip-first-missing",
+                [
+                    _user_step(0, "first planner missing tokens", ts="2026-12-10T01:00:00Z"),
+                    _planner_step(1, ts="2026-12-10T01:00:05Z", inp=None, cac=None, content="no tok"),
+                    _planner_step(2, ts="2026-12-10T01:00:10Z", inp=150, cac=0, content="first valid"),
+                    _planner_step(3, ts="2026-12-10T01:02:00Z", inp=50, cac=0, content="second valid"),
+                ],
+            )
+            m_skip = mod.analyze_session("mz-skip-first-missing", t_skip, is_subagent=False)
+            self.assertEqual(m_skip.valid_token_steps, 2)
+            self.assertEqual(m_skip.mid_zero_cache_turns, 1)
+            self.assertEqual(m_skip.mid_zero_cache_input_tokens, 50)
+            self.assertEqual(m_skip.total_input_tokens, 200)
+
+            # T3: 分母 0 は None
+            t_zero = _write_session(
+                app_dir,
+                "mz-zero",
+                [
+                    _user_step(0, "zero input", ts="2026-12-10T02:00:00Z"),
+                    _planner_step(1, ts="2026-12-10T02:00:05Z", inp=0, cac=0, content="zero"),
+                ],
+            )
+            m_zero = mod.analyze_session("mz-zero", t_zero, is_subagent=False)
+            agg_zero = mod.aggregate_cohort([m_zero])["aggregates"]
+            self.assertIsNone(agg_zero["mid_zero_cache_new_input_share"])
+
+            # T4: CLI JSON/Markdown 結合確認（before: 50/200=0.25, after: 700/1000=0.7）
+            out_json = io.StringIO()
+            with contextlib.redirect_stdout(out_json):
+                rc_json = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--cutoff",
+                        "2026-12-15T00:00:00Z",
+                        "--scope",
+                        "parent",
+                        "--format",
+                        "json",
+                    ]
+                )
+            self.assertEqual(rc_json, 0)
+            rep = json.loads(out_json.getvalue())
+            self.assertAlmostEqual(
+                rep["comparison"]["before"]["aggregates"]["mid_zero_cache_new_input_share"],
+                0.25,
+            )
+            self.assertAlmostEqual(
+                rep["comparison"]["after"]["aggregates"]["mid_zero_cache_new_input_share"],
+                0.7,
+            )
+
+            out_md = io.StringIO()
+            with contextlib.redirect_stdout(out_md):
+                rc_md = mod.main(
+                    [
+                        "--app-data-dir",
+                        str(app_dir),
+                        "--cutoff",
+                        "2026-12-15T00:00:00Z",
+                        "--scope",
+                        "parent",
+                        "--format",
+                        "markdown",
+                    ]
+                )
+            self.assertEqual(rc_md, 0)
+            self.assertIn(
+                "- 途中キャッシュ失効（2 ターン目以降 cache_read_tokens == 0）由来新規入力比率: Before 25.0% → After 70.0%",
+                out_md.getvalue().splitlines(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
